@@ -212,6 +212,11 @@ cmd = ["sh", "libs/hardware/InputManager/test/host/run_picco_touch.sh"]
 expect = "Picco TMA525C touch and power-on initialization passed"
 
 [[suite]]
+id = "InputManager:readpico-touch"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run_readpico_touch.sh"]
+expect = "Read Pico CST836U touch, strip keys and PMU power key passed"
+
+[[suite]]
 id = "Rtc"
 cmd = ["python", "libs/hardware/Rtc/test/host/run.py"]
 expect = "RTC and PMIC tests PASS"

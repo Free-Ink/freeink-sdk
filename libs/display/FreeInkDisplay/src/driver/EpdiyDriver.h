@@ -1,8 +1,8 @@
 #pragma once
 
-// Raw-parallel EPD driver via the EPDiy core (libs/display/Epdiy, LGPL-3.0).
+// Raw-parallel EPD driver via the EPDiy core (libs/display/epdiy, LGPL-3.0).
 //
-// For panels with no on-glass controller: the S31 LCD peripheral clocks every
+// For panels with no on-glass controller: the MCU's LCD peripheral clocks every
 // row from a 4-bpp framebuffer and the board's PMIC makes the rails. EPDiy owns
 // that bus, so usesExternalBus() == true and EpdBus is never brought up.
 //
@@ -17,14 +17,13 @@
 // (displayGray16Image) is mapped into the front buffer and drawn with GC16.
 //
 // Selection: linked only when FREEINK_DRIVER_EPDIY (derived from
-// FREEINK_DEVICE_METALIO_EINK4_PLUS), which also needs the Epdiy and
-// MetalioPlusBoard libraries in lib_deps. The board glue, panel definition and
-// VCOM are currently fixed to the Metalio E-Ink4-Plus; a second EPDiy board
-// would inject them as a config, as LgfxEpdDriver does with LgfxEpdConfig.
+// FREEINK_DEVICE_METALIO_EINK4_PLUS and FREEINK_DEVICE_READPICO), which also
+// needs the epdiy library and the board's own (MetalioPlusBoard, BoardReadPico)
+// in lib_deps. The board supplies its bus, panel and VCOM in an EpdiyPanelConfig.
 
 #include "PanelDriver.h"
 
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_READPICO
 
 namespace freeink {
 
@@ -62,8 +61,13 @@ class EpdiyDriver : public PanelDriver {
   // the way to the paper instead of text's darker edge levels.
   void setOverlayFullTone(bool fullTone) override;
 
+  // Only on a panel whose 16 levels have been measured (see AGENTS.md).
   // fast drives the changed pixels; otherwise every pixel (as Half).
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
   bool supportsGray16Image() const override { return true; }
+#else
+  bool supportsGray16Image() const override { return false; }
+#endif
   bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false, bool inverted = false) override;
   bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, bool* consumed) override;
   // Calibration. paths[l] = {frames toward black from white, frames back

@@ -55,8 +55,10 @@ typedef int TickType_t;
 static void epd_poweron(){calls+='+';}
 static bool powerGood=true,vcomOnOk=true,vcomOffOk=true;
 static std::string vcomCalls;  // one '1' (on) or '0' (off) per setVcomActive call
-namespace metalioplus {bool panelPowerGood(){return powerGood;}
-bool setVcomActive(bool on){vcomCalls+=on?'1':'0';return on?vcomOnOk:vcomOffOk;}}
+struct EpdiyPanelConfig {bool (*powerGood)();bool (*setVcomActive)(bool);};
+static const EpdiyPanelConfig& panelConfig(){
+ static const EpdiyPanelConfig c={[]{return powerGood;},[](bool on){vcomCalls+=on?'1':'0';return on?vcomOnOk:vcomOffOk;}};
+ return c;}
 static int epd_ambient_temperature(){return 25;}
 static const EpdWaveform* my_waveform_fast(){return &fastWave;}
 static const EpdWaveform* my_waveform_short_du(){return &shortDWave;}
@@ -97,13 +99,19 @@ static BaseType_t xSemaphoreTake(SemaphoreHandle_t h,int){if(h==(void*)1)return 
  --semTokens;return 1;}
 static void xSemaphoreGive(SemaphoreHandle_t h){if(h==(void*)1)return;if(semTokens<1)++semTokens;}
 static void completeQueuedPass(){xSemaphoreGive((void*)2);}
-static void xTaskNotifyGive(TaskHandle_t){}
-static int ulTaskNotifyTake(int,int){return 0;}
+enum eNotifyAction {eSetBits};
+static uint32_t notified=0;  // bits set for the pass task, which never runs here
+static BaseType_t xTaskNotify(TaskHandle_t,uint32_t bits,eNotifyAction){notified|=bits;return 1;}
+static BaseType_t xTaskNotifyWait(uint32_t,uint32_t,uint32_t*,int){return 0;}
+static bool timerActive=false;
+static bool esp_timer_is_active(esp_timer_handle_t){return timerActive;}
 static BaseType_t xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t* out,UBaseType_t){if(taskCreateOk)*out=(void*)1;return taskCreateOk;}
 static SemaphoreHandle_t g_powerLock=(void*)1;  // mutex: take always succeeds on the host
 struct Geometry {uint32_t bufferSize;};
 struct EpdiyDriver {
  PanelGeometry geometry() const {return {16,8,8,16};}
+ bool gray16=true;
+ bool supportsGray16Image() const {return gray16;}
  bool supportsAsyncDisplay() const;
  void display(EpdBus&,const uint8_t*,const uint8_t*,RefreshMode,bool);
  bool displayStart(EpdBus&,const uint8_t*,const uint8_t*,RefreshMode,bool);
@@ -252,6 +260,19 @@ int main() {
  const uint8_t readOnly[64]={0x21};
  assert(driver.displayGray16Image(bus,readOnly,true,false,true) && frontFb[0]==0x12);
  g_tuned=false;
+ // A panel without measured levels refuses 16-level images.
+ driver.gray16=false;consumed=true;calls.clear();
+ assert(!driver.displayGray16Image(bus,readOnly,true,false));
+ assert(!driver.displayGray16ImageStart(bus,readOnly,true,true,&consumed) && !consumed && calls=="");
+ driver.gray16=true;
+ // The hold timer leaves the rails to the worker, which keeps them when a
+ // frame has re-armed the timer in between.
+ g_passTask=(void*)1;g_powered=true;notified=0;calls.clear();
+ powerOffTimerFired(nullptr);assert(g_powered && notified==kNotifyPowerOff);
+ timerActive=true;dropIdleRails();assert(g_powered && calls=="");
+ timerActive=false;dropIdleRails();assert(!g_powered && calls=="-");
+ // No worker: the timer drops them itself.
+ g_passTask=0;g_powered=true;calls.clear();powerOffTimerFired(nullptr);assert(!g_powered && calls=="-");
  assert(driver.displayGray16Image(bus,readOnly,true,false,true) && frontFb[0]==(kInkLevel[13] | (kInkLevel[14]<<4)));
  puts("EPDiy refresh policy: DU small changes, deferred start/finish, gray16 snap convergence, thresholds and cleanup passed");
 }

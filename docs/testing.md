@@ -109,6 +109,15 @@ checks skip when those converters are unavailable. It builds layout tests for
 the default, SMALL, and LARGE memory profiles. Build outputs go under the system
 temporary directory.
 
+## Read Pico
+
+```sh
+sh libs/hardware/InputManager/test/host/run_readpico_touch.sh
+```
+
+The touch test covers portrait scan mapping, release, multi-touch suppression,
+the capacitive strip, and the PMU power button input.
+
 ## Progressive JPEG
 
 ```sh

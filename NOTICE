@@ -3,7 +3,8 @@ Copyright (c) 2026 FreeInk
 
 This product is licensed under the MIT License (see LICENSE), except
 the EPDiy submodule at libs/display/epdiy, which is licensed under the GNU
-LGPL v3 (see libs/display/epdiy/LICENSE and FREEINK.md).
+LGPL v3 (see libs/display/epdiy/LICENSE and FREEINK.md), and
+libs/hardware/BoardReadPico, which is licensed under the Apache License 2.0.
 
 -----------------------------------------------------------------------------
 Third-party attribution
@@ -49,3 +50,12 @@ file from Bosch Sensortec's BMI270_SensorAPI
 BSD-3-Clause license reproduced in that file:
 
     Copyright (c) 2023 Bosch Sensortec GmbH. All rights reserved.
+
+-----------------------------------------------------------------------------
+
+libs/hardware/BoardReadPico derives from MindReset's Read Pico reference
+firmware (https://github.com/MindReset/read_pico_firmware), by way of CrossMux's
+FreeInk SDK port (https://github.com/0x1abin/freeink-sdk), under the Apache
+License 2.0 (see libs/hardware/BoardReadPico/LICENSE):
+
+    Copyright (c) 2026 mindreset

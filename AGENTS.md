@@ -55,9 +55,10 @@ one when a pointer or a shared function would avoid it.
 
 `displayGray16Image()` and the calibration hooks `setGray16Levels()` /
 `getGray16Levels()` are implemented by `EpdiyDriver` only, and have been checked
-on one device: the Metalio E-Ink4-Plus. On every other driver they return
-false. Do not describe them as working elsewhere, and do not enable a consumer's
-use of them for another board, until that panel has been measured.
+on one device: the Metalio E-Ink4-Plus. On the Read Pico, which shares that
+driver, and on every other driver they return false. Do not describe them as
+working elsewhere, and do not enable a consumer's use of them for another board,
+until that panel has been measured.
 
 How the calibration works, and what its three numbers per level mean, is in
 [docs/metalio-eink4-plus-support.md](docs/metalio-eink4-plus-support.md)

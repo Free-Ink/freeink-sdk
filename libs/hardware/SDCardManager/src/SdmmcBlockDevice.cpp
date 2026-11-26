@@ -114,6 +114,10 @@ bool SdmmcBlockDevice::begin(const BoardConfig::SdmmcPins& pins) {
   esp_err_t mountErr = ESP_FAIL;
   bool lastFailureWasCardInit = false;
   for (int attempt = 0; attempt < 4; attempt++) {
+#if FREEINK_DEVICE_READPICO
+    // No power gate on this slot, so nothing else spaces the attempts.
+    if (BoardConfig::isReadPico() && attempt > 0) delay(200);
+#endif
     if (sdPwr >= 0 && BoardConfig::ACTIVE.sd.powerCycleOnMount) {
       digitalWrite(sdPwr, HIGH);
       delay(80);

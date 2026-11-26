@@ -3,7 +3,10 @@
 #include <BoardConfig.h>
 
 #if FREEINK_DRIVER_EPDIY
+#include <EpdiyPanelConfig.h>
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
 #include <MetalioPlusEpdBoard.h>
+#endif
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -34,9 +37,28 @@ extern const EpdWaveform epdiy_NULL;
 namespace freeink {
 
 #if FREEINK_DRIVER_EPDIY
+#if FREEINK_DEVICE_READPICO
+const EpdiyPanelConfig& readPicoEpdiyConfig();  // BoardReadPico
+#endif
+
 namespace {
 
 constexpr const char* TAG = "epdiy_drv";
+
+const EpdiyPanelConfig& panelConfig() {
+#if FREEINK_DEVICE_READPICO
+  return readPicoEpdiyConfig();
+#else
+  static const EpdiyVcomKickback kickback = {metalioplus::DEFAULT_VCOM_MV, &metalioplus::vcomKickbackStart,
+                                             &metalioplus::vcomKickbackRead, &metalioplus::vcomKickbackStop};
+  // EPD_LUT_64K selects the S31 pixel-pair lookup; the 1K lookup underruns the
+  // LCD stream on this panel (see libs/display/epdiy/FREEINK.md).
+  static const EpdiyPanelConfig config = {&metalioplus::epdBoard(),    &E0470A14_AF,
+                                          EPD_LUT_64K,                 &metalioplus::panelPowerGood,
+                                          &metalioplus::setVcomActive, &kickback};
+  return config;
+#endif
+}
 
 EpdiyHighlevelState g_hl;
 bool g_started = false;
@@ -63,7 +85,7 @@ bool g_grayApprox = false;
 bool g_basePending = false;
 RefreshMode g_baseMode = RefreshMode::Fast;
 
-// The TPS65185 rails stay up this long after a frame, so page turns and menu
+// The panel rails stay up this long after a frame, so page turns and menu
 // moves within it skip the ~85 ms power-up. VCOM is on only while a frame is
 // drawn (see drawFront), which keeps it off the idle glass.
 constexpr uint64_t kPowerHoldUs = 30 * 1000 * 1000;
@@ -75,13 +97,6 @@ void powerOffLocked() {
   if (g_powerOffTimer) esp_timer_stop(g_powerOffTimer);
   if (g_powered) epd_poweroff();
   g_powered = false;
-}
-
-void powerOffTimerFired(void*) {
-  // A frame in progress holds the lock and re-arms the timer when it ends.
-  if (xSemaphoreTake(g_powerLock, 0) != pdTRUE) return;
-  powerOffLocked();
-  xSemaphoreGive(g_powerLock);
 }
 
 // One 1-bpp byte (MSB = leftmost pixel, set = white) as four 4-bpp bytes.
@@ -319,9 +334,10 @@ bool drawFront(Draw how, const bool grayApprox = false) {
     epd_poweron();
     g_powered = true;
   }
-  const bool vcomOn = metalioplus::setVcomActive(true);
+  const EpdiyPanelConfig& panel = panelConfig();
+  const bool vcomOn = panel.setVcomActive(true);
   const int64_t poweredUs = esp_timer_get_time();
-  if (!metalioplus::panelPowerGood() || !vcomOn) {
+  if (!panel.powerGood() || !vcomOn) {
     LOG_ERR(TAG, "panel power failed; frame not drawn");
     powerOffLocked();
     g_resyncPending = true;
@@ -430,7 +446,7 @@ bool drawFront(Draw how, const bool grayApprox = false) {
   if (err == EPD_DRAW_FAILED_ALLOC && clean) g_firstFrameAllPixels = true;
   // The rails drop kPowerHoldUs after the last frame (see kPowerHoldUs). If
   // VCOM cannot be turned off, drop them now rather than hold it on the glass.
-  if (!metalioplus::setVcomActive(false) || !g_powerOffTimer ||
+  if (!panel.setVcomActive(false) || !g_powerOffTimer ||
       esp_timer_start_once(g_powerOffTimer, kPowerHoldUs) != ESP_OK) {
     powerOffLocked();
   }
@@ -465,7 +481,8 @@ bool drawFront(Draw how, const bool grayApprox = false) {
 // waveform to this pinned worker, so the UI loop keeps polling input while the
 // panel scans; displayFinish() drains the flight. The facade serializes
 // display calls, so this task's queue has a single producer.
-// The rails' hold/drop is the driver's power-off timer's job (see kPowerHoldUs).
+// It also drops the rails when the hold ends (see kPowerHoldUs): that takes the
+// Read Pico's PMIC 500 ms, too long for the esp_timer task.
 constexpr int kPassStackSize = 4096;
 constexpr int kPassTimeoutMs = 10000;
 TaskHandle_t g_passTask = nullptr;
@@ -473,11 +490,33 @@ SemaphoreHandle_t g_passDone = nullptr;
 bool g_passInFlight = false;
 Draw g_queuedDraw = Draw::Gc16All;
 bool g_queuedGrayApprox = false;
+constexpr uint32_t kNotifyDraw = 1;
+constexpr uint32_t kNotifyPowerOff = 2;
+
+void dropIdleRails() {
+  // A frame in progress holds the lock, and every frame re-arms the timer.
+  if (xSemaphoreTake(g_powerLock, 0) != pdTRUE) return;
+  if (!esp_timer_is_active(g_powerOffTimer)) powerOffLocked();
+  xSemaphoreGive(g_powerLock);
+}
+
+void powerOffTimerFired(void*) {
+  if (g_passTask) {
+    xTaskNotify(g_passTask, kNotifyPowerOff, eSetBits);
+  } else {
+    dropIdleRails();
+  }
+}
+
 void epdiyPassTask(void*) {
   for (;;) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    drawFront(g_queuedDraw, g_queuedGrayApprox);
-    xSemaphoreGive(g_passDone);
+    uint32_t work = 0;
+    xTaskNotifyWait(0, UINT32_MAX, &work, portMAX_DELAY);
+    if (work & kNotifyDraw) {
+      drawFront(g_queuedDraw, g_queuedGrayApprox);
+      xSemaphoreGive(g_passDone);
+    }
+    if (work & kNotifyPowerOff) dropIdleRails();
   }
 }
 
@@ -510,7 +549,7 @@ bool queuePass(Draw how, bool grayApprox) {
   g_queuedDraw = how;
   g_queuedGrayApprox = grayApprox;
   g_passInFlight = true;
-  xTaskNotifyGive(g_passTask);
+  xTaskNotify(g_passTask, kNotifyDraw, eSetBits);
   return true;
 }
 
@@ -523,25 +562,25 @@ PanelGeometry EpdiyDriver::geometry() const {
   return {w, h, wb, static_cast<uint32_t>(wb) * h};
 }
 
-// TPS65185 kick-back measurement: frames with EPDiy's NULL waveform scan the
+// Kick-back measurement: frames with EPDiy's NULL waveform scan the
 // gates without driving any pixel while the chip samples the VCOM pin. Readings
 // outside the range count as failures (0).
-static int measureVcomMv() {
+static int measureVcomMv(const EpdiyPanelConfig& panel) {
   constexpr int kMinMv = 500;
   constexpr int kMaxMv = 3500;
   constexpr int kMaxFrames = 60;
   int mv = 0;
   epd_hl_waveform(&g_hl, &epdiy_NULL);
   epd_poweron();
-  if (metalioplus::panelPowerGood() && metalioplus::vcomKickbackStart()) {
+  if (panel.powerGood() && panel.kickback->start()) {
     uint8_t* fb = epd_hl_get_framebuffer(&g_hl);
     const size_t n = static_cast<size_t>(epd_width()) * epd_height() / 2;
     for (int i = 0; i < kMaxFrames && mv == 0; ++i) {
       memset(fb, (i & 1) ? 0xFF : 0x00, n);
       epd_hl_update_screen(&g_hl, MODE_DU, 25);
-      mv = metalioplus::vcomKickbackRead();
+      mv = panel.kickback->read();
     }
-    metalioplus::vcomKickbackStop();
+    panel.kickback->stop();
   }
   epd_poweroff();
   epd_hl_waveform(&g_hl, &MY_WAVEFORM);
@@ -557,18 +596,19 @@ void EpdiyDriver::begin(EpdBus& bus) {
   g_powerLock = xSemaphoreCreateMutex();
   const esp_timer_create_args_t timerArgs = {.callback = powerOffTimerFired, .name = "epd_power_off"};
   if (g_powerLock) esp_timer_create(&timerArgs, &g_powerOffTimer);
-  // EPD_LUT_64K selects the S31 pixel-pair lookup; the 1K lookup underruns the
-  // LCD stream on this panel (see libs/display/Epdiy/NOTICE.md).
-  epd_init(&metalioplus::epdBoard(), &E0470A14_AF, EPD_LUT_64K);
-  epd_set_vcom(metalioplus::DEFAULT_VCOM_MV);
+  const EpdiyPanelConfig& panel = panelConfig();
+  epd_init(panel.board, panel.display, panel.options);
+  if (panel.kickback) epd_set_vcom(panel.kickback->defaultMv);
   epd_set_rotation(EPD_ROT_LANDSCAPE);
   my_waveform_init();
   g_hl = epd_hl_init(&MY_WAVEFORM);
-  // Measured on every boot, before phase skipping is on: the
-  // measurement needs every (empty) phase clocked through the panel.
-  const int vcomMv = measureVcomMv();
-  if (vcomMv > 0) epd_set_vcom(vcomMv);
-  LOG_INF(TAG, "VCOM -%d mV%s", vcomMv > 0 ? vcomMv : metalioplus::DEFAULT_VCOM_MV, vcomMv > 0 ? " (measured)" : "");
+  if (panel.kickback) {
+    // Measured on every boot, before phase skipping is on: the
+    // measurement needs every (empty) phase clocked through the panel.
+    const int vcomMv = measureVcomMv(panel);
+    if (vcomMv > 0) epd_set_vcom(vcomMv);
+    LOG_INF(TAG, "VCOM -%d mV%s", vcomMv > 0 ? vcomMv : panel.kickback->defaultMv, vcomMv > 0 ? " (measured)" : "");
+  }
   // Skip leading phases only when none of the selected transitions drive a pixel.
   epd_set_leading_skip(true);
   // The glass is not cleared here: the first frame starts with a clear cycle
@@ -715,7 +755,7 @@ void EpdiyDriver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMo
 bool EpdiyDriver::setGray16Levels(EpdBus& bus, const uint8_t (*paths)[3]) {
   (void)bus;
 #ifdef MY_WAVEFORM_HAS_TUNED
-  if (!g_started) return false;
+  if (!g_started || !supportsGray16Image()) return false;
   waitPass();  // never rebuild a table a queued pass may read
   if (!paths) {
     g_tuned = false;
@@ -736,7 +776,7 @@ bool EpdiyDriver::setGray16Levels(EpdBus& bus, const uint8_t (*paths)[3]) {
 
 bool EpdiyDriver::getGray16Levels(uint8_t (*paths)[3]) const {
 #ifdef MY_WAVEFORM_HAS_TUNED
-  if (!g_started || !paths) return false;
+  if (!g_started || !paths || !supportsGray16Image()) return false;
   if (!g_tuned) {
     my_tuned_level_t levels[16];
     my_waveform_tuned_defaults(levels);
@@ -758,6 +798,7 @@ bool EpdiyDriver::getGray16Levels(uint8_t (*paths)[3]) const {
 bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, bool inverted) {
   (void)bus;
   (void)turnOff;  // the rails are always dropped after a frame
+  if (!supportsGray16Image()) return false;
   waitPass();
   if (!g_started || !levels) return false;
   bool approx = false;
@@ -779,7 +820,7 @@ bool EpdiyDriver::displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bo
   // deferral.
   (void)turnOff;
   waitPass();
-  if (!g_started || !levels) {
+  if (!supportsGray16Image() || !g_started || !levels) {
     if (consumed) *consumed = false;
     return false;
   }

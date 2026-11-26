@@ -5,10 +5,10 @@
 //
 // The Metalio boards enable it (see metalio::ensureBooted() and metalioplus::ensureBooted()),
 // EEGO A4 enables it before its touch controller boots in a background task, and the LilyGo
-// T5S3 in BoardT5S3::beginI2C(), whose own PCA9535/TPS65185 lock is this mutex; on every
-// other board it does nothing until it has been tested there.
+// T5S3 in BoardT5S3::beginI2C(), whose own PCA9535/TPS65185 lock is this mutex, and the Read
+// Pico in BoardReadPico::begin(); on every other board it does nothing until it has been tested there.
 #if defined(ESP_PLATFORM) && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_EEGO_A4 || \
-                             FREEINK_DEVICE_LILYGO)
+                             FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_READPICO)
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #endif
@@ -16,7 +16,7 @@
 namespace freeink {
 
 #if defined(ESP_PLATFORM) && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_EEGO_A4 || \
-                             FREEINK_DEVICE_LILYGO)
+                             FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_READPICO)
 inline bool& i2cBusLockEnabled() {
   static bool enabled = false;
   return enabled;

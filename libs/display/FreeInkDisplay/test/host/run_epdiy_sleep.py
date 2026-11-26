@@ -58,8 +58,10 @@ struct Hl {uint8_t* front_fb; uint8_t* back_fb;};
 static Hl g_hl;
 static int epd_width(){return 16;}
 static int epd_height(){return 4;}
-namespace metalioplus {bool panelPowerGood(){return powerGood;}
-bool setVcomActive(bool){return true;}}
+struct EpdiyPanelConfig {bool (*powerGood)();bool (*setVcomActive)(bool);};
+static const EpdiyPanelConfig& panelConfig(){
+ static const EpdiyPanelConfig c={[]{return powerGood;},[](bool){return true;}};
+ return c;}
 static int epd_ambient_temperature(){return 25;}
 static const EpdWaveform* my_waveform_fast(){return &fastWave;}
 static const EpdWaveform* my_waveform_short_du(){return &shortDWave;}
@@ -78,8 +80,12 @@ using TaskHandle_t=void*; using UBaseType_t=unsigned;
 #define pdMS_TO_TICKS(x) (x)
 static SemaphoreHandle_t xSemaphoreCreateBinary(){return (void*)1;}
 static void vSemaphoreDelete(SemaphoreHandle_t){}
-static void xTaskNotifyGive(TaskHandle_t){}
-static int ulTaskNotifyTake(int,int){return 0;}
+enum eNotifyAction {eSetBits};
+static uint32_t notified=0;  // bits set for the pass task, which never runs here
+static BaseType_t xTaskNotify(TaskHandle_t,uint32_t bits,eNotifyAction){notified|=bits;return 1;}
+static BaseType_t xTaskNotifyWait(uint32_t,uint32_t,uint32_t*,int){return 0;}
+static bool timerActive=false;
+static bool esp_timer_is_active(esp_timer_handle_t){return timerActive;}
 static BaseType_t xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t*,UBaseType_t){return 1;}
 struct EpdBus {};
 struct EpdiyDriver {void deepSleep(EpdBus&);};

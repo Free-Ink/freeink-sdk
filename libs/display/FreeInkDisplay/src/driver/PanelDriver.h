@@ -17,8 +17,8 @@
 #include "../../include/GrayscaleCapabilities.h"
 #include "../bus/EpdBus.h"
 
-// Only the Plus dispatches these hooks. Other drivers use the inline defaults.
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+// Only the EPDiy boards dispatch these hooks. Other drivers use the inline defaults.
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_READPICO
 #define FREEINK_PLUS_VIRTUAL virtual
 #else
 #define FREEINK_PLUS_VIRTUAL

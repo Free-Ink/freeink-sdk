@@ -407,7 +407,7 @@ bool drawFront(Draw how, const bool grayApprox = false) {
 // panel scans; displayFinish() drains the flight. The facade serializes
 // display calls, so this task's queue has a single producer.
 // The rails' hold/drop is the driver's power-off timer's job (see kPowerHoldUs).
-constexpr int kPassStackSize = 6144;
+constexpr int kPassStackSize = 4096;
 constexpr int kPassTimeoutMs = 10000;
 TaskHandle_t g_passTask = nullptr;
 SemaphoreHandle_t g_passDone = nullptr;

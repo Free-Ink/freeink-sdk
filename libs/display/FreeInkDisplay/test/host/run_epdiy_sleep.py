@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production sleep cleanup with recording panel stubs."""
+"""Exercise the production sleep cleanup and draw waveform selection with recording stubs."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -14,43 +14,70 @@ code=r"""
 #include <cstdio>
 #include <string>
 using EpdWaveform=int;
-static int g_hl,MY_WAVEFORM,fastWave;
-static bool g_started=true,g_glassMatchesFront=true,g_resyncPending,g_deepInk,powerGood=true;
+static int MY_WAVEFORM,fastWave,shortDWave;
+static int lastMode;
+static bool g_started=true,g_glassMatchesFront=true,g_resyncPending,g_deepInk,g_builtinInk,powerGood=true;
 static std::string calls;
 static const EpdWaveform* selected;
 enum EpdDrawError {EPD_DRAW_SUCCESS=0, EPD_DRAW_EMPTY_LINE_QUEUE=1, FAILED=2};
 static EpdDrawError clearError=EPD_DRAW_SUCCESS,drawError=EPD_DRAW_SUCCESS;
 #define LOG_INF(tag, ...) ((void)std::printf(__VA_ARGS__))
 #define LOG_ERR(...) ((void)0)
-static constexpr int MODE_GC16=0;
+static constexpr int MODE_GC16=0,MODE_DU=1;
 static int64_t esp_timer_get_time(){return 0;}
 static void epd_poweron(){calls+='+';}
 static void epd_poweroff(){calls+='-';}
+// Rails-hold stubs: upstream keeps the TPS65185 up kPowerHoldUs after each
+// frame under a mutex, and deepSleep drops them through the same lock.
+using SemaphoreHandle_t=void*; using BaseType_t=int;
+#define pdTRUE 1
+#define portMAX_DELAY 0
+static SemaphoreHandle_t g_powerLock=(void*)1;
+static BaseType_t xSemaphoreTake(SemaphoreHandle_t,int){return 1;}
+static void xSemaphoreGive(SemaphoreHandle_t){}
+using esp_timer_handle_t=void*;
+static esp_timer_handle_t g_powerOffTimer=(void*)1;
+static bool g_powered=false;
+static constexpr uint64_t kPowerHoldUs=1000*1000;
+static void esp_timer_stop(esp_timer_handle_t){}
+static void esp_timer_start_once(esp_timer_handle_t,uint64_t){}
+static void powerOffLocked(){if (g_powered) epd_poweroff();g_powered=false;}
+struct Hl {uint8_t* front_fb; uint8_t* back_fb;};
+static Hl g_hl;
+static int epd_width(){return 16;}
+static int epd_height(){return 4;}
 namespace metalioplus {bool panelPowerGood(){return powerGood;}}
 static int epd_ambient_temperature(){return 25;}
 static const EpdWaveform* my_waveform_fast(){return &fastWave;}
-static void epd_hl_waveform(int*,const EpdWaveform* wave){selected=wave;}
-static EpdDrawError epd_hl_update_screen_full(int*,int,int){assert(selected==&MY_WAVEFORM);calls+='D';return drawError;}
-static EpdDrawError epd_hl_update_screen(int*,int,int){calls+='D';return drawError;}
-static EpdDrawError epd_hl_update_screen_from_white(int*,int,int){assert(selected==&MY_WAVEFORM);calls+='R';return drawError;}
+static const EpdWaveform* my_waveform_short_du(){return &shortDWave;}
+static void epd_hl_waveform(Hl*,const EpdWaveform* wave){selected=wave;}
+static EpdDrawError epd_hl_update_screen_full(Hl*,int,int){assert(selected==&MY_WAVEFORM);calls+='D';return drawError;}
+static EpdDrawError epd_hl_update_screen(Hl*,int mode,int){calls+='D';lastMode=mode;return drawError;}
+static EpdDrawError epd_hl_update_screen_from_white(Hl*,int,int){assert(selected==&MY_WAVEFORM);calls+='R';return drawError;}
 static EpdDrawError epd_clear_once_checked(){calls+='C';return clearError;}
 static int epd_last_leading_skip(){return 0;}
+static int epd_last_trailing_skip(){return 0;}
 struct EpdBus {};
 struct EpdiyDriver {void deepSleep(EpdBus&);};
 """+s[a:b]+s[c:d]+r"""
 int main(){
  EpdBus bus; EpdiyDriver driver;
- driver.deepSleep(bus);assert(calls=="+D--" && g_glassMatchesFront && g_deepInk);
- calls.clear();g_deepInk=false;g_started=false;driver.deepSleep(bus);assert(calls=="-");
- calls.clear();g_deepInk=false;g_started=true;g_glassMatchesFront=false;driver.deepSleep(bus);assert(calls=="-");
+ driver.deepSleep(bus);assert(calls=="+D-" && g_glassMatchesFront && g_deepInk && !g_powered);
+ calls.clear();g_deepInk=false;g_started=false;driver.deepSleep(bus);assert(calls=="");
+ calls.clear();g_deepInk=false;g_started=true;g_glassMatchesFront=false;driver.deepSleep(bus);assert(calls=="" && !g_powered);
  calls.clear();g_deepInk=false;g_glassMatchesFront=true;powerGood=false;driver.deepSleep(bus);
- assert(calls=="+--" && !g_glassMatchesFront);
+ assert(calls=="+-" && !g_glassMatchesFront);
  calls.clear();g_deepInk=false;powerGood=true;g_glassMatchesFront=true;drawError=FAILED;driver.deepSleep(bus);
- assert(calls=="+D--" && !g_glassMatchesFront);
- calls.clear();g_deepInk=true;g_glassMatchesFront=true;drawError=EPD_DRAW_SUCCESS;driver.deepSleep(bus);
+ assert(calls=="+D-" && !g_glassMatchesFront);
+ calls.clear();g_deepInk=true;g_glassMatchesFront=true;g_powered=true;drawError=EPD_DRAW_SUCCESS;driver.deepSleep(bus);
  assert(calls=="-");
  puts("Sleep redraws every pixel with full GC16 and no clear cycles, skipped after an every-pixel frame; failures handled");
-}
+
+ // Interactive small changes draw with the short DU table, not the 20-phase stock mode.
+ // Interactive small changes draw with the short DU table, not the 20-phase stock mode.
+ calls.clear();drawError=EPD_DRAW_SUCCESS;selected=nullptr;drawFront(Draw::Du);
+ assert(calls=="+D" && selected==&shortDWave && lastMode==MODE_DU && g_glassMatchesFront);
+ puts("Sleep redraws every pixel with full GC16, skipped after an every-pixel frame; DU draws use the short table");}
 """
 with tempfile.TemporaryDirectory(prefix="epdiy-sleep-") as tmp:
  p=Path(tmp);(p/"test.cpp").write_text(code)

@@ -137,6 +137,22 @@ class PanelDriver {
     (void)fast;
     return false;
   }
+  // Deferred variant of displayGray16Image(), paired with displayFinish()
+  // like displayStart(): consume the image into the driver's own frame state
+  // inline, hand the waveform to a deferred path, and return true; false means
+  // the call completed (or drew nothing) and displayFinish() is a no-op.
+  // Drivers that consume the image inline need no framebuffer-intact window,
+  // unlike the B/W split's `fb` contract.
+  // consumed, when given, reports whether the image is on the glass or headed
+  // there; false marks an inline draw failure so the caller can fall back
+  // rather than keep a stale screen.
+  virtual bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
+                                       bool* consumed = nullptr) {
+    (void)fast;
+    const bool shown = displayGray16Image(bus, levels, turnOff, fast);
+    if (consumed) *consumed = shown;
+    return false;  // completed inline, not deferred
+  }
 
   // Calibration: choose how each level of a 16-level image is driven.
   // paths[l] holds three numbers for level l (0 = white .. 15 = darkest);

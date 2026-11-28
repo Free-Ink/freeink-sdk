@@ -114,6 +114,11 @@ class FreeInkDisplay {
 #define FREEINK_HAS_GRAY16 1
   bool supportsGray16Image() const;
   bool displayGray16Image(const uint8_t* levels, bool turnOffScreen = true, bool fast = false);
+  // Deferred variant: like displayBufferAsync(), the refresh is fired and
+  // waited out by the next waitRefreshComplete()/display call. Drivers that
+  // consume the image before returning need no framebuffer-intact window, so
+  // the caller may rebuild the image buffer immediately.
+  bool displayGray16ImageAsync(const uint8_t* levels, bool turnOffScreen = true, bool fast = false);
   // Calibration hooks: three numbers per level (0 = white .. 15 = darkest),
   // 16 rows, whose meaning is the panel driver's. setGray16Levels(nullptr)
   // returns to the built-in levels; getGray16Levels() reads the ones in use,

@@ -14,9 +14,12 @@ code=r"""
 #include <cstdio>
 #include <string>
 using EpdWaveform=int;
+enum class RefreshMode {Full,Half,Fast};
 static int MY_WAVEFORM,fastWave,shortDWave;
 static int lastMode;
 static bool g_started=true,g_glassMatchesFront=true,g_resyncPending,g_deepInk,g_builtinInk,powerGood=true;
+static bool g_firstFrameAllPixels,g_grayApprox,g_tuned;
+constexpr uint32_t kLargeChangeDivisor = 4;
 static std::string calls;
 static const EpdWaveform* selected;
 enum EpdDrawError {EPD_DRAW_SUCCESS=0, EPD_DRAW_EMPTY_LINE_QUEUE=1, FAILED=2};
@@ -57,6 +60,17 @@ static EpdDrawError epd_hl_update_screen_from_white(Hl*,int,int){assert(selected
 static EpdDrawError epd_clear_once_checked(){calls+='C';return clearError;}
 static int epd_last_leading_skip(){return 0;}
 static int epd_last_trailing_skip(){return 0;}
+// FreeRTOS stubs: the pass task never runs on the host, and deepSleep's
+// waitPass() drains nothing (no pass is ever in flight in this test). The
+// semaphore typedefs and take/give stubs live with the rails stubs above.
+using TaskHandle_t=void*; using UBaseType_t=unsigned;
+#define pdPASS 1
+#define pdMS_TO_TICKS(x) (x)
+static SemaphoreHandle_t xSemaphoreCreateBinary(){return (void*)1;}
+static void vSemaphoreDelete(SemaphoreHandle_t){}
+static void xTaskNotifyGive(TaskHandle_t){}
+static int ulTaskNotifyTake(int,int){return 0;}
+static BaseType_t xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,UBaseType_t,TaskHandle_t*,UBaseType_t){return 1;}
 struct EpdBus {};
 struct EpdiyDriver {void deepSleep(EpdBus&);};
 """+s[a:b]+s[c:d]+r"""
@@ -73,7 +87,6 @@ int main(){
  assert(calls=="-");
  puts("Sleep redraws every pixel with full GC16 and no clear cycles, skipped after an every-pixel frame; failures handled");
 
- // Interactive small changes draw with the short DU table, not the 20-phase stock mode.
  // Interactive small changes draw with the short DU table, not the 20-phase stock mode.
  calls.clear();drawError=EPD_DRAW_SUCCESS;selected=nullptr;drawFront(Draw::Du);
  assert(calls=="+D" && selected==&shortDWave && lastMode==MODE_DU && g_glassMatchesFront);

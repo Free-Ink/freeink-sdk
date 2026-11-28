@@ -425,6 +425,15 @@ void InputManager::bufferedTouchTask(void* arg) {
   auto* self = static_cast<InputManager*>(arg);
   while (!self->touchWorkerStop.load()) {
     self->captureTouchSample();
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    // The Plus's expander keys ride this task so the main loop never reads the
+    // bus (a stalled I2C transfer must not block input routing).
+    const unsigned long now = millis();
+    if (static_cast<int32_t>(now - self->plusKeysPolledAt) >= static_cast<int32_t>(InputManager::PLUS_KEY_POLL_MS)) {
+      self->plusKeysPolledAt = now;
+      self->pollPlusExpanderKeys();
+    }
+#endif
     vTaskDelay(pdMS_TO_TICKS(10));
   }
   self->touchWorkerRunning = false;
@@ -438,6 +447,18 @@ void InputManager::captureTouchSample() {
   sample.atMs = millis();
   if (sample.ok && (sample.data[0] & 0x0F)) lastCapturedContactAt = sample.atMs;
   if (xQueueSend(touchQueue, &sample, 0) != pdTRUE) touchQueueOverflow = true;
+}
+
+
+// Samples the Plus's expander keys on the poller task. readPressedKeys() keeps
+// its own stale-sample hold, so a transient read failure holds the last keys
+// briefly instead of dropping a held button.
+void InputManager::pollPlusExpanderKeys() {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::isMetalioEInk4Plus()) {
+    polledPlusKeys.store(freeink::metalioplus::readPressedKeys());
+  }
+#endif
 }
 
 uint8_t InputManager::serviceBufferedTouch() {
@@ -604,7 +625,8 @@ uint8_t InputManager::getDigitalState() const {
 #endif
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   if (BoardConfig::isMetalioEInk4Plus()) {
-    const uint16_t keys = freeink::metalioplus::readPressedKeys();
+    // The poller task mirrors the keys; read the bus only without a sampler.
+    const uint16_t keys = touchQueue ? polledPlusKeys.load() : freeink::metalioplus::readPressedKeys();
     if (keys & (1u << freeink::metalioplus::PIN_VOLUME_UP)) state |= (1 << BTN_UP);
     if (keys & (1u << freeink::metalioplus::PIN_VOLUME_DOWN)) state |= (1 << BTN_DOWN);
   }
@@ -867,7 +889,9 @@ bool InputManager::isPowerButtonPhysicallyPressed() const {
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   // The Plus's power key is an expander input, not a GPIO.
   if (BoardConfig::isMetalioEInk4Plus()) {
-    return freeink::metalioplus::readPressedKeys() & (1u << freeink::metalioplus::PIN_POWER_KEY);
+    // The poller task mirrors the keys; read the bus only without a sampler.
+    const uint16_t keys = touchQueue ? polledPlusKeys.load() : freeink::metalioplus::readPressedKeys();
+    return keys & (1u << freeink::metalioplus::PIN_POWER_KEY);
   }
 #endif
   const int8_t pin = BoardConfig::ACTIVE.input.power;

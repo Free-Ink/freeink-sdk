@@ -9,6 +9,9 @@
 #define private public
 #include <InputManager.h>
 #undef private
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include <MetalioEInk4PlusBoard.h>
+#endif
 
 static void capture(InputManager& input, bool down, unsigned x=120, unsigned y=200, unsigned ms=10) {
   Wire.touch = {uint8_t(down), uint8_t(x >> 8), uint8_t(x), uint8_t(y >> 8), uint8_t(y)};
@@ -210,6 +213,30 @@ int main() {
   capture(input,false);
   tick(input);
   assert(!input.wasReleased(key));
+
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Expander keys arrive through the poller's mirror: with a sampler queue,
+  // update() must not read the bus at all, and the power-key query reads the
+  // same mirror. Pins 8..15 live in the high byte of the 16-bit input read.
+  Wire.expander[1] = static_cast<uint8_t>(~(1u << (freeink::metalioplus::PIN_VOLUME_UP - 8)));
+  input.pollPlusExpanderKeys();
+  const int readsBefore = Wire.expanderReads;
+  tick(input); tick(input);  // two updates: the button debounce confirms the edge
+  assert(input.wasPressed(InputManager::BTN_UP) && input.isPressed(InputManager::BTN_UP));
+  assert(Wire.expanderReads == readsBefore);
+  Wire.expander[1] = 0xFF;
+  input.pollPlusExpanderKeys();
+  tick(input); tick(input);
+  assert(input.wasReleased(InputManager::BTN_UP) && !input.isPressed(InputManager::BTN_UP));
+  Wire.expander[1] = static_cast<uint8_t>(~(1u << (freeink::metalioplus::PIN_POWER_KEY - 8)));
+  input.pollPlusExpanderKeys();
+  assert(input.isPowerButtonPhysicallyPressed());
+  assert(Wire.expanderReads > readsBefore);  // the mirror is live: the polls read the bus
+  Wire.expander[1] = 0xFF;
+  fakeNow += 20;  // readPressedKeys holds its last sample for 20ms
+  input.pollPlusExpanderKeys();
+  assert(!input.isPowerButtonPhysicallyPressed());
+#endif
 
   input.endBufferedTouch();
   assert(!input.touchQueue && !input.touchWorkerRunning);

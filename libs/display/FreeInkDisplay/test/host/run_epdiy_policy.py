@@ -237,6 +237,30 @@ int main() {
  assert(driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
  assert(consumed && calls=="" && g_passInFlight && g_queuedDraw==Draw::Du && !g_queuedGrayApprox);
  completeQueuedPass();
+ // A windowed gray clear whose diff carries grey targets must drive the
+ // exact calibration pass when tuned: Du would snap the key's grey ring to
+ // black/white and leave it that way, since no whole-panel pass runs
+ // mid-typing to converge it. Pure black/white diffs keep the fast Du.
+ taskCreateOk=1;g_passTask=0;g_passInFlight=false;g_tuned=true;
+ memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
+ window[40]=0x21;  // a gray byte changes inside the window's rows (4..7)
+ calls.clear();consumed=false;
+ assert(driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && calls=="" && g_passInFlight && g_queuedDraw==Draw::Tuned && !g_queuedGrayApprox);
+ completeQueuedPass();
+ memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
+ window[40]=0xFF;  // pure black byte: no grey targets, keep Du
+ calls.clear();consumed=false;
+ assert(driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && g_queuedDraw==Draw::Du && !g_queuedGrayApprox);
+ completeQueuedPass();
+ // Inline (no worker): the tuned window drives GC16 on just its rows.
+ taskCreateOk=0;g_passTask=0;g_passInFlight=false;
+ memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
+ window[40]=0x21;calls.clear();consumed=false;
+ assert(!driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && calls=="+W-" && lastMode==MODE_GC16 && selected==&tunedWave);
+ g_tuned=false;
  // A windowed pass that fails inline reports consumed=false so the facade can fall back.
  taskCreateOk=0;g_passTask=0;g_passInFlight=false;
  calls.clear();consumed=false;drawError=FAILED;window[41]=0xFF;

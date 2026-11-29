@@ -358,7 +358,8 @@ bool drawFront(Draw how, const bool grayApprox = false, const EpdRect* window = 
   const auto run = [&]() -> enum EpdDrawError {
     switch (how) {
       case Draw::Tuned:
-        return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
+        return window != nullptr ? epd_hl_update_window(&g_hl, MODE_GC16, temperature, *window)
+                                 : epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       case Draw::TunedClean: {
         const enum EpdDrawError cleared = epd_clear_once_checked();
         return cleared == EPD_DRAW_SUCCESS ? epd_hl_update_screen_from_white(&g_hl, MODE_GC16, temperature) : cleared;
@@ -772,11 +773,19 @@ bool EpdiyDriver::displayGray16ImageWindowStart(EpdBus& bus, const uint8_t* leve
     return false;
   }
   const EpdRect window = {x, y, w, h};
-  if (queuePass(Draw::Du, approx, &window)) {
+  // A windowed clear repaints one key at rest beside keys the last
+  // whole-panel pass rendered exactly. Du has only black/white endpoints, so
+  // it would snap the key's grey ring to black/white and leave it there: no
+  // whole-panel pass runs mid-typing to converge the approximation. With the
+  // calibration table, drive grey-bearing diffs exactly on the window's rows;
+  // pure black/white diffs keep the fast Du.
+  const Draw how = g_tuned && approx ? Draw::Tuned : Draw::Du;
+  const bool duApprox = how == Draw::Du && approx;
+  if (queuePass(how, duApprox, &window)) {
     if (consumed) *consumed = true;
     return true;
   }
-  const bool shown = drawFront(Draw::Du, approx, &window);
+  const bool shown = drawFront(how, duApprox, &window);
   // The inline draw already put the window on the glass; the panel-wide
   // match flag may legitimately still be false (an earlier approximation), so
   // success here speaks only for the window.

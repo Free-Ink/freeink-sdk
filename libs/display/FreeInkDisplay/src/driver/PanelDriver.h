@@ -154,6 +154,29 @@ class PanelDriver {
     return false;  // completed inline, not deferred
   }
 
+  // True when displayGray16ImageWindowStart() can refresh only a rectangular
+  // window of the last 16-level image instead of the whole panel.
+  virtual bool supportsGray16ImageWindow() const { return false; }
+  // Deferred DU refresh of one window of the 16-level image. `levels` is the
+  // full-panel image as in displayGray16ImageStart(); the window's rows must be
+  // current across the full line width (the driver maps whole rows and the scan
+  // masks the columns). Return/consumed semantics match displayGray16ImageStart;
+  // unsupported drivers report consumed=false so the caller takes the full path.
+  virtual bool displayGray16ImageWindowStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
+                                              uint16_t x, uint16_t y, uint16_t w, uint16_t h,
+                                              bool* consumed = nullptr) {
+    (void)bus;
+    (void)levels;
+    (void)turnOff;
+    (void)fast;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    if (consumed) *consumed = false;
+    return false;
+  }
+
   // Calibration: choose how each level of a 16-level image is driven.
   // paths[l] holds three numbers for level l (0 = white .. 15 = darkest);
   // what they mean is the driver's (see each driver). nullptr goes back to the

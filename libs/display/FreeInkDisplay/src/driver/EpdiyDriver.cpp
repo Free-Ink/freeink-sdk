@@ -230,6 +230,33 @@ uint32_t mapGray16Image(const uint8_t* levels, bool& approx) {
   return changed;
 }
 
+// mapGray16Image for one window: the window's rows are mapped across the full
+// line width (the scan's column masking honors the window's x extent), so the
+// caller must pass image rows that are current for the whole width of those
+// rows. Rows outside the window are left untouched in the front buffer.
+uint32_t mapGray16ImageWindow(const uint8_t* levels, const uint16_t winY, const uint16_t winH, bool& approx) {
+  uint8_t* front = epd_hl_get_framebuffer(&g_hl);
+  const PanelGeometry geo = epdiyDriver().geometry();
+  const uint32_t rowBytes = geo.width / 2;  // two 4-bit pixels per byte
+  uint32_t changed = 0;
+  approx = false;
+  for (uint16_t r = 0; r < winH; ++r) {
+    uint8_t* frontRow = front + (static_cast<uint32_t>(winY) + r) * rowBytes;
+    const uint8_t* levelsRow = levels + (static_cast<uint32_t>(winY) + r) * rowBytes;
+    for (uint32_t i = 0; i < rowBytes; ++i) {
+      const uint8_t left = levelsRow[i] >> 4, right = levelsRow[i] & 0x0F;
+      const uint8_t next = g_tuned ? static_cast<uint8_t>((15 - left) | ((15 - right) << 4))
+                                   : static_cast<uint8_t>(kInkLevel[left] | (kInkLevel[right] << 4));
+      if (frontRow[i] != next) {
+        changed++;
+        approx = approx || (left > 0 && left < 15) || (right > 0 && right < 15);
+      }
+      frontRow[i] = next;
+    }
+  }
+  return changed;
+}
+
 // How a frame reaches the glass.
 enum class Draw : uint8_t {
   Gc16Reinforced,  // trimmed transitions with gentle black/white same-color reinforcement
@@ -294,12 +321,11 @@ bool planGray16(const bool fast, const uint32_t changed, const uint32_t total, D
   return true;
 }
 
-// Deferred refresh (see the member displayStart/displayFinish): stage a pass
-// for the worker task, and wait out the one in flight.
-bool queuePass(Draw how, bool grayApprox);
+// Deferred refresh (see the member displayStart/displayFinish): wait out a
+// pass in flight; queuePass (below) stages the next one for the worker task.
 void waitPass();
 
-bool drawFront(Draw how, const bool grayApprox = false) {
+bool drawFront(Draw how, const bool grayApprox = false, const EpdRect* window = nullptr) {
   xSemaphoreTake(g_powerLock, portMAX_DELAY);
   const int64_t startUs = esp_timer_get_time();
   esp_timer_stop(g_powerOffTimer);
@@ -354,7 +380,8 @@ bool drawFront(Draw how, const bool grayApprox = false) {
         return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       }
       case Draw::Du:
-        return epd_hl_update_screen(&g_hl, MODE_DU, temperature);
+        return window != nullptr ? epd_hl_update_window(&g_hl, MODE_DU, temperature, *window)
+                                  : epd_hl_update_screen(&g_hl, MODE_DU, temperature);
       case Draw::Gc16Reinforced:
         // Only the trimmed table has gentle diagonals; retain differential fallback on allocation failure.
         return fast ? epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature)
@@ -381,21 +408,27 @@ bool drawFront(Draw how, const bool grayApprox = false) {
                                            "tuned clean from front", "DU"};
   const int64_t endUs = esp_timer_get_time();
   const char* waveName = how == Draw::Du ? "short" : how == Draw::Gc16Reinforced && fast ? "trimmed" : "full";
-  LOG_INF(TAG, "%s frame: %lld ms (power on %lld, waveform %lld) waveform=%s skipped=%d+%d result=0x%x",
-          kDrawNames[static_cast<uint8_t>(how)], static_cast<long long>((endUs - startUs) / 1000),
+  LOG_INF(TAG, "%s%s frame: %lld ms (power on %lld, waveform %lld) waveform=%s skipped=%d+%d result=0x%x",
+          kDrawNames[static_cast<uint8_t>(how)], window != nullptr ? " window" : "",
+          static_cast<long long>((endUs - startUs) / 1000),
           static_cast<long long>((poweredUs - startUs) / 1000), static_cast<long long>((drawnUs - poweredUs) / 1000),
           waveName, epd_last_leading_skip(), epd_last_trailing_skip(),
           static_cast<unsigned>(err));
-  g_glassMatchesFront = err == EPD_DRAW_SUCCESS;
-  if (err == EPD_DRAW_SUCCESS) {
-    g_deepInk = how == Draw::Gc16All;
-    g_builtinInk = how == Draw::Gc16All || how == Draw::Gc16Reinforced;
+  if (window == nullptr) {
+    // Panel-wide bookkeeping: only a full pass speaks for the whole glass.
+    // A window pass drove just its rows, so it neither re-establishes a
+    // panel-wide match nor clears a panel-wide approximation.
+    g_glassMatchesFront = err == EPD_DRAW_SUCCESS;
+    // A Du frame that snapped grey targets to their nearest tone left the
+    // glass approximating the front buffer; record that (a later unchanged
+    // request then converges instead of skipping) and keep the match false.
+    if (err == EPD_DRAW_SUCCESS) g_grayApprox = how == Draw::Du && grayApprox;
+    if (g_grayApprox) g_glassMatchesFront = false;
+    if (err == EPD_DRAW_SUCCESS) {
+      g_deepInk = how == Draw::Gc16All;
+      g_builtinInk = how == Draw::Gc16All || how == Draw::Gc16Reinforced;
+    }
   }
-  // A Du frame that snapped grey targets to their nearest tone left the glass
-  // approximating the front buffer; record that (a later unchanged request
-  // then converges instead of skipping) and keep the strict match false.
-  if (err == EPD_DRAW_SUCCESS) g_grayApprox = how == Draw::Du && grayApprox;
-  if (g_grayApprox) g_glassMatchesFront = false;
   if (err != EPD_DRAW_SUCCESS) LOG_ERR(TAG, "EPDiy update failed: 0x%x", static_cast<unsigned>(err));
   xSemaphoreGive(g_powerLock);
   return err == EPD_DRAW_SUCCESS;
@@ -414,11 +447,13 @@ SemaphoreHandle_t g_passDone = nullptr;
 volatile bool g_passInFlight = false;
 Draw g_queuedDraw = Draw::Gc16All;
 bool g_queuedGrayApprox = false;
+EpdRect g_queuedWindow = {0, 0, 0, 0};
+bool g_queuedWindowed = false;
 
 void epdiyPassTask(void*) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    drawFront(g_queuedDraw, g_queuedGrayApprox);
+    drawFront(g_queuedDraw, g_queuedGrayApprox, g_queuedWindowed ? &g_queuedWindow : nullptr);
     g_passInFlight = false;  // before the give, so the next queue waits on the semaphore
     xSemaphoreGive(g_passDone);
   }
@@ -454,11 +489,13 @@ void waitPass() {
 
 // Hand a planned pass to the worker. False (and nothing drawn) when the task
 // could not be created; callers then fall back to the blocking path.
-bool queuePass(Draw how, bool grayApprox) {
+bool queuePass(Draw how, bool grayApprox, const EpdRect* window = nullptr) {
   waitPass();
   if (!ensurePassTask()) return false;
   g_queuedDraw = how;
   g_queuedGrayApprox = grayApprox;
+  g_queuedWindowed = window != nullptr;
+  if (window != nullptr) g_queuedWindow = *window;
   g_passInFlight = true;
   xTaskNotifyGive(g_passTask);
   return true;
@@ -700,6 +737,50 @@ bool EpdiyDriver::displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bo
   }
   const bool shown = drawFront(how, duApprox);  // no worker: complete inline, as a false return promises
   if (consumed) *consumed = shown && (g_glassMatchesFront || duApprox);
+  return false;
+}
+
+bool EpdiyDriver::supportsGray16ImageWindow() const {
+  return g_started;
+}
+
+bool EpdiyDriver::displayGray16ImageWindowStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
+                                                uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool* consumed) {
+  (void)bus;
+  (void)turnOff;  // the timer drops the rails after the hold window
+  (void)fast;     // a window request is by construction a fast interactive edit
+  waitPass();
+  const PanelGeometry geo = geometry();
+  if (x >= geo.width || y >= geo.height || w == 0 || h == 0) {
+    if (consumed) *consumed = false;
+    return false;
+  }
+  if (x + w > geo.width) w = geo.width - x;
+  if (y + h > geo.height) h = geo.height - y;
+  if (!g_started || !levels || g_resyncPending || g_firstFrameAllPixels || (g_tuned && g_builtinInk)) {
+    // A pending resync, first frame, or built-in-table ink (deeper than the
+    // calibration table's clearing reaches) wants a whole-panel pass; let the
+    // caller take the full path that handles it.
+    if (consumed) *consumed = false;
+    return false;
+  }
+  bool approx = false;
+  const uint32_t changed = mapGray16ImageWindow(levels, y, h, approx);
+  g_basePending = false;  // the image replaces any staged grayscale base
+  if (changed == 0 && g_glassMatchesFront && !g_grayApprox) {
+    if (consumed) *consumed = true;  // the glass already shows the window
+    return false;
+  }
+  const EpdRect window = {x, y, w, h};
+  if (queuePass(Draw::Du, approx, &window)) {
+    if (consumed) *consumed = true;
+    return true;
+  }
+  const bool shown = drawFront(Draw::Du, approx, &window);
+  // The inline draw already put the window on the glass; the panel-wide
+  // match flag may legitimately still be false (an earlier approximation), so
+  // success here speaks only for the window.
+  if (consumed) *consumed = shown;
   return false;
 }
 

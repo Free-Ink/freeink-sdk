@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RefreshIdleHook.h"
 #include "X4ProTextAa.h"
 
 // UC8179 panel driver — Xteink X4 / X4 Pro, newer production run (800x480 B/W).
@@ -78,6 +79,9 @@ class Uc8179Driver : public PanelDriver {
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  // Runs during the one-pass reader text waveform only. Cleared by every display() and
+  // displayGray().
+  void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) override { _idleHook = {hook, ctx}; }
 
   // --- 4-level grayscale (anti-aliasing) ---
   // CrossPoint supplies two full 1bpp overlay masks. The driver combines them
@@ -109,6 +113,7 @@ class Uc8179Driver : public PanelDriver {
 
  private:
   X4ProTextAa _textAa;
+  RefreshIdleHook _idleHook;
   bool _readerRefresh = false;
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);

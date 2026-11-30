@@ -89,7 +89,8 @@ class Uc8179Driver : public PanelDriver {
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
-  // Runs during the one-pass reader text waveform only. Cleared by every displayGray().
+  // Runs during the one-pass reader text waveform only. Cleared by every display() and
+  // displayGray().
   void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) override { _idleHook = {hook, ctx}; }
 
   // --- 4-level grayscale (anti-aliasing) ---

@@ -1725,6 +1725,15 @@ static void testOnePassTextIdleHook() {
   showPage(true, true);
   assert(calls.count == 1);
 
+  // So does a B/W display(): the hook must not live on into the next text page.
+  d.setRefreshIdleHook(hook, &calls);
+  bus.busy = true;
+  d.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
+  bus.busy = false;
+  assert(calls.count == 1);
+  showPage(true, true);
+  assert(calls.count == 1);
+
   d.setReaderRefresh(false);
   d.display(bus, base.data(), nullptr, RefreshMode::Fast, true);
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);

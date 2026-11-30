@@ -150,7 +150,8 @@ class Ssd1677Driver : public PanelDriver {
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
   bool canUpdateGrayscaleWindow() const override { return _textAa.canUpdateWindow(); }
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
-  // Runs during the one-pass reader text waveform only. Cleared by every displayGray().
+  // Runs during the one-pass reader text waveform only. Cleared by every display() and
+  // displayGray().
   void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) override { _idleHook = {hook, ctx}; }
   bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
                                        uint16_t w, uint16_t h) override;

@@ -1169,6 +1169,7 @@ bool Ssd1677Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint1
 
 void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                 bool factoryMode) {
+  const RefreshIdleHook::Scope idleHookScope{_idleHook};
   if (_textAa.active()) {
     if (!_textAa.compose()) {
       // A window refresh ignores _needsInitialFull, so RED must hold the shown page.
@@ -1198,6 +1199,7 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     // planes are already in controller RAM; a failed refresh discards it.
     _textAa.finish(textDose(_textLut, 0), textDose(_textLut, 2), suppressHoldPulse ? 0 : textDose(_textLut, 1),
                    textDose(_textLut, 3));
+    _idleHook.run(bus);
     bus.waitRefreshComplete("SSD1677 one-pass text AA");
     if (bus.isBusy()) { _textAa.invalidate(); _needsInitialFull = true; return; }
     _isScreenOn = true;

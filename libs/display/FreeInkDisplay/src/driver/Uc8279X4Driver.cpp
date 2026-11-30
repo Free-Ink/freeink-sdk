@@ -790,6 +790,7 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   _needFullClear = false;
   _oldPlaneValid = false;
   _redriveAfterGray = true;
+  _idleHook.run(bus);  // the host works while the waveform runs
   _pendingText = true;
   // A page that powers the panel off stays blocking.
   if (turnOff) {
@@ -812,6 +813,7 @@ void Uc8279X4Driver::finishTextPage(EpdBus& bus) {
 
 void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                  bool factoryMode) {
+  const RefreshIdleHook::Scope idleHookScope{_idleHook};
   if (_textAa.active()) {
     displayTextPage(bus, turnOff);
     return;

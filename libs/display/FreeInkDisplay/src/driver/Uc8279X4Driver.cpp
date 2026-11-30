@@ -335,6 +335,7 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
 }
 
 void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  _idleHook = {};  // a hook set before this call ends with it
   // Right after a gray overlay, a Fast paint goes through stock's non-flashing
   // prev->current transition instead of a plain DU.
   if (mode == RefreshMode::Fast && !_textAa.onPanel() && _redriveAfterGray && _grayRefreshedOnce &&

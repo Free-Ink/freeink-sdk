@@ -836,6 +836,7 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   _redriveAfterGray = true;
   // Like stock, return while the waveform runs; displayFinish() waits it out.
   // A page that powers the panel off stays blocking.
+  _idleHook.run(bus);  // the host works while the waveform runs
   _pendingText = true;
   if (turnOff) {
     finishTextPage(bus);
@@ -857,6 +858,7 @@ void Uc8179Driver::finishTextPage(EpdBus& bus) {
 
 void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                bool factoryMode) {
+  const RefreshIdleHook::Scope idleHookScope{_idleHook};
   if (_textAa.active()) {
     displayTextPage(bus, turnOff);
     return;

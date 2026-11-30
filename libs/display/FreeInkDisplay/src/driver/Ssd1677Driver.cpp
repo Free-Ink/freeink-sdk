@@ -1317,6 +1317,7 @@ bool Ssd1677Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint1
 
 void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                 bool factoryMode) {
+  const RefreshIdleHook::Scope idleHookScope{_idleHook};
 #if FREEINK_SSD1677_STOCK_TURNS
   syncTurnRam(bus);
   // What follows puts gray on the glass: the next B/W refresh is not a turn.
@@ -1383,6 +1384,7 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     // planes are already in controller RAM; a failed refresh discards it.
     _textAa.finish(doses[0], doses[1], doses[2], doses[3]);
     if (_stockTextPages && !window) _textPolicy.shown(page);
+    _idleHook.run(bus);
     bus.waitRefreshComplete("SSD1677 one-pass text AA");
     if (bus.isBusy()) { _textAa.invalidate(); _needsInitialFull = true; return; }
     _isScreenOn = true;

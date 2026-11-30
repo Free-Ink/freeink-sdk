@@ -789,6 +789,7 @@ void Ssd1677Driver::powerOffController(EpdBus& bus, uint16_t settleMs) {
 }
 
 void Ssd1677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  _idleHook = {};  // a hook set before this call ends with it
   displayImpl(bus, fb, prev, mode, turnOff, /*async=*/false);
 }
 

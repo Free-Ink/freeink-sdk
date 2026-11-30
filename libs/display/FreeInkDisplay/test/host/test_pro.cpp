@@ -898,7 +898,7 @@ static void testDeferredGrayFacadeUsesCurrentDrawFrame() {
 }
 
 static void testGrayscaleWindowBounds() {
-  Uc8179Driver driver;
+  Ssd1677Driver driver;
   FreeInkDisplay display(12, 11, 13, 18, 14, 6);
   display._driver = &driver;
   display.begin();
@@ -1130,29 +1130,28 @@ static void testOnePassText() {
         for (unsigned r = 0; r < 5; ++r) assert(lastPlane(bus, 0x20 + r) == Bytes(bank + r * 49, bank + r * 49 + 49));
       }
     }
-    // Change three white pixels across a byte boundary on the second row.
-    // Every pixel outside the window, including the first row's AA ink, must hold.
-    {
+    bus.clear();
+    if constexpr (std::is_same_v<Driver, Ssd1677Driver>) {
+      // Change three white pixels across a byte boundary on the second row.
       auto update = base;
-      update[100] = 0x00;
+      update[100] = 0;
       update[101] = 0x7f;
-      bus.clear();
       assert(d.canUpdateGrayscaleWindow());
       assert(d.displayGrayscaleWindow(bus, update.data(), 6, 1, 3, 1));
-      const auto high = lastPlane(bus, std::is_same_v<Driver, Ssd1677Driver> ? 0x24 : 0x13);
-      const auto low = lastPlane(bus, std::is_same_v<Driver, Ssd1677Driver> ? 0x26 : 0x10);
-      const size_t wireRow = std::is_same_v<Driver, Ssd1677Driver>  ? 1
-                             : std::is_same_v<Driver, Uc8179Driver> ? 478
-                                                                    : 121;
-      const size_t offset = wireRow * 100;
-      assert(high[offset] == 0xfc && high[offset + 1] == 0x7f);
-      assert(low[offset] == 0 && low[offset + 1] == 0);
+      const auto& high = lastPlane(bus, 0x24);
+      const auto& low = lastPlane(bus, 0x26);
+      assert(high[100] == 0xfc && high[101] == 0x7f);
+      assert(low[100] == 0 && low[101] == 0);
       assert(d._textAa.high()[0] == 0x1f && d._textAa.high()[100] == 0xfc && d._textAa.high()[101] == 0x7f);
       assert(d._textAa.base()[100] == 0xfc && d._textAa.base()[101] == 0x7f);
-      const size_t firstVisibleRow = std::is_same_v<Driver, Uc8279X4Driver> ? 120 * 100 : 0;
-      for (size_t i = firstVisibleRow; i < firstVisibleRow + 48000; ++i) {
-        if (i != offset && i != offset + 1) assert(high[i] == 0xff && low[i] == 0);
+      for (size_t i = 0; i < 48000; ++i) {
+        if (i != 100 && i != 101) assert(high[i] == 0xff && low[i] == 0);
       }
+    } else {
+      // The affected UltraChip drivers must leave the page on the panel.
+      assert(!d.canUpdateGrayscaleWindow());
+      assert(!d.displayGrayscaleWindow(bus, base.data(), 0, 0, 480, 24));
+      assert(bus.writes.empty() && d._textAa.onPanel());
     }
     bus.clear();
     d.cleanupGrayscaleBuffers(bus, base.data());

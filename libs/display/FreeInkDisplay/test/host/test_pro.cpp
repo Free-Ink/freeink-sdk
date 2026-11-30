@@ -1135,6 +1135,66 @@ static void testOnePassText() {
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
+// The host's refresh idle hook runs once, after the one-pass text refresh has started.
+template<class Driver>
+static void testOnePassTextIdleHook() {
+  Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes base(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  d.display(bus, base.data(), nullptr, RefreshMode::Full, false);
+  d.setReaderRefresh(true);
+  struct Calls {
+    EpdBus* bus;
+    unsigned count = 0;
+    uint8_t lastCommand = 0;
+    bool busyDuringHook = false;
+  } calls{&bus};
+  const auto hook = [](void* ctx) {
+    auto* c = static_cast<Calls*>(ctx);
+    ++c->count;
+    c->lastCommand = c->bus->writes.back().command;
+    c->busyDuringHook = c->bus->isBusy();
+  };
+  const auto showPage = [&](const bool complete, const bool waveformRuns) {
+    bus.clear();
+    d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    d.copyGrayscaleLsb(bus, lsb.data());
+    if (complete) d.copyGrayscaleMsb(bus, msb.data());
+    bus.busy = waveformRuns;
+    d.displayGray(bus, base.data(), false, nullptr, false);
+    bus.busy = false;
+  };
+  const uint8_t refreshCommand = std::is_same_v<Driver, Ssd1677Driver> ? 0x20 : 0x12;
+
+  d.setRefreshIdleHook(hook, &calls);
+  showPage(true, true);
+  assert(calls.count == 1 && calls.lastCommand == refreshCommand && calls.busyDuringHook);
+  assert(d._textAa.onPanel());
+
+  // One-shot: the next page does not run it again.
+  showPage(true, true);
+  assert(calls.count == 1);
+
+  // BUSY never asserts: the hook is dropped, and the page is still shown.
+  d.setRefreshIdleHook(hook, &calls);
+  showPage(true, false);
+  assert(calls.count == 1 && d._textAa.onPanel());
+  showPage(true, true);
+  assert(calls.count == 1);
+
+  // A refused page ends the hook's lifetime too.
+  d.setRefreshIdleHook(hook, &calls);
+  showPage(false, true);
+  assert(calls.count == 1);
+  showPage(true, true);
+  assert(calls.count == 1);
+
+  d.setReaderRefresh(false);
+  d.display(bus, base.data(), nullptr, RefreshMode::Fast, true);
+  if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
+}
+
 template<class Driver>
 static void testTextAaAllocationFailure() {
   Driver d;
@@ -1172,6 +1232,9 @@ int main(int argc, char** argv) {
     BoardConfig::ACTIVE.board = board;
     testOnePassText<Ssd1677Driver>();
     testOnePassText<Uc8179Driver>();
+    testOnePassTextIdleHook<Ssd1677Driver>();
+    testOnePassTextIdleHook<Uc8179Driver>();
+    testOnePassTextIdleHook<Uc8279X4Driver>();
     testTextAaAllocationFailure<Ssd1677Driver>();
     testTextAaAllocationFailure<Uc8179Driver>();
     testTextAaAllocationFailure<Uc8279X4Driver>();

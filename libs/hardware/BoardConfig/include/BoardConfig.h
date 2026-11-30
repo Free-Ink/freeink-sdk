@@ -749,14 +749,6 @@ struct FrontlightConfig {
   //                     start level when turning on into the hold band).
   uint16_t minStartPermille = 0;
   uint16_t minHoldPermille = 0;
-  // Per-channel duty ceiling in permille of full scale; the brightness curve is
-  // spread over [0, ceiling]. 1000 = no ceiling. Metalio E-Ink4-Plus: 100, the
-  // vendor's FL_OUTPUT_MAX_PERCENT.
-  uint16_t maxPermille = 1000;
-  // Warm/cool mix as the Metalio vendor firmware does it: each channel runs at
-  // the full brightness duty scaled by min(1, 2 x its share), so neutral lights
-  // both strings fully instead of splitting one total between them.
-  bool saturatingMix = false;
 };
 
 // I2C frontlight controller (LM3630A on the EEGO A4). The controller is driven
@@ -1952,8 +1944,8 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     // Reset is on the expander, released by metalioplus::ensureBooted().
     {TouchController::Ft6336u, 0, 1, 5, PIN_UNASSIGNED, 0x38, 0, 1215, 0, 683, false, 0, true, false,
      PIN_UNASSIGNED, true, false, true, true},
-    // Match vendor PWM timing and resolution; retain the 10% cap and saturating mix.
-    {6, 20000, 10, true, 7, false, 0, 10, 100, true},
+    // Match vendor PWM timing and resolution.
+    {6, 20000, 10, true, 7, false, 0, 10},
     NO_AUDIO,
     NO_LEDS,
     NO_FLIP,

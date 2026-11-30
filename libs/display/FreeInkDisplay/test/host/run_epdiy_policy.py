@@ -17,7 +17,7 @@ code=r'''
 #include <cstring>
 struct EpdBus {};
 enum class RefreshMode {Full,Half,Fast};
-enum class Draw {Gc16Reinforced,Gc16All,Clean,Tuned,TunedClean};
+enum class Draw {Gc16Reinforced,Gc16All,Tuned,TunedClean};
 static bool g_started=true,g_basePending,g_resyncPending,g_firstFrameAllPixels,g_glassMatchesFront=true;
 static unsigned changed,calls;
 static Draw last;
@@ -42,7 +42,7 @@ int main() {
  g_glassMatchesFront=false;run(RefreshMode::Fast);assert(calls==1 && last==Draw::Gc16Reinforced);
  g_glassMatchesFront=true;
  run(RefreshMode::Half);assert(calls==1 && last==Draw::Gc16All);
- run(RefreshMode::Full);assert(calls==1 && last==Draw::Clean);
+ run(RefreshMode::Full);assert(calls==1 && last==Draw::Gc16All);
  g_firstFrameAllPixels=true;run(RefreshMode::Fast);assert(calls==1 && last==Draw::Gc16All && !g_firstFrameAllPixels);
  g_resyncPending=true;run(RefreshMode::Fast);assert(calls==1 && last==Draw::Gc16All && !g_resyncPending);
  g_basePending=true;changed=1;run(RefreshMode::Fast);assert(!g_basePending);

@@ -69,8 +69,10 @@ not drive, it supplies the TPS65185, which stops answering at 0x68 when the
 rail is low. The idle modem on it costs about 11 mA.
 
 To sleep, finish display and storage work, call `display.deepSleep()`, then
-`metalioplus::powerOff()`. As in the vendor firmware it toggles the
-power-switch line until the switch chip cuts power, with USB connected too; a
+`metalioplus::powerOff()`. `deepSleep()` redraws the sleep image with GC16 on
+every pixel unless it was already drawn that way (a Full or Half frame, or a
+16-level image drawn with `fast` false and no calibration table). As in the
+vendor firmware, `powerOff()` toggles the power-switch line until the switch chip cuts power, with USB connected too; a
 power-key press then cold-boots the board, so after a successful cut every wake
 is a power-on reset. Plugging USB in does not turn it back on.
 
@@ -105,16 +107,15 @@ libs/display/epdiy`.
 
 | Mode | Waveform |
 |---|---|
-| Full | Black/white clear cycles, then GC16 on every pixel from white (the vendor's deep clean) |
-| Half | GC16 on every pixel, unchanged ones included, which cleans the residue DU leaves |
+| Full | GC16 on every pixel, unchanged ones included; the table drives a pixel that stays white or black through the other color and back, so no separate clear runs |
+| Half | Same as Full |
 | Fast | DU on changed pixels; a change over a quarter of the screen runs GC16 on the changed pixels, because DU leaves a ghost |
 | Grayscale overlay | Two extra grey levels (EPDiy levels 3 and 5) written into the front buffer, drawn with GC16 on the changed pixels |
 | 16-level image | `displayGray16Image()`: GC16 on every pixel, or on the changed pixels when `fast` |
 
-At `begin()` the driver clears the glass with three black/white cycles, as the
-vendor firmware does, and the first frame after that drives every pixel with
-GC16 (as Half) whatever the consumer requests: a differential first frame never
-drives pixels that stay white, which left a ghost of the sleep image. A Fast
+`begin()` does not touch the glass. The first frame after it drives every pixel
+whatever the consumer requests: a differential first frame never drives pixels
+that stay white, which left a ghost of the sleep image. A Fast
 frame that changes nothing is skipped without powering the panel. The TPS65185
 rails are dropped after every frame. Consumers should request Half when leaving
 grey content (a book page): a changed-pixels update left a ghost of the book in
@@ -157,8 +158,8 @@ than white left alone, so without a top-up the areas a screen change clears
 stand out against the rest. With the table in use a changed pixel is cleared
 to white and then driven to its level and unchanged grays are not driven, so each level's
 appearance depends on its own numbers alone. A clean (not fast) image is drawn
-from a cleared white screen. So is the first image after an every-pixel frame of
-the built-in table (the first frame after `begin()`, a Half or Full B/W frame):
+from white after one black/white clear cycle. So is the first image after an every-pixel frame of
+the built-in table (a Full or Half B/W frame):
 that ink is driven deeper than the table's clearing reaches and would otherwise
 stay as a ghost. A table longer than 64 frames is
 refused.
@@ -223,13 +224,12 @@ the 0x1F bit was found by logging the registers across an unplug.
 ## Frontlight
 
 Two LEDC channels drive the warm and cool strings at the vendor's 20 kHz,
-10-bit PWM settings. Output remains capped at 10% duty (`maxPermille = 100`),
-with the vendor's saturating mix: each channel runs at the brightness duty
-scaled by min(1, 2 × its share), so neutral lights both strings fully.
+10-bit PWM settings, over the full duty range. The warmth setting splits the
+brightness between them, as on the other warm/cool boards; the vendor firmware
+instead runs both strings fully at neutral.
 The SDK retains its perceptual brightness curve and minimum duty
 (`minHoldPermille = 10`); these differ from the vendor's linear brightness ramp.
-The cap leaves about 100 PWM steps, so adjacent low brightness settings can
-share a duty. Colour and low-brightness behavior need hardware verification.
+Colour and low-brightness behavior need hardware verification.
 `FREEINK_FRONTLIGHT_LS` is not supported here
 yet: the S31's LEDC has no RC_FAST source, and light sleep is not usable.
 

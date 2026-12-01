@@ -155,7 +155,7 @@ split the range evenly, but the difference needs a magnifier to see. VCOM at
 maps each level to a waveform level through a table interpolated from the ramp
 scan above (`kInkLevel` in `EpdiyDriver.cpp`). A fast turn to the image already
 on the glass draws nothing. 16-level images are exercised on a physical unit
-by the keyboard's grey composition and the tuned window passes.
+by the keyboard's grey composition and the tuned whole-panel passes.
 
 ### Calibrating the 16 levels
 

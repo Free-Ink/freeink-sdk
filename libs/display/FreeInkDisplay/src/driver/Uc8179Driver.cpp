@@ -9,6 +9,17 @@
 #if defined(BOARD_HAS_PSRAM)
 #include <esp_heap_caps.h>
 #endif
+// TEMP: text AA timing; remove before a PR.
+#if __has_include(<esp_timer.h>)
+#include <esp_timer.h>
+#define TEXT_AA_US() static_cast<uint32_t>(esp_timer_get_time())
+#define TEXT_AA_LOG(...) do { if (Serial) Serial.printf(__VA_ARGS__); } while (0)
+#else
+#define TEXT_AA_US() 0u
+template <class... Args>
+inline void textAaLogNoop(const char*, Args...) {}
+#define TEXT_AA_LOG(...) textAaLogNoop(__VA_ARGS__)
+#endif
 
 namespace freeink {
 namespace {
@@ -163,6 +174,7 @@ void Uc8179Driver::initController(EpdBus& bus) {
   _isScreenOn = false;
   _grayRefreshedOnce = false;
   _bwPlanesSynced = false;
+  _textAaRestoreOwed = false;
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
 }
@@ -230,7 +242,20 @@ void Uc8179Driver::begin(EpdBus& bus) {
   initController(bus);
 }
 
+void Uc8179Driver::restoreTextAaBaseline(EpdBus& bus) {
+  if (!_textAaRestoreOwed) return;
+  _textAaRestoreOwed = false;
+  // A pending full clear does not read the old plane.
+  if (_needFullClear) return;
+  // Only DTM1 is read: every refresh path rewrites DTM2 before activation.
+  // Ink is the complement of the shown page.
+  bus.waitBusy(" 8179 text restore");
+  streamPlane(bus, CMD_DTM1, _textAa.ink(), /*invert=*/true);
+  _oldPlaneValid = true;
+}
+
 void Uc8179Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  restoreTextAaBaseline(bus);
   // CrossPoint's whole-plane text-AA path calls ordinary displayBuffer(FAST)
   // for its B/W base. After an AA page, route that base through stock's
   // non-flashing previous->current transition; promoting it to GC fixed the
@@ -287,6 +312,7 @@ void Uc8179Driver::transitionGrayscaleBaseFinish(EpdBus& bus, const uint8_t* fb,
 
 void Uc8179Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
   if (!fb) return;
+  restoreTextAaBaseline(bus);
 
   // Factory.bin's first gray_aa call paints its B/W base normally. Later calls
   // do NOT paint the new base and then condition two equal planes: they load the
@@ -306,6 +332,7 @@ void Uc8179Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshM
 
 bool Uc8179Driver::displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
   if (!fb) return false;
+  restoreTextAaBaseline(bus);
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
@@ -361,6 +388,7 @@ void Uc8179Driver::streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* lh
 }
 
 bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  restoreTextAaBaseline(bus);
   _textAa.invalidate();
   const bool paintDestination = _directGrayOnPanel;
   _directGrayOnPanel = false;
@@ -716,10 +744,13 @@ bool Uc8179Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16
 void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                bool factoryMode) {
   if (_textAa.active()) {
+    const uint32_t composeStart = TEXT_AA_US();
     if (!_textAa.compose()) { _textAa.invalidate(); _needFullClear = true; return; }
+    const uint32_t composeUs = TEXT_AA_US() - composeStart;
     bus.waitBusy("8179 text ready");
     streamPlane(bus, CMD_DTM1, _textAa.low());
     streamPlane(bus, CMD_DTM2, _textAa.high());
+    _textAaRestoreOwed = false;
     bus.cmd(CMD_PANEL_SETTING);
     bus.data(_cfg.psr0);
     bus.data(_cfg.psr1);
@@ -736,10 +767,16 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     bus.data(7);
     if (!_isScreenOn) { bus.cmd(CMD_POWER_ON); bus.waitBusy("8179 text power"); _isScreenOn = true; }
     bus.cmd(CMD_DISPLAY_REFRESH);
+    // Like stock, update the charge history while the waveform runs. Both
+    // planes are already in controller RAM; a failed refresh discards it.
+    const uint32_t finishStart = TEXT_AA_US();
+    _textAa.finish(20, -1, -1, -22);
+    const uint32_t finishUs = TEXT_AA_US() - finishStart;
     bus.waitRefreshComplete("UC8179 one-pass text AA");
     if (bus.isBusy()) { _textAa.invalidate(); _needFullClear = true; return; }
+    TEXT_AA_LOG("[%lu]   Text AA CPU: compose %lu us, finish %lu us\n", millis(),
+                static_cast<unsigned long>(composeUs), static_cast<unsigned long>(finishUs));
     _grayRefreshedOnce = true;
-    _textAa.finish(20, -1, -1, -22);
     _needFullClear = false;
     _oldPlaneValid = false;
     _bwPlanesSynced = false;
@@ -863,9 +900,9 @@ void Uc8179Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
     return;
   }
   if (_textAa.onPanel()) {
-    streamPlane(bus, CMD_DTM1, _textAa.high());
-    streamPlane(bus, CMD_DTM2, _textAa.high());
-    _oldPlaneValid = true;
+    // Both planes still hold text selectors. The next text page overwrites
+    // them, so restore the shown page only before a B/W refresh needs it.
+    _textAaRestoreOwed = true;
     return;
   }
 

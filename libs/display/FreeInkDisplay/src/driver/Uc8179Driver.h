@@ -114,6 +114,8 @@ class Uc8179Driver : public PanelDriver {
   void startBwRefresh(EpdBus& bus, bool fast);
   void configureDirectGrayscale(EpdBus& bus);
   void restoreBwConfiguration(EpdBus& bus);
+  // Restore the shown text-AA page into DTM1 if cleanup deferred it.
+  void restoreTextAaBaseline(EpdBus& bus);
   // Stream a framebuffer into a RAM plane (ramCmd): reverse row order, use PSR
   // SHL for horizontal panel direction, then pad to the addressed gate count.
   // Used for both NEW plane (0x13) and OLD-plane sync (0x10).
@@ -169,6 +171,8 @@ class Uc8179Driver : public PanelDriver {
   // True when both controller planes have been restored to the displayed B/W
   // base. False while an ordinary refresh or AA selector upload is in flight.
   bool _bwPlanesSynced = false;
+  // Set when cleanup skipped restoring the shown text-AA page into RAM.
+  bool _textAaRestoreOwed = false;
   // Set after every grayscale refresh. The next ordinary Fast B/W paint uses
   // stock's non-flashing XTF_PRE_BW_MID transition instead of DU. Explicit Half
   // remains the complement-driven GC scrub for periodic and sleep cleanup.

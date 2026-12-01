@@ -1135,6 +1135,60 @@ static void testOnePassText() {
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
+// UC8179 cleanup leaves text selectors in RAM. The next text page overwrites
+// them; a B/W refresh first restores the shown page into DTM1.
+static void testUc8179DeferredTextRestore() {
+  Uc8179Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes base(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  base[0] = 0x7f;
+  lsb[0] = 0x40;
+  msb[0] = 0x20;
+  d.display(bus, base.data(), nullptr, RefreshMode::Full, false);
+  d.setReaderRefresh(true);
+  const auto textPage = [&] {
+    d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, true);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+    d.displayGray(bus, base.data(), true, nullptr, false);
+    assert(d._textAa.onPanel());
+  };
+  const auto planeWrites = [&] {
+    unsigned n = 0;
+    for (const auto& w : bus.writes) n += w.command == 0x10 || w.command == 0x13;
+    return n;
+  };
+  textPage();
+  const Bytes shown(d._textAa.high(), d._textAa.high() + 48000);
+  bus.clear();
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  assert(bus.writes.empty());
+
+  textPage();
+  assert(planeWrites() == 2);  // only the new selectors
+  const Bytes shownNext(d._textAa.high(), d._textAa.high() + 48000);
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  assert(shownNext == shown);
+
+  EpdBus expected;
+  d.streamPlane(expected, 0x10, shown.data());
+  bus.clear();
+  d.setReaderRefresh(false);
+  d.display(bus, base.data(), nullptr, RefreshMode::Fast, true);
+  assert(bus.writes.size() >= 2);
+  assert(bus.writes[0].command == 0x10 && bus.writes[0].bytes == expected.writes[0].bytes);
+  assert(bus.writes[1].command != 0x10);
+  // The refresh still writes its own DTM2 before activation.
+  size_t refresh = 0;
+  while (refresh < bus.writes.size() && bus.writes[refresh].command != 0x12) ++refresh;
+  bool newPlane = false;
+  for (size_t i = 1; i < refresh; ++i) newPlane |= bus.writes[i].command == 0x13;
+  assert(refresh < bus.writes.size() && newPlane);
+  assert(!d._textAaRestoreOwed);
+  free(d._grayBase);
+}
+
 template<class Driver>
 static void testTextAaAllocationFailure() {
   Driver d;
@@ -1172,6 +1226,7 @@ int main(int argc, char** argv) {
     BoardConfig::ACTIVE.board = board;
     testOnePassText<Ssd1677Driver>();
     testOnePassText<Uc8179Driver>();
+    testUc8179DeferredTextRestore();
     testTextAaAllocationFailure<Ssd1677Driver>();
     testTextAaAllocationFailure<Uc8179Driver>();
     testTextAaAllocationFailure<Uc8279X4Driver>();

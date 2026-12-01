@@ -1281,6 +1281,50 @@ static void testSsd1677DeferredTextRestore() {
   d.display(bus, base.data(), nullptr, RefreshMode::Half, true);
   red = redBeforeRefresh();
   assert(red.size() == 1 && *red[0] == base && !d._textAaRestoreOwed);
+
+  // A B/W window changes the glass, so the text state no longer describes it.
+  d.setReaderRefresh(true);
+  textPage();
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  bus.clear();
+  d.displayWindow(bus, base.data(), nullptr, 0, 0, 8, 8, true);
+  red = redBeforeRefresh();
+  assert(!red.empty() && *red[0] == shown);
+  assert(!d._textAa.onPanel() && !d.canUpdateGrayscaleWindow());
+}
+
+// A black-pulse board turns a Full into a Half that reads RED.
+static void testSsd1677BlackPulseTextRestore() {
+  Ssd1677Config cfg = ssd1677DefaultConfig();
+  cfg.blackPulseClean = true;
+  Ssd1677Driver d(cfg);
+  EpdBus bus;
+  d.begin(bus);
+  Bytes base(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  base[0] = 0x7f;
+  lsb[0] = 0x40;
+  d.display(bus, base.data(), nullptr, RefreshMode::Full, false);
+  d.setReaderRefresh(true);
+  d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, true);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, base.data(), true, nullptr, false);
+  assert(d._textAa.onPanel());
+  const Bytes shown(d._textAa.high(), d._textAa.high() + 48000);
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  bus.clear();
+  d.setReaderRefresh(false);
+  d.display(bus, base.data(), nullptr, RefreshMode::Full, false);
+  // RED must hold the shown page before the first pulse.
+  const Bytes* red = nullptr;
+  for (const auto& w : bus.writes) {
+    if (w.command == 0x20) break;
+    if (w.command == 0x26) {
+      red = &w.bytes;
+      break;
+    }
+  }
+  assert(red && *red == shown);
 }
 
 template<class Driver>
@@ -1320,6 +1364,7 @@ int main(int argc, char** argv) {
     BoardConfig::ACTIVE.board = board;
     testOnePassText<Ssd1677Driver>();
     testSsd1677DeferredTextRestore();
+    testSsd1677BlackPulseTextRestore();
     testOnePassText<Uc8179Driver>();
     testUc8179DeferredTextRestore();
     testTextAaAllocationFailure<Ssd1677Driver>();

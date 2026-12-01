@@ -821,7 +821,8 @@ void Ssd1677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
 }
 
 bool Ssd1677Driver::refreshReadsRed(const uint8_t* prev, RefreshMode mode) const {
-  // Picco diffs against _piccoOld, and only Fast or a black-pulse Half keeps RED.
+  // Picco diffs against _piccoOld. A black-pulse board can promote Full to a
+  // Half that reads RED, so any of its modes needs the restore.
   return prev == nullptr && !(_cfg.piccoWaveforms && _piccoOld) &&
          (mode == RefreshMode::Fast || _cfg.blackPulseClean);
 }
@@ -998,6 +999,7 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
 
   // The refresh compares the whole panel, so RED outside the window must match.
   restoreTextAaBaseline(bus, true);
+  _textAa.invalidate();
   const uint16_t windowWidthBytes = w / 8;
   const uint32_t windowBufferSize = static_cast<uint32_t>(windowWidthBytes) * h;
 

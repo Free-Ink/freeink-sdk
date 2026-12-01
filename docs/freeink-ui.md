@@ -793,6 +793,14 @@ clearance below so the highlight stays centered. Firmware can tune this geometry
 `QwertyKeyboardProps`.
 Negative padding or gap values are treated as zero.
 
+The interaction buffer's `setFlash()` briefly highlights the tapped key
+(focused-style dither by default). Panels whose fast refresh paths cannot
+converge gray ink can set `flashStyle` to `KeyFlashStyle::BlackFill` on
+`KeyboardProps` or `QwertyKeyboardProps`: the flash paints a solid black
+square with the key's label or icon drawn white over it, so a flash cycle
+only ever drives black/white pixels. Custom components can find the
+flashing element with `Frame::isFlashing(action, value)`.
+
 The keyboard is stateless like every component: Shift and mode ("?123"/"ABC")
 keys only report their actions. With `symbols` set, `shifted` selects the
 second symbols page — the shift slot reads "#+=" on page one and "123" on page

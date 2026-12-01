@@ -74,6 +74,12 @@ struct KeyboardLayout {
   uint8_t rowCount = 0;
 };
 
+// How a key renders the tap flash (see KeyboardProps::flashStyle).
+enum class KeyFlashStyle : uint8_t {
+  Focused,  // the focused style's dither — the default look
+  BlackFill // solid black square, key content drawn white over it
+};
+
 struct KeyboardProps {
   const KeyboardLayout* layout = nullptr;
   ActionId keyAction = NO_ACTION;
@@ -128,6 +134,13 @@ struct KeyboardProps {
   // letters, numbers, or symbols use the narrowest unit that fits any such
   // row, while control-only rows continue to fill their available width.
   bool uniformKeyWidth = true;
+  // Tap-flash rendering for the keys. Focused (the default) paints the flash
+  // with the focused style's dither. BlackFill paints a solid black square
+  // inset past the border and the corner anti-aliasing with the key's
+  // content drawn white over it, so a flash cycle only ever drives
+  // black/white core pixels — on panels whose fast refresh paths cannot
+  // converge gray, that keeps the flash from leaving mid-level residue.
+  KeyFlashStyle flashStyle = KeyFlashStyle::Focused;
 };
 
 // Preferred total height for touch entry. Match the height of a character key
@@ -674,20 +687,73 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
       trim = static_cast<int16_t>(trim > 8 ? trim - 8 : 0);
       altHintTopInset = static_cast<int16_t>(trim / 2);
     }
-    button(frame, keyRect, bp);
-
     // Delete, Shift, and the script switch use universal glyphs. Symbol-page
-    // Shift keys keep their explicit "#+=" / "123" labels.
+    // Shift keys keep their explicit "#+=" / "123" labels. Hoisted above the
+    // flash block so a BlackFill flash can draw the same glyph inverted.
     const bool iconShift = key.kind == KeyKind::Shift && !key.label && !props.shiftLabel;
+    const BitmapRef kindIcon = key.kind == KeyKind::Delete
+                                   ? lucideDeleteIcon28()
+                                   : (key.kind == KeyKind::Lang ? lucideGlobeIcon24() : lucideArrowBigUpIcon24());
+    // BlackFill flash: the key draws at rest with a solid black square inset
+    // past the border and the corner anti-aliasing on top, and its content
+    // (label or icon) drawn white over the square. The focused style must not
+    // paint under it — a flash cycle that touches gray pixels cannot be
+    // converged by the fast black/white refresh paths some panels run
+    // between full passes.
+    const bool blackFlash = props.flashStyle == KeyFlashStyle::BlackFill && frame.isFlashing(action, key.value);
+    const char* flashLabel = nullptr;
+    BitmapRef flashIcon{};
+    if (blackFlash) {
+      // The key's content re-draws inverted (white) over the black square:
+      // its core pixels stay pure black/white, so the flash cycle keeps that
+      // property. Alt-hint keys lose their tiny corner hint for the flash.
+      flashLabel = bp.label && bp.label[0] ? bp.label : (hasAltHint ? label : nullptr);
+      if (key.kind == KeyKind::Delete || key.kind == KeyKind::Lang || iconShift) flashIcon = kindIcon;
+      bp.label = nullptr;
+      bp.icon = {};
+      bp.iconAsset = {};
+      bp.styles.focused = styles.normal;
+    }
+    button(frame, keyRect, bp);
+    if (blackFlash) {
+      const int16_t inset = static_cast<int16_t>(props.keyRadius) + 1;
+      if (keyRect.width > 2 * inset && keyRect.height > 2 * inset) {
+        frame.target().fill(Rect{static_cast<int16_t>(keyRect.x + inset), static_cast<int16_t>(keyRect.y + inset),
+                             static_cast<int16_t>(keyRect.width - 2 * inset),
+                             static_cast<int16_t>(keyRect.height - 2 * inset)},
+                            Paint::solid(Color::Black));
+        if (flashIcon) {
+          const int16_t maxSize =
+              static_cast<int16_t>((keyRect.height < keyRect.width ? keyRect.height : keyRect.width) - 2 * inset);
+          const int16_t nativeSize = static_cast<int16_t>(flashIcon.width < flashIcon.height ? flashIcon.width : flashIcon.height);
+          const int16_t iconSize = nativeSize < maxSize ? nativeSize : maxSize;
+          frame.target().bitmap(centeredRect(keyRect, Size{iconSize, iconSize}), flashIcon, BitmapMode::Contain,
+                                Paint::solid(Color::White));
+        } else if (flashLabel) {
+          TextStyle flashText = bp.text;
+          flashText.align = TextAlign::Center;
+          flashText.maxLines = 1;
+          flashText.color = Color::White;
+          const int16_t lh = frame.target().lineHeight(flashText.font);
+          const Size ts = frame.target().measureText(flashText.font, flashLabel, flashText);
+          const int16_t availW = static_cast<int16_t>(keyRect.width - 2 * inset);
+          const int16_t availH = static_cast<int16_t>(keyRect.height - 2 * inset);
+          if (ts.width > 0 && availW >= ts.width && availH >= lh) {
+            frame.target().text(Rect{static_cast<int16_t>(keyRect.x + (keyRect.width - ts.width) / 2),
+                                     static_cast<int16_t>(keyRect.y + (keyRect.height - lh) / 2), ts.width, lh},
+                                flashLabel, flashText);
+          }
+        }
+      }
+      return;
+    }
+
     if (key.kind == KeyKind::Delete || key.kind == KeyKind::Lang || iconShift) {
       const Paint ink = styles.resolve(frame.stateFor(action, key.value, state)).foreground;
       const int16_t maxSize = keyRect.height < keyRect.width ? keyRect.height : keyRect.width;
-      const BitmapRef icon = key.kind == KeyKind::Delete
-                                 ? lucideDeleteIcon28()
-                                 : (key.kind == KeyKind::Lang ? lucideGlobeIcon24() : lucideArrowBigUpIcon24());
-      const int16_t nativeSize = static_cast<int16_t>(icon.width < icon.height ? icon.width : icon.height);
+      const int16_t nativeSize = static_cast<int16_t>(kindIcon.width < kindIcon.height ? kindIcon.width : kindIcon.height);
       const int16_t iconSize = nativeSize < maxSize ? nativeSize : maxSize;
-      frame.target().bitmap(centeredRect(keyRect, Size{iconSize, iconSize}), icon, BitmapMode::Contain, ink);
+      frame.target().bitmap(centeredRect(keyRect, Size{iconSize, iconSize}), kindIcon, BitmapMode::Contain, ink);
       return;
     }
 

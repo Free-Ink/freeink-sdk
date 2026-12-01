@@ -1203,6 +1203,86 @@ static void testUc8179DeferredTextRestore() {
   free(d._grayBase);
 }
 
+// SSD1677 cleanup leaves text selectors in RED. The next text page overwrites
+// them; a B/W refresh that diffs against RED first restores the shown page.
+static void testSsd1677DeferredTextRestore() {
+  Ssd1677Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes base(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  base[0] = 0x7f;
+  lsb[0] = 0x40;
+  msb[0] = 0x20;
+  d.display(bus, base.data(), nullptr, RefreshMode::Full, false);
+  d.setReaderRefresh(true);
+  const auto stagePage = [&] {
+    d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, true);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  };
+  const auto textPage = [&] {
+    stagePage();
+    d.displayGray(bus, base.data(), true, nullptr, false);
+    assert(d._textAa.onPanel());
+  };
+  // RED planes written before the first activation.
+  const auto redBeforeRefresh = [&] {
+    std::vector<const Bytes*> red;
+    for (const auto& w : bus.writes) {
+      if (w.command == 0x20) break;
+      if (w.command == 0x26) red.push_back(&w.bytes);
+    }
+    return red;
+  };
+  textPage();
+  const Bytes shown(d._textAa.high(), d._textAa.high() + 48000);
+  bus.clear();
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  assert(bus.writes.empty());
+
+  textPage();
+  unsigned redWrites = 0;
+  for (const auto& w : bus.writes) redWrites += w.command == 0x26;
+  assert(redWrites == 1);  // only the new selectors
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  bus.clear();
+  d.setReaderRefresh(false);
+  d.display(bus, base.data(), nullptr, RefreshMode::Fast, true);
+  auto red = redBeforeRefresh();
+  assert(red.size() == 1 && *red[0] == shown && !d._textAaRestoreOwed);
+
+  // A skipped page has new planes staged; RED still gets the shown page.
+  d.setReaderRefresh(true);
+  textPage();
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  stagePage();
+  bus.clear();
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  red = redBeforeRefresh();
+  assert(!red.empty() && *red[0] == shown && !d._textAaRestoreOwed);
+
+  // An incomplete page fails compose; RED gets the shown page back at once.
+  textPage();
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, true);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  bus.clear();
+  d.displayGray(bus, base.data(), true, nullptr, false);
+  assert(lastPlane(bus, 0x26) == shown && !d._textAaRestoreOwed);
+  d.setReaderRefresh(false);
+  d.display(bus, base.data(), nullptr, RefreshMode::Full, true);
+
+  // Half rewrites RED from the frame, so it skips the restore.
+  d.setReaderRefresh(true);
+  textPage();
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  bus.clear();
+  d.setReaderRefresh(false);
+  d.display(bus, base.data(), nullptr, RefreshMode::Half, true);
+  red = redBeforeRefresh();
+  assert(red.size() == 1 && *red[0] == base && !d._textAaRestoreOwed);
+}
+
 template<class Driver>
 static void testTextAaAllocationFailure() {
   Driver d;
@@ -1239,6 +1319,7 @@ int main(int argc, char** argv) {
   for (auto board : {BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic}) {
     BoardConfig::ACTIVE.board = board;
     testOnePassText<Ssd1677Driver>();
+    testSsd1677DeferredTextRestore();
     testOnePassText<Uc8179Driver>();
     testUc8179DeferredTextRestore();
     testTextAaAllocationFailure<Ssd1677Driver>();

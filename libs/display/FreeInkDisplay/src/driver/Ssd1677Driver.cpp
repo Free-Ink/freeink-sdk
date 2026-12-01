@@ -446,6 +446,7 @@ void Ssd1677Driver::begin(EpdBus& bus) {
 
 void Ssd1677Driver::initController(EpdBus& bus) {
   _piccoAbsoluteRetained = false;
+  _textAaRestoreOwed = false;
   constexpr uint8_t TEMP_SENSOR_INTERNAL = 0x80;
 
   bus.cmd(CMD_SOFT_RESET);
@@ -819,8 +820,31 @@ void Ssd1677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   }
 }
 
+bool Ssd1677Driver::refreshReadsRed(const uint8_t* prev, RefreshMode mode) const {
+  // Picco diffs against _piccoOld, and only Fast or a black-pulse Half keeps RED.
+  return prev == nullptr && !(_cfg.piccoWaveforms && _piccoOld) &&
+         (mode == RefreshMode::Fast || _cfg.blackPulseClean);
+}
+
+void Ssd1677Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
+  if (!_textAaRestoreOwed) return;
+  _textAaRestoreOwed = false;
+  if (!needOldPlane) return;
+  // Ink is the complement of the shown page; stage() may already hold new planes.
+  setRamArea(bus, 0, 0, _w, _h);
+  bus.cmd(CMD_WRITE_RAM_RED);
+  auto txn = bus.beginTxn();
+  uint8_t chunk[128];
+  for (uint32_t offset = 0; offset < _bufferSize; offset += sizeof(chunk)) {
+    const uint16_t count = _bufferSize - offset < sizeof(chunk) ? _bufferSize - offset : sizeof(chunk);
+    for (uint16_t i = 0; i < count; ++i) chunk[i] = static_cast<uint8_t>(~_textAa.ink()[offset + i]);
+    txn.writeBytes(chunk, count);
+  }
+}
+
 void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff,
                                 bool async) {
+  restoreTextAaBaseline(bus, refreshReadsRed(prev, mode));
   _textAa.invalidate();
   _piccoAbsoluteRetained = false;
   const bool cold = _needsInitialFull;
@@ -972,6 +996,8 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
     return;
   }
 
+  // The refresh compares the whole panel, so RED outside the window must match.
+  restoreTextAaBaseline(bus, true);
   const uint16_t windowWidthBytes = w / 8;
   const uint32_t windowBufferSize = static_cast<uint32_t>(windowWidthBytes) * h;
 
@@ -1017,6 +1043,7 @@ void Ssd1677Driver::seedPreviousFrame(EpdBus& bus, const uint8_t* buf) {
   // fast refresh diffs the new frame against this baseline instead of a stale one.
   setRamArea(bus, 0, 0, _w, _h);
   writeRam(bus, CMD_WRITE_RAM_RED, buf, _bufferSize);
+  _textAaRestoreOwed = false;
 }
 
 void Ssd1677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) {
@@ -1026,6 +1053,8 @@ void Ssd1677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode
     _textAa.begin(fb);
     return;
   }
+  // Absolute input rewrites both planes; Overlay paints its base with display().
+  restoreTextAaBaseline(bus, mode != GrayscaleMode::Absolute && refreshReadsRed(nullptr, fallback));
   _textAa.invalidate();
   _piccoAbsoluteRetained = false;
   _absoluteInput = mode == GrayscaleMode::Absolute;
@@ -1109,12 +1138,19 @@ bool Ssd1677Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint1
 void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                 bool factoryMode) {
   if (_textAa.active()) {
-    if (!_textAa.compose()) { _textAa.invalidate(); _needsInitialFull = true; return; }
+    if (!_textAa.compose()) {
+      // A window refresh ignores _needsInitialFull, so RED must hold the shown page.
+      restoreTextAaBaseline(bus, true);
+      _textAa.invalidate();
+      _needsInitialFull = true;
+      return;
+    }
     powerOn(bus);
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, _textAa.high(), _bufferSize);
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_RED, _textAa.low(), _bufferSize);
+    _textAaRestoreOwed = false;
     setCustomLut(bus, true, _textLut);
     bus.cmd(CMD_BORDER_WAVEFORM);
     bus.data(0xC0);
@@ -1123,9 +1159,11 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
     bus.data(0xCC);
     bus.cmd(CMD_MASTER_ACTIVATION);
+    // Like stock, update the charge history while the waveform runs. Both
+    // planes are already in controller RAM; a failed refresh discards it.
+    _textAa.finish(textDose(_textLut, 0), textDose(_textLut, 2), textDose(_textLut, 1), textDose(_textLut, 3));
     bus.waitRefreshComplete("SSD1677 one-pass text AA");
     if (bus.isBusy()) { _textAa.invalidate(); _needsInitialFull = true; return; }
-    _textAa.finish(textDose(_textLut, 0), textDose(_textLut, 2), textDose(_textLut, 1), textDose(_textLut, 3));
     _isScreenOn = true;
     _needsInitialFull = _needsGrayClear = false;
     _inGrayscaleMode = true;
@@ -1285,8 +1323,8 @@ void Ssd1677Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
     return;
   }
   if (_textAa.onPanel()) {
-    setRamArea(bus, 0, 0, _w, _h);
-    writeRam(bus, CMD_WRITE_RAM_RED, _textAa.high(), _bufferSize);
+    // The next text page rewrites both planes; B/W refreshes that read RED restore it first.
+    _textAaRestoreOwed = true;
     _inGrayscaleMode = false;
     return;
   }
@@ -1336,6 +1374,7 @@ void Ssd1677Driver::setCustomLut(EpdBus& bus, bool enabled, const unsigned char*
 
 void Ssd1677Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
+  _textAaRestoreOwed = false;
   // Stock parity (_powerOff): park the border at its init value so it is not left
   // driven with the full-refresh waveform through deep sleep, then power down
   // analog/clock. Stock does not touch CTRL1 here.

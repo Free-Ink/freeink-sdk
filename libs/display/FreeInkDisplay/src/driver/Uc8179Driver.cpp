@@ -9,17 +9,6 @@
 #if defined(BOARD_HAS_PSRAM)
 #include <esp_heap_caps.h>
 #endif
-// TEMP: text AA timing; remove before a PR.
-#if __has_include(<esp_timer.h>)
-#include <esp_timer.h>
-#define TEXT_AA_US() static_cast<uint32_t>(esp_timer_get_time())
-#define TEXT_AA_LOG(...) do { if (Serial) Serial.printf(__VA_ARGS__); } while (0)
-#else
-#define TEXT_AA_US() 0u
-template <class... Args>
-inline void textAaLogNoop(const char*, Args...) {}
-#define TEXT_AA_LOG(...) textAaLogNoop(__VA_ARGS__)
-#endif
 
 namespace freeink {
 namespace {
@@ -748,14 +737,12 @@ bool Uc8179Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16
 void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                bool factoryMode) {
   if (_textAa.active()) {
-    const uint32_t composeStart = TEXT_AA_US();
     if (!_textAa.compose()) {
       _textAaRestoreOwed = false;
       _textAa.invalidate();
       _needFullClear = true;
       return;
     }
-    const uint32_t composeUs = TEXT_AA_US() - composeStart;
     bus.waitBusy("8179 text ready");
     streamPlane(bus, CMD_DTM1, _textAa.low());
     streamPlane(bus, CMD_DTM2, _textAa.high());
@@ -778,13 +765,9 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     bus.cmd(CMD_DISPLAY_REFRESH);
     // Like stock, update the charge history while the waveform runs. Both
     // planes are already in controller RAM; a failed refresh discards it.
-    const uint32_t finishStart = TEXT_AA_US();
     _textAa.finish(20, -1, -1, -22);
-    const uint32_t finishUs = TEXT_AA_US() - finishStart;
     bus.waitRefreshComplete("UC8179 one-pass text AA");
     if (bus.isBusy()) { _textAa.invalidate(); _needFullClear = true; return; }
-    TEXT_AA_LOG("[%lu]   Text AA CPU: compose %lu us, finish %lu us\n", millis(),
-                static_cast<unsigned long>(composeUs), static_cast<unsigned long>(finishUs));
     _grayRefreshedOnce = true;
     _needFullClear = false;
     _oldPlaneValid = false;

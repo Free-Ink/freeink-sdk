@@ -170,6 +170,8 @@ enum class Draw : uint8_t {
   Gc16All,      // every pixel, unchanged ones included: each is driven through black and back
   Tuned,        // calibration table: changed pixels cleared to white, then driven to their level
   TunedClean,   // one black/white clear cycle, then every pixel from white with the calibration table
+  TunedCleanFromFront,  // one black/white clear cycle, then every pixel from white, except that a pixel
+                        // turning white is cleared from its recorded level
 };
 
 void drawFront(Draw how) {
@@ -193,7 +195,8 @@ void drawFront(Draw how) {
   const EpdWaveform* fast = my_waveform_fast();
   const EpdWaveform* waveform = how == Draw::Gc16Reinforced && fast ? fast : &MY_WAVEFORM;
 #ifdef MY_WAVEFORM_HAS_TUNED
-  if ((how == Draw::Tuned || how == Draw::TunedClean) && my_waveform_tuned()) waveform = my_waveform_tuned();
+  if ((how == Draw::Tuned || how == Draw::TunedClean || how == Draw::TunedCleanFromFront) && my_waveform_tuned())
+    waveform = my_waveform_tuned();
 #endif
   epd_hl_waveform(&g_hl, waveform);
   const auto run = [&]() -> enum EpdDrawError {
@@ -203,6 +206,22 @@ void drawFront(Draw how) {
       case Draw::TunedClean: {
         const enum EpdDrawError cleared = epd_clear_once_checked();
         return cleared == EPD_DRAW_SUCCESS ? epd_hl_update_screen_from_white(&g_hl, MODE_GC16, temperature) : cleared;
+      }
+      case Draw::TunedCleanFromFront: {
+        const enum EpdDrawError cleared = epd_clear_once_checked();
+        if (cleared != EPD_DRAW_SUCCESS) return cleared;
+        // The clear cycle left the glass near white, so a pixel with ink to
+        // show is drawn from white; one turning white keeps its recorded level
+        // as the start, so old ink gets the table's clearing frames as well.
+        const uint8_t* fr = g_hl.front_fb;
+        uint8_t* bk = g_hl.back_fb;
+        const uint32_t n = static_cast<uint32_t>(epd_width()) * epd_height() / 2;
+        for (uint32_t i = 0; i < n; ++i) {
+          const uint8_t keepLow = (fr[i] & 0x0F) == 0x0F ? (bk[i] & 0x0F) : 0x0F;
+          const uint8_t keepHigh = (fr[i] & 0xF0) == 0xF0 ? (bk[i] & 0xF0) : 0xF0;
+          bk[i] = keepHigh | keepLow;
+        }
+        return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       }
       case Draw::Gc16Reinforced:
         // Only the trimmed table has gentle diagonals; retain differential fallback on allocation failure.
@@ -226,7 +245,8 @@ void drawFront(Draw how) {
   }
   // The rails drop kPowerHoldUs after the last frame (see kPowerHoldUs).
   esp_timer_start_once(g_powerOffTimer, kPowerHoldUs);
-  static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "tuned", "tuned clean"};
+  static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "tuned", "tuned clean",
+                                           "tuned clean from front"};
   const int64_t endUs = esp_timer_get_time();
   LOG_INF(TAG, "%s frame: %lld ms (power on %lld, waveform %lld) waveform=%s skipped=%d+%d result=0x%x",
           kDrawNames[static_cast<uint8_t>(how)], static_cast<long long>((endUs - startUs) / 1000),
@@ -447,7 +467,13 @@ bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool tu
     how = Draw::Gc16All;
     g_resyncPending = false;
   } else if (g_tuned && g_deepInk) {
-    how = Draw::TunedClean;
+    // The glass holds an every-pixel frame of the built-in table (boot splash,
+    // book page, sleep image), exactly as recorded, so this frame, fast or
+    // clean, is an ordinary calibrated change from it: its black is cleared
+    // with the table's own white frames. A clear cycle plus a redraw from white
+    // instead left that frame's black areas lighter than its white ones (a
+    // ghost of the splash or the page on the next screen).
+    how = !g_glassMatchesFront ? Draw::TunedClean : fast ? Draw::Tuned : Draw::TunedCleanFromFront;
   } else if (fast && changed == 0 && g_glassMatchesFront) {
     return true;  // already on the glass
   }

@@ -162,11 +162,20 @@ black (level 15) is the exception: it is driven black directly, ending with the
 clearing like a pixel that was white, so it skips the clear and the redraw. On the
 Metalio E-Ink4-Plus, black reached this way from either edge level measured within
 a point of black drawn from white. A clean (not fast) image is drawn
-from white after one black/white clear cycle. So is the first image after an every-pixel frame of
-the built-in table (a Full or Half B/W frame):
-that ink is driven deeper than the table's clearing reaches and would otherwise
-stay as a ghost. A table longer than 64 frames is
-refused.
+from white after one black/white clear cycle. The first image after an every-pixel frame of
+the built-in table (a Full or Half B/W frame, such as a boot splash, a book page or the
+sleep image) is drawn from that frame as recorded instead, because its ink is driven
+deeper than the table's clearing alone reaches: a fast image as an ordinary calibrated
+change from it, a clean image as one clear cycle after which a pixel with ink to show is
+drawn from white and a pixel turning white is cleared from its recorded level (drawing the
+whole change from the record after the clear left pixels whose level matched the old frame
+undrawn, which burned a book page's text into a dithered cover). Measured on the
+Metalio E-Ink4-Plus against a ghost-free photo of the same screen, a redraw from white
+after the clear cycle left a splash's large black areas about 2.5% lighter than its white
+ones and a book page's text faintly darker; the calibrated change cut the splash ghost to
+about 1%, and the clear cycle followed by the change left no visible text. If the last
+frame failed, the glass may not match the record and the image is drawn from white after
+the clear cycle. A table longer than 64 frames is refused.
 `getGray16Levels()` returns the numbers in use, or, before any are set, the
 ones read out of the balanced GC table: its pushes from white to each level and
 the white pushes of its transition back to white (that table also pushes toward

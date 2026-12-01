@@ -442,6 +442,16 @@ bool drawFront(Draw how, const bool grayApprox = false, const EpdRect* window = 
       g_deepInk = how == Draw::Gc16All;
       g_builtinInk = how == Draw::Gc16All || how == Draw::Gc16Reinforced;
     }
+  } else if (err != EPD_DRAW_SUCCESS) {
+    // A failed window pass may have driven its rows only partway, so the
+    // glass no longer matches the front buffer there: force the next
+    // whole-panel request to redraw instead of skipping a converged match.
+    g_resyncPending = true;
+  } else if (how == Draw::Du && grayApprox) {
+    // A window Du frame snapped grey targets to their nearest tone, so its
+    // rows only approximate the front buffer; record that so a later
+    // unchanged whole-panel request redraws them instead of skipping.
+    g_grayApprox = true;
   }
   if (err != EPD_DRAW_SUCCESS) LOG_ERR(TAG, "EPDiy update failed: 0x%x", static_cast<unsigned>(err));
   xSemaphoreGive(g_powerLock);

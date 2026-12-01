@@ -272,13 +272,24 @@ int main() {
  memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
  window[40]=0x21;calls.clear();consumed=false;
  assert(!driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
- assert(consumed && calls=="+W-" && lastMode==MODE_GC16 && selected==&tunedWave);
+ assert(consumed && calls=="W" && lastMode==MODE_GC16 && selected==&tunedWave);
+ // Inline light-grey window: the Du pass that snaps the lone grey byte
+ // records the approximation panel-wide, so a later converged whole-panel
+ // request redraws the snapped rows instead of skipping.
+ memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
+ for (int i=32;i<63;++i) window[i]=0xFF;  // 31 black bytes change
+ window[63]=0x21;  // one gray byte rides along, below the tuned ratio
+ calls.clear();consumed=false;g_grayApprox=false;
+ assert(!driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && calls=="W" && lastMode==MODE_DU && selected==&shortDWave && g_grayApprox);
+ g_grayApprox=false;
  g_tuned=false;
  // A windowed pass that fails inline reports consumed=false so the facade can fall back.
  taskCreateOk=0;g_passTask=0;g_passInFlight=false;
- calls.clear();consumed=false;drawError=FAILED;window[41]=0xFF;
+ calls.clear();consumed=false;drawError=FAILED;window[41]=0xFF;g_resyncPending=false;
  assert(!driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed) && !consumed);
- drawError=EPD_DRAW_SUCCESS;
+ assert(g_resyncPending);  // half-driven rows force the next whole-panel request to redraw
+ drawError=EPD_DRAW_SUCCESS;g_resyncPending=false;
  puts("EPDiy refresh policy: DU small changes, deferred start/finish, gray16 snap convergence, thresholds and cleanup passed");
 }
 '''

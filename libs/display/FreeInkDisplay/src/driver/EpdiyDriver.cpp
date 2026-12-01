@@ -7,6 +7,8 @@
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_timer.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 // Use the firmware serial logger when available; IDF logs may use another console.
 #if __has_include(<Logging.h>)
@@ -48,6 +50,27 @@ bool g_glassMatchesFront = false;
 // refresh mode it asked for.
 bool g_basePending = false;
 RefreshMode g_baseMode = RefreshMode::Fast;
+
+// The TPS65185 rails stay up this long after a frame, so frames in quick
+// succession (typing, list scrolling) skip the ~85 ms power-up. EPDiy advises
+// against holding VCOM on the glass, so the hold is kept short.
+constexpr uint64_t kPowerHoldUs = 1000 * 1000;
+bool g_powered = false;
+esp_timer_handle_t g_powerOffTimer = nullptr;
+SemaphoreHandle_t g_powerLock = nullptr;
+
+void powerOffLocked() {
+  if (g_powerOffTimer) esp_timer_stop(g_powerOffTimer);
+  if (g_powered) epd_poweroff();
+  g_powered = false;
+}
+
+void powerOffTimerFired(void*) {
+  // A frame in progress holds the lock and re-arms the timer when it ends.
+  if (xSemaphoreTake(g_powerLock, 0) != pdTRUE) return;
+  powerOffLocked();
+  xSemaphoreGive(g_powerLock);
+}
 
 // One 1-bpp byte (MSB = leftmost pixel, set = white) as four 4-bpp bytes.
 // EPDiy stores the even pixel in the low nibble.
@@ -150,12 +173,19 @@ enum class Draw : uint8_t {
 };
 
 void drawFront(Draw how) {
+  xSemaphoreTake(g_powerLock, portMAX_DELAY);
   const int64_t startUs = esp_timer_get_time();
-  epd_poweron();
+  esp_timer_stop(g_powerOffTimer);
+  if (!g_powered) {
+    epd_poweron();
+    g_powered = true;
+  }
+  const int64_t poweredUs = esp_timer_get_time();
   if (!metalioplus::panelPowerGood()) {
     LOG_ERR(TAG, "panel power failed; frame not drawn");
-    epd_poweroff();
+    powerOffLocked();
     g_glassMatchesFront = false;
+    xSemaphoreGive(g_powerLock);
     return;
   }
   const int temperature = static_cast<int>(epd_ambient_temperature());
@@ -184,6 +214,7 @@ void drawFront(Draw how) {
     return EPD_DRAW_SUCCESS;
   };
   enum EpdDrawError err = run();
+  const int64_t drawnUs = esp_timer_get_time();
   if (err & EPD_DRAW_EMPTY_LINE_QUEUE) {
     // A line-stream fault aborts the waveform partway, leaving pixels half
     // driven. EPDiy only records a frame as drawn when it succeeds, so running
@@ -193,18 +224,19 @@ void drawFront(Draw how) {
     // Still failing: drive every pixel on the next frame.
     if (err != EPD_DRAW_SUCCESS) g_resyncPending = true;
   }
-  // Leaving the TPS65185 rails up between frames holds VCOM on the glass, which
-  // EPDiy advises against, so they are dropped after every frame.
-  epd_poweroff();
+  // The rails drop kPowerHoldUs after the last frame (see kPowerHoldUs).
+  esp_timer_start_once(g_powerOffTimer, kPowerHoldUs);
   static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "tuned", "tuned clean"};
-  LOG_INF(TAG, "%s frame: %lld ms waveform=%s skipped=%d result=0x%x",
-          kDrawNames[static_cast<uint8_t>(how)],
-          static_cast<long long>((esp_timer_get_time() - startUs) / 1000),
-          how == Draw::Gc16Reinforced && fast ? "trimmed" : "full", epd_last_leading_skip(),
+  const int64_t endUs = esp_timer_get_time();
+  LOG_INF(TAG, "%s frame: %lld ms (power on %lld, waveform %lld) waveform=%s skipped=%d+%d result=0x%x",
+          kDrawNames[static_cast<uint8_t>(how)], static_cast<long long>((endUs - startUs) / 1000),
+          static_cast<long long>((poweredUs - startUs) / 1000), static_cast<long long>((drawnUs - poweredUs) / 1000),
+          how == Draw::Gc16Reinforced && fast ? "trimmed" : "full", epd_last_leading_skip(), epd_last_trailing_skip(),
           static_cast<unsigned>(err));
   g_glassMatchesFront = err == EPD_DRAW_SUCCESS;
   if (err == EPD_DRAW_SUCCESS) g_deepInk = how == Draw::Gc16All;
   if (err != EPD_DRAW_SUCCESS) LOG_ERR(TAG, "EPDiy update failed: 0x%x", static_cast<unsigned>(err));
+  xSemaphoreGive(g_powerLock);
 }
 
 }  // namespace
@@ -221,6 +253,9 @@ void EpdiyDriver::begin(EpdBus& bus) {
   if (g_started) return;
   g_started = true;
   buildExpandTable();
+  g_powerLock = xSemaphoreCreateMutex();
+  const esp_timer_create_args_t timerArgs = {.callback = powerOffTimerFired, .name = "epd_power_off"};
+  esp_timer_create(&timerArgs, &g_powerOffTimer);
   // EPD_LUT_64K selects the S31 pixel-pair lookup; the 1K lookup underruns the
   // LCD stream on this panel (see libs/display/Epdiy/NOTICE.md).
   epd_init(&metalioplus::epdBoard(), &E0470A14_AF, EPD_LUT_64K);
@@ -249,7 +284,10 @@ void EpdiyDriver::deepSleep(EpdBus& bus) {
   (void)bus;
   // Redraw the completed sleep image on every pixel, unless it already was.
   if (g_started && g_glassMatchesFront && !g_deepInk) drawFront(Draw::Gc16All);
-  epd_poweroff();
+  if (!g_started) return;
+  xSemaphoreTake(g_powerLock, portMAX_DELAY);
+  powerOffLocked();
+  xSemaphoreGive(g_powerLock);
 }
 
 void EpdiyDriver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
@@ -376,7 +414,20 @@ bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool tu
   uint8_t* front = epd_hl_get_framebuffer(&g_hl);
   const uint32_t total = geometry().bufferSize * 4;
   uint32_t changed = 0;
-  for (uint32_t i = 0; i < total; ++i) {
+  if (g_tuned) {
+    // Level 15 - ink with the nibbles swapped is ~byte with the nibbles
+    // swapped, four bytes at a time.
+    uint32_t* frontWords = reinterpret_cast<uint32_t*>(front);
+    for (uint32_t i = 0; i < total / 4; ++i) {
+      uint32_t word;
+      memcpy(&word, levels + i * 4, 4);
+      word = ~word;
+      const uint32_t next = ((word >> 4) & 0x0F0F0F0Fu) | ((word << 4) & 0xF0F0F0F0u);
+      changed |= frontWords[i] ^ next;
+      frontWords[i] = next;
+    }
+  }
+  for (uint32_t i = g_tuned ? total : 0; i < total; ++i) {
     // The calibration table defines every level itself: ink i is level 15 - i.
     const uint8_t left = levels[i] >> 4, right = levels[i] & 0x0F;
     const uint8_t next = g_tuned ? static_cast<uint8_t>((15 - left) | ((15 - right) << 4))

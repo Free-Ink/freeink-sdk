@@ -22,7 +22,7 @@ where [Verification](#verification) says otherwise.
 | CX25601N charger, 0x6B | Charging state and USB-input presence (read only) |
 | PCF8563, 0x51 | Rtc |
 | SC7A20H, 0x19 | [Imu](metalio-accelerometer.md): XYZ acceleration; accelerometer only, no gyroscope |
-| Warm/cool frontlight | FrontlightManager: two 10-bit LEDC channels, vendor output cap and mix |
+| Warm/cool frontlight | FrontlightManager: two 10-bit LEDC channels, full duty range and vendor warm/cool mix |
 | Motor on TCA9555 P0.3 | [HapticManager](haptics.md): on/off pulses and patterns |
 
 Touch, RTC, haptics, IMU, frontlight, the battery gauge and SDMMC enable
@@ -157,7 +157,11 @@ while the others clear, the two ending together. Freshly driven white is brighte
 than white left alone, so without a top-up the areas a screen change clears
 stand out against the rest. With the table in use a changed pixel is cleared
 to white and then driven to its level and unchanged grays are not driven, so each level's
-appearance depends on its own numbers alone. A clean (not fast) image is drawn
+appearance depends on its own numbers alone. With nonzero timing, a gray turning
+black (level 15) is the exception: it is driven black directly, ending with the
+clearing like a pixel that was white, so it skips the clear and the redraw. On the
+Metalio E-Ink4-Plus, black reached this way from either edge level measured within
+a point of black drawn from white. A clean (not fast) image is drawn
 from white after one black/white clear cycle. So is the first image after an every-pixel frame of
 the built-in table (a Full or Half B/W frame):
 that ink is driven deeper than the table's clearing reaches and would otherwise
@@ -224,12 +228,11 @@ the 0x1F bit was found by logging the registers across an unplug.
 ## Frontlight
 
 Two LEDC channels drive the warm and cool strings at the vendor's 20 kHz,
-10-bit PWM settings, over the full duty range. The warmth setting splits the
-brightness between them, as on the other warm/cool boards; the vendor firmware
-instead runs both strings fully at neutral.
-The SDK retains its perceptual brightness curve and minimum duty
-(`minHoldPermille = 10`); these differ from the vendor's linear brightness ramp.
-Colour and low-brightness behavior need hardware verification.
+10-bit PWM settings, over the full duty range. The percent slider follows the SDK's perceptual
+curve. At neutral warmth, 0% turns both strings off, 1% requests one PWM count
+per string, and 100% requests all 1023 counts per string. Moving toward warm
+or cool fades the opposite string. Minimum visible output and sustained
+full-brightness operation need hardware verification.
 `FREEINK_FRONTLIGHT_LS` is not supported here
 yet: the S31's LEDC has no RC_FAST source, and light sleep is not usable.
 

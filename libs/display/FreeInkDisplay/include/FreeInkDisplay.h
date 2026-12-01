@@ -314,6 +314,9 @@ class FreeInkDisplay {
   bool displayCommitted() const;
   void runMaintenance();
   bool hasPendingMaintenance() const;
+  // Picco SSD2677 with FREEINK_PICCO_READER_POWER_HOLD needs periodic idle
+  // calls under the drawing lock. Powers off after 1.5 s without a reader refresh.
+  // This call waits for any pending deferred refresh before servicing the driver.
   void controllerIdle();
 
   // debug function

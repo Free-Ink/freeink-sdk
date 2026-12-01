@@ -49,6 +49,9 @@ class Ssd2677Driver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void powerOffBetweenFrames(EpdBus& bus) override;
+#if FREEINK_DEVICE_PICCO && defined(FREEINK_PICCO_READER_POWER_HOLD)
+  void controllerIdle(EpdBus& bus) override;
+#endif
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
 
   // Overlay AA with the Picco's uploaded gray LUT on both boards. Sticky also
@@ -90,7 +93,7 @@ class Ssd2677Driver : public PanelDriver {
   bool ensureLsb();
   void powerOn(EpdBus& bus);
   void powerAndRefresh(EpdBus& bus, bool turnOff);
-  void refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff);
+  void refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff, bool holdReaderPower = false);
 
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
@@ -98,6 +101,10 @@ class Ssd2677Driver : public PanelDriver {
   bool _darkBackground = false;  // facade renders inverted frames
   bool _glassUnknown = false;    // begin() ran and nothing has been painted since
   bool _needsPowerOn = true;
+#if FREEINK_DEVICE_PICCO && defined(FREEINK_PICCO_READER_POWER_HOLD)
+  bool _readerPowerHeld = false;
+  unsigned long _lastReaderRefreshMs = 0;
+#endif
   bool _needsInitialFull = true;
   uint8_t _latchedWaveform = 0;  // Sticky: OTP waveform code currently latched (0 = none)
   bool _grayPending = false;

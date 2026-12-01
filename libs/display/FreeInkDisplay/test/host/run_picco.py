@@ -99,7 +99,8 @@ with tempfile.TemporaryDirectory(prefix="freeink-picco-test-") as directory:
         subprocess.run([str(exe), panel], check=True)
 with tempfile.TemporaryDirectory(prefix="freeink-picco-psram-test-") as directory:
     # One-pass text AA needs its PSRAM planes; the builds above run without them.
-    exe = build("Picco", "FREEINK_DEVICE_PICCO", "test_picco.cpp", directory, ("-DBOARD_HAS_PSRAM=1",))
+    exe = build("Picco", "FREEINK_DEVICE_PICCO", "test_picco.cpp", directory,
+                ("-DBOARD_HAS_PSRAM=1", "-DFREEINK_PICCO_READER_POWER_HOLD"))
     for panel in ("depg", "yrd"):
         subprocess.run([str(exe), panel, "textaa"], check=True)
     subprocess.run([str(exe), "se0400", "textaa"], check=True)

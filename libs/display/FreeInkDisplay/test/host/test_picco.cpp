@@ -1,5 +1,6 @@
 // Onyx Picco: panel-ID probe picks the stock per-panel SSD1677 tables.
 // Run once per panel (the driver is a process-wide singleton): yrd | depg | opm | unknown.
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -476,7 +477,19 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   }
   // 3 px black (00), 2 px gray (01), 3 px white (11); then all white.
   assert(refreshes == 1 && packed && (*packed)[0] == 0x01 && (*packed)[1] == 0x7F && (*packed)[2] == 0xFF);
-  assert(s._textAa.onPanel() && s._needsPowerOn);
+  assert(s._textAa.onPanel());
+#ifdef FREEINK_PICCO_READER_POWER_HOLD
+  assert(!s._needsPowerOn);
+  bus.clear();
+  fakeMillis += 1498;
+  s.controllerIdle(bus);
+  assert(bus.writes.empty());
+  s.controllerIdle(bus);
+  assert(lastRegister(bus, 0x02) == 0 && s._needsPowerOn);
+  assert(s._textAa.onPanel());
+#else
+  assert(s._needsPowerOn);
+#endif
   {
     auto update = base;
     update[0] = 0x1c;
@@ -510,6 +523,45 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   assert(!s._textAa.active() && !bus.writes.empty());
   s.setReaderRefresh(false);
 }
+
+#ifdef FREEINK_PICCO_READER_POWER_HOLD
+static void expectReaderPowerHold2677(Ssd2677Driver& s) {
+  EpdBus bus;
+  Bytes base(48000, 0xFF);
+  s.display(bus, base.data(), nullptr, RefreshMode::Full, false);
+  s.setReaderRefresh(true);
+  bus.clear();
+  s.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
+  assert(!s._needsPowerOn);
+  assert(std::any_of(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x04; }));
+
+  bus.clear();
+  fakeMillis += 1000;
+  s.controllerIdle(bus);
+  assert(bus.writes.empty());
+  s.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
+  for (const auto& w : bus.writes) assert(w.command != 0x04 && w.command != 0x02);
+
+  bus.clear();
+  fakeMillis += 1498;
+  s.controllerIdle(bus);
+  assert(bus.writes.empty());
+  s.controllerIdle(bus);
+  assert(lastRegister(bus, 0x02) == 0 && s._needsPowerOn);
+  bus.clear();
+  s.controllerIdle(bus);
+  assert(bus.writes.empty());
+
+  s.display(bus, base.data(), nullptr, RefreshMode::Fast, true);
+  assert(std::any_of(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x04; }));
+  assert(lastRegister(bus, 0x02) == 0 && s._needsPowerOn);
+  s.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
+  s.setReaderRefresh(false);
+  bus.clear();
+  s.deepSleep(bus);
+  assert(bus.writes.size() == 2 && bus.writes[0].command == 0x02 && bus.writes[1].command == 0x07);
+}
+#endif
 
 // DEPG0397 reader pages: one combined activation, no separate B/W base. Other
 // SSD1677 panels keep the two-pass overlay.
@@ -613,6 +665,10 @@ int main(int argc, char** argv) {
     if (argc > 2 && !strcmp(argv[2], "textaa")) {
       expectOnePassTextAa2677(s);
       std::printf("Picco se0400: one-pass text AA passed\n");
+#ifdef FREEINK_PICCO_READER_POWER_HOLD
+      expectReaderPowerHold2677(s);
+      std::printf("Picco se0400: reader power hold passed\n");
+#endif
       return 0;
     }
     // Stock reader table: 24-frame drives, 1-frame top-ups. Text table: black, gray, held white, white.

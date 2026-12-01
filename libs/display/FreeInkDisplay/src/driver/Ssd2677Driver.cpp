@@ -156,6 +156,9 @@ void Ssd2677Driver::initPanel(EpdBus& bus) {
   // wait for init tables without a per-command wait on their last entry.
   if (!list[count - 1].waitBusy) bus.waitBusy(" SSD2677 init");
   _needsPowerOn = true;
+#if FREEINK_DEVICE_PICCO && defined(FREEINK_PICCO_READER_POWER_HOLD)
+  _readerPowerHeld = false;
+#endif
   _latchedWaveform = 0;
   _imageRetained = false;
 }
@@ -266,7 +269,8 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   sendPacked(bus, _old, fb);
   const auto* fastLut = redraw ? lut_picco_se0400_fast : lut_picco_se0400_mode3;
   const bool keepPower = mode == RefreshMode::Fast && !redraw;
-  refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower);
+  const bool holdReaderPower = mode == RefreshMode::Fast && _readerRefresh && !turnOff;
+  refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower, holdReaderPower);
   if (_old) memcpy(_old, fb, size);  // new becomes old for the next frame
   _needsInitialFull = false;
 }
@@ -298,12 +302,22 @@ void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo
 }
 
 void Ssd2677Driver::powerOffBetweenFrames(EpdBus& bus) {
+#if FREEINK_DEVICE_PICCO && defined(FREEINK_PICCO_READER_POWER_HOLD)
+  _readerPowerHeld = false;
+#endif
   if (_needsPowerOn) return;
   bus.cmd(CMD_POWER_OFF);
   bus.data(0x00);
   bus.waitBusy(" SSD2677 power off");
   _needsPowerOn = true;
 }
+
+#if FREEINK_DEVICE_PICCO && defined(FREEINK_PICCO_READER_POWER_HOLD)
+void Ssd2677Driver::controllerIdle(EpdBus& bus) {
+  constexpr unsigned long IDLE_POWER_OFF_MS = 1500;
+  if (_readerPowerHeld && millis() - _lastReaderRefreshMs >= IDLE_POWER_OFF_MS) powerOffBetweenFrames(bus);
+}
+#endif
 
 void Ssd2677Driver::powerOn(EpdBus& bus) {
   if (_needsPowerOn) {
@@ -321,9 +335,17 @@ void Ssd2677Driver::powerAndRefresh(EpdBus& bus, bool turnOff) {
   if (turnOff) powerOffBetweenFrames(bus);
 }
 
-void Ssd2677Driver::refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff) {
+void Ssd2677Driver::refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff, [[maybe_unused]] bool holdReaderPower) {
   bus.cmd(CMD_LUT);
   bus.data(lut, LUT_LEN);
+#if FREEINK_DEVICE_PICCO && defined(FREEINK_PICCO_READER_POWER_HOLD)
+  if (holdReaderPower && BoardConfig::isPicco()) {
+    powerAndRefresh(bus, false);
+    _lastReaderRefreshMs = millis();
+    _readerPowerHeld = true;
+    return;
+  }
+#endif
   powerAndRefresh(bus, turnOff);
 }
 
@@ -426,7 +448,7 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     if (!isSticky()) powerOn(bus);
     else if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
     sendPacked(bus, _textAa.high(), _textAa.low());
-    refreshWith(bus, lut_picco_se0400_text, true);  // stock reader pages power off
+    refreshWith(bus, lut_picco_se0400_text, true, _readerRefresh && !turnOff);
     if (isSticky()) _latchedWaveform = LATCH_REINIT;
     const auto* text = lut_picco_se0400_text;
     _textAa.finish(ssd2677LutDose(text, 1), ssd2677LutDose(text, 2), ssd2677LutDose(text, 3), ssd2677LutDose(text, 4));

@@ -238,9 +238,13 @@ int main() {
  assert(consumed && calls=="" && g_passInFlight && g_queuedDraw==Draw::Du && !g_queuedGrayApprox);
  completeQueuedPass();
  // A windowed gray clear whose diff carries grey targets must drive the
- // exact calibration pass when tuned: Du would snap the key's grey ring to
- // black/white and leave it that way, since no whole-panel pass runs
- // mid-typing to converge it. Pure black/white diffs keep the fast Du.
+ // exact calibration pass when tuned and the grey is a real part of the edit
+ // (a key's rings and labels): Du would snap that chrome to black/white and
+ // leave it there, since no whole-panel pass runs mid-typing to converge it.
+ // Pure black/white diffs keep the fast Du, and so does a mostly
+ // black/white edit with a handful of grey anti-aliasing bytes (a key flash
+ // clearing back to rest): the tuned window mostly exists to converge the
+ // big black/white part, which Du converges faster and better.
  taskCreateOk=1;g_passTask=0;g_passInFlight=false;g_tuned=true;
  memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
  window[40]=0x21;  // a gray byte changes inside the window's rows (4..7)
@@ -253,6 +257,15 @@ int main() {
  calls.clear();consumed=false;
  assert(driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
  assert(consumed && g_queuedDraw==Draw::Du && !g_queuedGrayApprox);
+ completeQueuedPass();
+ // Light-grey window: one anti-aliasing byte inside a mostly black/white
+ // edit takes the Du pass (the key-flash expiry shape).
+ memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
+ for (int i=32;i<63;++i) window[i]=0xFF;  // 31 black bytes change
+ window[63]=0x21;  // one gray byte rides along
+ calls.clear();consumed=false;
+ assert(driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && g_queuedDraw==Draw::Du && g_queuedGrayApprox);
  completeQueuedPass();
  // Inline (no worker): the tuned window drives GC16 on just its rows.
  taskCreateOk=0;g_passTask=0;g_passInFlight=false;

@@ -176,6 +176,14 @@ constexpr uint8_t kInkLevel[16] = {15, 13, 10, 9, 8, 8, 7, 6, 6, 5, 4, 4, 3, 2, 
 // left ghosts.
 constexpr uint32_t kLargeChangeDivisor = 4;
 
+// A windowed gray16 pass takes the exact Tuned table only when grey bytes are
+// more than this ratio of the changed bytes. A mostly black/white edit with a
+// handful of grey anti-aliasing bytes (a key flash clearing back to rest)
+// keeps the Du: the tuned window would mostly exist to converge the big
+// black/white part, which Du converges faster and better, and the few grey
+// bytes rest where the next whole-panel pass finds them.
+constexpr uint32_t kWindowTunedGrayRatio = 8;
+
 // 16-level images are drawn with the calibration table (setGray16Levels),
 // built from these numbers.
 bool g_tuned = false;
@@ -234,11 +242,13 @@ uint32_t mapGray16Image(const uint8_t* levels, bool& approx) {
 // line width (the scan's column masking honors the window's x extent), so the
 // caller must pass image rows that are current for the whole width of those
 // rows. Rows outside the window are left untouched in the front buffer.
-uint32_t mapGray16ImageWindow(const uint8_t* levels, const uint16_t winY, const uint16_t winH, bool& approx) {
+uint32_t mapGray16ImageWindow(const uint8_t* levels, const uint16_t winY, const uint16_t winH, bool& approx,
+                              uint32_t& grayChanged) {
   uint8_t* front = epd_hl_get_framebuffer(&g_hl);
   const PanelGeometry geo = epdiyDriver().geometry();
   const uint32_t rowBytes = geo.width / 2;  // two 4-bit pixels per byte
   uint32_t changed = 0;
+  uint32_t gray = 0;
   approx = false;
   for (uint16_t r = 0; r < winH; ++r) {
     uint8_t* frontRow = front + (static_cast<uint32_t>(winY) + r) * rowBytes;
@@ -249,11 +259,14 @@ uint32_t mapGray16ImageWindow(const uint8_t* levels, const uint16_t winY, const 
                                    : static_cast<uint8_t>(kInkLevel[left] | (kInkLevel[right] << 4));
       if (frontRow[i] != next) {
         changed++;
-        approx = approx || (left > 0 && left < 15) || (right > 0 && right < 15);
+        const bool grayTarget = (left > 0 && left < 15) || (right > 0 && right < 15);
+        approx = approx || grayTarget;
+        if (grayTarget) ++gray;
       }
       frontRow[i] = next;
     }
   }
+  grayChanged = gray;
   return changed;
 }
 
@@ -766,20 +779,19 @@ bool EpdiyDriver::displayGray16ImageWindowStart(EpdBus& bus, const uint8_t* leve
     return false;
   }
   bool approx = false;
-  const uint32_t changed = mapGray16ImageWindow(levels, y, h, approx);
+  uint32_t grayChanged = 0;
+  const uint32_t changed = mapGray16ImageWindow(levels, y, h, approx, grayChanged);
   g_basePending = false;  // the image replaces any staged grayscale base
   if (changed == 0 && g_glassMatchesFront && !g_grayApprox) {
     if (consumed) *consumed = true;  // the glass already shows the window
     return false;
   }
   const EpdRect window = {x, y, w, h};
-  // A windowed clear repaints one key at rest beside keys the last
-  // whole-panel pass rendered exactly. Du has only black/white endpoints, so
-  // it would snap the key's grey ring to black/white and leave it there: no
-  // whole-panel pass runs mid-typing to converge the approximation. With the
-  // calibration table, drive grey-bearing diffs exactly on the window's rows;
-  // pure black/white diffs keep the fast Du.
-  const Draw how = g_tuned && approx ? Draw::Tuned : Draw::Du;
+  // Du has only black/white endpoints, so it snaps the window's true grey
+  // chrome to black/white and leaves it there — no whole-panel pass runs
+  // mid-typing to converge the approximation — so grey-heavy window diffs
+  // (see kWindowTunedGrayRatio) drive the exact Tuned pass on their rows.
+  const Draw how = g_tuned && approx && grayChanged * kWindowTunedGrayRatio > changed ? Draw::Tuned : Draw::Du;
   const bool duApprox = how == Draw::Du && approx;
   if (queuePass(how, duApprox, &window)) {
     if (consumed) *consumed = true;

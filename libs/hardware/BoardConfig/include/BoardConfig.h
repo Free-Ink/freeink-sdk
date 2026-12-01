@@ -1945,7 +1945,7 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     {TouchController::Ft6336u, 0, 1, 5, PIN_UNASSIGNED, 0x38, 0, 1215, 0, 683, false, 0, true, false,
      PIN_UNASSIGNED, true, false, true, true},
     // Match vendor PWM timing and resolution.
-    {6, 20000, 10, true, 7, false, 0, 10},
+    {6, 20000, 10, true, 7},
     NO_AUDIO,
     NO_LEDS,
     NO_FLIP,

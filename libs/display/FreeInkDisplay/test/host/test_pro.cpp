@@ -1186,6 +1186,20 @@ static void testUc8179DeferredTextRestore() {
   for (size_t i = 1; i < refresh; ++i) newPlane |= bus.writes[i].command == 0x13;
   assert(refresh < bus.writes.size() && newPlane);
   assert(!d._textAaRestoreOwed);
+
+  // Half overwrites DTM1 with the scrub plane, so it skips the restore.
+  d.setReaderRefresh(true);
+  textPage();
+  d.cleanupGrayscaleBuffers(bus, base.data());
+  bus.clear();
+  d.setReaderRefresh(false);
+  d.display(bus, base.data(), nullptr, RefreshMode::Half, true);
+  unsigned oldPlanes = 0;
+  for (const auto& w : bus.writes) {
+    if (w.command == 0x12) break;
+    oldPlanes += w.command == 0x10;
+  }
+  assert(oldPlanes == 1 && !d._textAaRestoreOwed);
   free(d._grayBase);
 }
 

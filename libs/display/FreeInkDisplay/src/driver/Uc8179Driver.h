@@ -114,8 +114,9 @@ class Uc8179Driver : public PanelDriver {
   void startBwRefresh(EpdBus& bus, bool fast);
   void configureDirectGrayscale(EpdBus& bus);
   void restoreBwConfiguration(EpdBus& bus);
-  // Restore the shown text-AA page into DTM1 if cleanup deferred it.
-  void restoreTextAaBaseline(EpdBus& bus);
+  // Restore the shown text-AA page into DTM1 if cleanup deferred it and the
+  // next refresh reads the old plane. Call before _textAa.invalidate().
+  void restoreTextAaBaseline(EpdBus& bus, bool needOldPlane);
   // Stream a framebuffer into a RAM plane (ramCmd): reverse row order, use PSR
   // SHL for horizontal panel direction, then pad to the addressed gate count.
   // Used for both NEW plane (0x13) and OLD-plane sync (0x10).

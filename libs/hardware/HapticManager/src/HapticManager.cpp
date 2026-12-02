@@ -52,8 +52,6 @@ uint32_t duty(const State& s, uint8_t level) {
   return s.config.activeHigh ? scaled : 255 - scaled;
 }
 
-// Motor behind the Metalio E-Ink4-Plus's I/O expander (HapticConfig::viaExpander,
-// Plus-only): on/off only, so any non-zero level runs it.
 bool viaExpander(const State& s) {
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   return s.config.viaExpander;
@@ -116,9 +114,33 @@ bool serviceLocked(State& s) {
     if (position >= boundary) continue;
     s.stepIntensity = s.steps[i].intensity;
     esp_timer_stop(s.timer);
-    const bool driven = viaExpander(s) ? expanderWrite(duty(s, s.stepIntensity) != duty(s, 0))
-                                       : ledcWrite(s.config.gpio, duty(s, s.stepIntensity));
-    if (esp_timer_start_once(s.timer, boundary - position) != ESP_OK || !driven) {
+    uint64_t remaining = boundary - position;
+    bool driven;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (viaExpander(s)) {
+      // Midpoints between CrossPoint's gains (153, 191, 224) select CloudZao's three drives.
+      const uint32_t level = duty(s, s.stepIntensity);  // Plus motor is active-high
+      bool on = level != 0;
+      if (on && level < 208) {
+        constexpr uint32_t periodUs = 20000;
+        const uint32_t onUs = level < 172 ? 14000 : 18000;
+        const uint64_t stepUs = uint64_t(s.steps[i].durationMs) * 1000;
+        const uint32_t phase = (stepUs - remaining) % periodUs;
+        on = phase < onUs;
+        const uint32_t untilEdge = (on ? onUs : periodUs) - phase;
+        if (untilEdge < remaining) remaining = untilEdge;
+      }
+      driven = expanderWrite(on);
+      // A contended I2C write can consume the whole phase. Keep the original deadline.
+      const int64_t deadline = s.startedAt + elapsed + remaining;
+      const int64_t wait = deadline - esp_timer_get_time();
+      remaining = wait > 0 ? wait : 1;
+    } else
+#endif
+    {
+      driven = ledcWrite(s.config.gpio, duty(s, s.stepIntensity));
+    }
+    if (!driven || esp_timer_start_once(s.timer, remaining) != ESP_OK) {
       stopLocked(s);
       return false;
     }

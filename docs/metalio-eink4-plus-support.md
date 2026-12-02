@@ -23,7 +23,7 @@ where [Verification](#verification) says otherwise.
 | PCF8563, 0x51 | Rtc |
 | SC7A20H, 0x19 | [Imu](metalio-accelerometer.md): XYZ acceleration; accelerometer only, no gyroscope |
 | Warm/cool frontlight | FrontlightManager: two 10-bit LEDC channels, full duty range and vendor warm/cool mix |
-| Motor on TCA9555 P0.3 | [HapticManager](haptics.md): on/off pulses and patterns |
+| Motor on TCA9555 P0.3 | [HapticManager](haptics.md): three software PWM drive levels, pulses and patterns |
 
 Touch, RTC, haptics, IMU, frontlight, the battery gauge and SDMMC enable
 automatically. Set `USE_BLOCK_DEVICE_INTERFACE=1` for SdFat's SDMMC

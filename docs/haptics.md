@@ -79,9 +79,13 @@ dispatch, elapsed steps are skipped instead of replaying a burst of old pulses.
 
 ## Metalio hardware notes
 
-The E-Ink4-Plus motor is an on/off line on TCA9555 P0.3 (`HapticConfig::viaExpander`):
-any non-zero intensity runs it, so strength comes from pulse length. A failed
-expander write is retried three times so a lost "off" cannot leave it running.
+The E-Ink4-Plus drives TCA9555 P0.3 with the same 20 ms software PWM period
+as CloudZao's Plus firmware. After master gain is applied, zero is silent,
+1–171 drives the motor for 14 ms per cycle, 172–207 for 18 ms, and 208–255
+continuously. CrossPoint's Low, Medium and High gains (153, 191, 224) select
+those three settings. Each pattern step starts a fresh cycle and ends at its
+requested duration, even partway through a cycle. For stock touch durations,
+use 35, 50 and 70 ms respectively.
 
 The rest of this section is about the original E-Ink 4.
 

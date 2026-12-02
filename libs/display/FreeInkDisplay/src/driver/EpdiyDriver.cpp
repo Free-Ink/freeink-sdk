@@ -163,6 +163,9 @@ uint8_t g_tunedPaths[16][3] = {};
 // driven deeper than the calibration table's clearing reaches, so the next
 // calibrated frame starts from a clear.
 bool g_deepInk = false;
+// The glass holds a frame of a built-in table (every pixel or changed pixels);
+// its ink is deeper than the calibration table's clearing reaches.
+bool g_builtinInk = false;
 
 // How a frame reaches the glass.
 enum class Draw : uint8_t {
@@ -254,7 +257,10 @@ void drawFront(Draw how) {
           how == Draw::Gc16Reinforced && fast ? "trimmed" : "full", epd_last_leading_skip(), epd_last_trailing_skip(),
           static_cast<unsigned>(err));
   g_glassMatchesFront = err == EPD_DRAW_SUCCESS;
-  if (err == EPD_DRAW_SUCCESS) g_deepInk = how == Draw::Gc16All;
+  if (err == EPD_DRAW_SUCCESS) {
+    g_deepInk = how == Draw::Gc16All;
+    g_builtinInk = how == Draw::Gc16All || how == Draw::Gc16Reinforced;
+  }
   if (err != EPD_DRAW_SUCCESS) LOG_ERR(TAG, "EPDiy update failed: 0x%x", static_cast<unsigned>(err));
   xSemaphoreGive(g_powerLock);
 }
@@ -466,14 +472,14 @@ bool EpdiyDriver::displayGray16Image(EpdBus& bus, const uint8_t* levels, bool tu
   } else if (g_resyncPending) {
     how = Draw::Gc16All;
     g_resyncPending = false;
-  } else if (g_tuned && g_deepInk) {
-    // The glass holds an every-pixel frame of the built-in table (boot splash,
-    // book page, sleep image), exactly as recorded, so this frame, fast or
-    // clean, is an ordinary calibrated change from it: its black is cleared
-    // with the table's own white frames. A clear cycle plus a redraw from white
-    // instead left that frame's black areas lighter than its white ones (a
-    // ghost of the splash or the page on the next screen).
-    how = !g_glassMatchesFront ? Draw::TunedClean : fast ? Draw::Tuned : Draw::TunedCleanFromFront;
+  } else if (g_tuned && g_builtinInk) {
+    // The glass holds a frame of a built-in table (boot splash, book page,
+    // sleep image), exactly as recorded. Its ink is deeper than the
+    // calibration table's clearing reaches, so this frame, fast or clean, runs
+    // one clear cycle and then clears the old ink from its recorded level (a
+    // plain redraw from white left a book page's text behind; the calibrated
+    // change without the cycle left it darker still).
+    how = g_glassMatchesFront ? Draw::TunedCleanFromFront : Draw::TunedClean;
   } else if (fast && changed == 0 && g_glassMatchesFront) {
     return true;  // already on the glass
   }

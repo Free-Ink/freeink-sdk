@@ -16,3 +16,7 @@ for mode in enabled disabled absent; do
   "$BUILD_DIR/$mode"
   if [ "$mode" = enabled ]; then "$BUILD_DIR/$mode" mutex-fail; fi
 done
+c++ -std=c++17 -Wall -Wextra -Werror -Wno-unused-parameter -DFREEINK_DEVICE_METALIO_EINK4_PLUS=1 \
+  -Istubs -I../../../InputManager/test/host/metalio_stubs -I../../include -I../../../BoardConfig/include \
+  test_metalioplus.cpp ../../src/HapticManager.cpp -o "$BUILD_DIR/plus"
+"$BUILD_DIR/plus"

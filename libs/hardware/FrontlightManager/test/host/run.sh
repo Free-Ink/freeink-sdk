@@ -7,3 +7,7 @@ c++ -std=c++17 -Wall -Wextra -Werror -DFREEINK_DEVICE_PICCO=1 \
   -Istubs -I../../include -I../../../BoardConfig/include \
   test_picco.cpp ../../src/FrontlightManager.cpp -o "$BUILD_DIR/test_picco"
 "$BUILD_DIR/test_picco"
+c++ -std=c++17 -Wall -Wextra -Werror -DFREEINK_DEVICE_METALIO_EINK4_PLUS=1 \
+  -Istubs -I../../include -I../../../BoardConfig/include \
+  test_metalioplus.cpp ../../src/FrontlightManager.cpp -o "$BUILD_DIR/test_metalioplus"
+"$BUILD_DIR/test_metalioplus"

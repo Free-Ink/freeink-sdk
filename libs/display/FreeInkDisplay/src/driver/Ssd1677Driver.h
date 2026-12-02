@@ -152,6 +152,9 @@ class Ssd1677Driver : public PanelDriver {
   void setCustomLut(EpdBus& bus, bool enabled, const unsigned char* data) override;
 
  private:
+  // Uploads a 110-byte LUT; silentRow (0..4) has its ten phase-level bytes sent
+  // as zero, so that code drives nothing.
+  void loadLut(EpdBus& bus, const unsigned char* data, int silentRow);
   X4ProTextAa _textAa;
   const unsigned char* _textLut = nullptr;
   uint8_t* _piccoOld = nullptr;

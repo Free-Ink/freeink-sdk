@@ -38,6 +38,14 @@ public:
     invalidate();
   }
   bool ready() const { return _enabled && _storage != nullptr; }
+  // EEGO-style page turns: a pixel that stays gray holds like one that stays
+  // white, and no charge history is kept (every unchanged white and gray pixel
+  // holds). The previous page's gray mask then lives in the charge planes.
+  void setHoldGray(bool on) {
+    _holdGray = on;
+    invalidate();
+  }
+  bool holdsGray() const { return _holdGray; }
   bool active() const { return _active; }
   bool onPanel() const { return _onPanel; }
   const uint8_t *base() const { return _storage; }
@@ -104,6 +112,7 @@ public:
       hi[i] = ~toBlack;
       _storage[i] = (_storage[i] & ~mask) | white;
       ink[i] = (ink[i] & ~mask) | (~white & mask);
+      if (_holdGray) _storage[_size * 4 + i] &= static_cast<uint8_t>(~mask);  // a window is B/W only
     });
     return true;
   }
@@ -125,19 +134,32 @@ public:
     auto *hi = _storage + _size * 2;
     const auto *ink = _storage + _size * 3;
     const auto *hot = _storage + _size * 12;
+    const auto *wasGray = _storage + _size * 4;
+    auto *nowGray = _storage + _size * 5;
     for (uint32_t i = 0; i < _size; ++i) {
       const uint8_t gray = lo[i] | hi[i];
       const uint8_t white = _storage[i] & ~gray;
       uint8_t hold = _history ? static_cast<uint8_t>(white & ~ink[i]) : 0;
-      if (_chargeValid) hold &= static_cast<uint8_t>(~hot[i]);
-      lo[i] = gray | (white & ~hold);
-      hi[i] = white;
+      uint8_t grayHold = 0;
+      if (_holdGray) {
+        if (_history) grayHold = static_cast<uint8_t>(gray & wasGray[i]);
+        nowGray[i] = gray;
+      } else if (_chargeValid) {
+        hold &= static_cast<uint8_t>(~hot[i]);
+      }
+      // Codes (high, low): 00 black, 01 gray, 10 hold, 11 white.
+      lo[i] = static_cast<uint8_t>((gray & ~grayHold) | (white & ~hold));
+      hi[i] = static_cast<uint8_t>(white | grayHold);
     }
     return true;
   }
   void finish(int blackDose, int grayDose, int holdDose, int whiteDose) {
     auto* ink = _storage + _size * 3;
     auto* whitePlane = _storage + _size * 2;
+    if (_holdGray) {
+      finishHoldGray(ink, whitePlane);
+      return;
+    }
     auto* charge = reinterpret_cast<int8_t*>(_storage + _size * 4);
     const int doses[4] = {blackDose, grayDose, holdDose, whiteDose};
     uint32_t histogram[256] = {};
@@ -217,6 +239,28 @@ public:
   }
 
 private:
+  // finish() for setHoldGray(true): record the page now on the panel; no charge.
+  void finishHoldGray(uint8_t* ink, uint8_t* whitePlane) {
+    auto* wasGray = _storage + _size * 4;
+    const auto* nowGray = _storage + _size * 5;
+    for (uint32_t i = 0; i < _size; ++i) {
+      if (_window.endRow != 0) {
+        whitePlane[i] = ~ink[i];  // B/W cleanup needs the whole shown baseline.
+        continue;
+      }
+      const uint8_t gray = nowGray[i];
+      const uint8_t white = static_cast<uint8_t>(whitePlane[i] & ~gray);
+      ink[i] = static_cast<uint8_t>(~white);
+      _storage[i] = static_cast<uint8_t>(white | gray);  // the B/W baseline treats gray as white
+      wasGray[i] = gray;
+      // The planes are already sent: high() goes back to the shown page's white
+      // mask, which a later B/W refresh restores as its old plane.
+      whitePlane[i] = white;
+    }
+    _active = false;
+    _history = _onPanel = true;
+  }
+
  struct Window {
    uint16_t firstRow = 0, endRow = 0;
    uint16_t firstByte = 0, lastByte = 0;
@@ -242,6 +286,6 @@ private:
   int _median = 0;
   bool _enabled = false;
   bool _active = false, _onPanel = false, _history = false,
-       _chargeValid = false, _failed = false;
+       _chargeValid = false, _failed = false, _holdGray = false;
 };
 } // namespace freeink

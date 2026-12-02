@@ -430,6 +430,7 @@ void Ssd1677Driver::begin(EpdBus& bus) {
   if (!_textLut && (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic()))
     _textLut = kX4ProTextSsd1677;
   _textAa.allocate(_textLut != nullptr, _wb, _h);
+  _textAa.setHoldGray(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic());
   bus.reset();
   initController(bus);
 #if FREEINK_DEVICE_PICCO
@@ -845,6 +846,11 @@ void Ssd1677Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
 
 void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff,
                                 bool async) {
+  // Leaving the reader: the first fast B/W screen after a text AA page runs one
+  // clean (Half) refresh, which clears the page's ghost from the new screen.
+  if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh && prev == nullptr &&
+      (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic()))
+    mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, refreshReadsRed(prev, mode));
   _textAa.invalidate();
   _piccoAbsoluteRetained = false;
@@ -1153,7 +1159,9 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_RED, _textAa.low(), _bufferSize);
     _textAaRestoreOwed = false;
-    setCustomLut(bus, true, _textLut);
+    // Row 1 is the hold code. Stock gives it a white phase; with gray pixels
+    // holding too it would lighten them on every page, so it drives nothing.
+    loadLut(bus, _textLut, _textAa.holdsGray() ? 1 : -1);
     bus.cmd(CMD_BORDER_WAVEFORM);
     bus.data(0xC0);
     bus.cmd(CMD_DISPLAY_UPDATE_CTRL1);
@@ -1351,14 +1359,17 @@ void Ssd1677Driver::setCustomLut(EpdBus& bus, bool enabled, const unsigned char*
     _customLutActive = false;
     return;
   }
+  loadLut(bus, data, -1);
+}
 
+void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int silentRow) {
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
   EPD_LOG("[SSD1677] LUT vs0=%02x tp0=%02x vcom=%02x\n", data[0], data[50], data[109]);
 #endif
   // First 105 bytes: VS + TP/RP + frame rate.
   bus.cmd(CMD_WRITE_LUT);
   for (uint16_t i = 0; i < 105; i++) {
-    bus.data(pgm_read_byte(&data[i]));
+    bus.data(i < 50 && i / 10 == silentRow ? 0 : pgm_read_byte(&data[i]));
   }
   bus.cmd(CMD_GATE_VOLTAGE);  // VGH
   bus.data(pgm_read_byte(&data[105]));

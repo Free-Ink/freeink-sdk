@@ -215,6 +215,7 @@ void Uc8179Driver::restoreBwConfiguration(EpdBus& bus) {
 void Uc8179Driver::begin(EpdBus& bus) {
   _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb,
                    _h);
+  _textAa.setHoldGray(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic());
   _directGrayOnPanel = false;
   _directGrayConfigured = false;
   _directGrayPass = false;
@@ -244,6 +245,9 @@ void Uc8179Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
 }
 
 void Uc8179Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  // Leaving the reader: the first fast B/W screen after a text AA page runs one
+  // clean (Half) refresh, which clears the page's ghost from the new screen.
+  if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh) mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   // CrossPoint's whole-plane text-AA path calls ordinary displayBuffer(FAST)
   // for its B/W base. After an AA page, route that base through stock's
@@ -377,6 +381,9 @@ void Uc8179Driver::streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* lh
 }
 
 bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  // Leaving the reader: the first fast B/W screen after a text AA page runs one
+  // clean (Half) refresh, which clears the page's ghost from the new screen.
+  if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh) mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   _textAa.invalidate();
   const bool paintDestination = _directGrayOnPanel;
@@ -756,6 +763,14 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     bus.data(2);
     for (unsigned i = 0; i < 5; ++i) {
       bus.cmd(0x20 + i);
+      if (i == 2 && _textAa.holdsGray()) {
+        // LUTKW is the hold code. Stock gives it one white frame; with gray
+        // pixels holding too that frame would lighten them a little on every
+        // page, so here it drives nothing.
+        static constexpr uint8_t kHold[42] = {};
+        bus.data(kHold, 42);
+        continue;
+      }
       bus.data(kX4ProTextUc8179 + i * 42, 42);
     }
     bus.cmd(CMD_VCOM_DATA_INTERVAL);

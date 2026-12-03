@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds and runs the BQ27220 Design Capacity load against a model gauge, the
-# SGM41562 charger decode (Picco) against a model charger, the CW2015 gauge
+# SGM41562 charger decode (Picco) against a model charger, the AW32001 that
+# some Picco units carry instead, the CW2015 gauge
 # (EEGO A4) setup/read and ADC fallback against a model gauge, and the usbDetect
 # external-power path (PaperS3: no charger IC and no gauge, so the profile's
 # detect pin is the only source for "is a cable attached"; X3 must not read SDA).
@@ -18,6 +19,11 @@ c++ -std=c++17 -Wall -Wextra -Werror \
   -Istubs -I../../include -I../../../BoardConfig/include -I../../../XteinkDetect/test/host/stubs \
   test_sgm41562.cpp -o "$BUILD_DIR/test_sgm41562"
 "$BUILD_DIR/test_sgm41562"
+c++ -std=c++17 -Wall -Wextra -Werror \
+  -DFREEINK_DEVICE_PICCO=1 \
+  -Istubs -I../../include -I../../../BoardConfig/include -I../../../XteinkDetect/test/host/stubs \
+  test_aw32001.cpp -o "$BUILD_DIR/test_aw32001"
+"$BUILD_DIR/test_aw32001"
 c++ -std=c++17 -Wall -Wextra -Werror \
   -DFREEINK_DEVICE_EEGO_A4=1 \
   -Istubs -I../../include -I../../../BoardConfig/include -I../../../XteinkDetect/test/host/stubs \

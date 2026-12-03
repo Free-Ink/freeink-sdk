@@ -50,6 +50,9 @@ class EpdiyDriver : public PanelDriver {
   void writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
                                 uint16_t numRows) override;
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
+  // True (a page with pictures): overlay grays at a third and two thirds of
+  // the way to the paper instead of text's darker edge levels.
+  void setOverlayFullTone(bool fullTone) override;
 
   // fast drives the changed pixels; otherwise every pixel (as Half).
   bool supportsGray16Image() const override { return true; }

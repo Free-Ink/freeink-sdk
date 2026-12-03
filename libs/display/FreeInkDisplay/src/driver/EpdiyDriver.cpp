@@ -112,6 +112,13 @@ uint32_t expandFrame(const uint8_t* fb) {
 // the difference needs a magnifier.
 constexpr uint8_t kGrayDark = 0x3;
 constexpr uint8_t kGrayLight = 0x5;
+// Pictures (setOverlayFullTone): their two grays are dithered for a third and
+// two thirds of the way from black to the paper, which the scan puts at levels
+// 4 and 8. Text's 3 and 5 leave a picture dark, with nothing between 40% and
+// the paper.
+constexpr uint8_t kPictureDark = 0x4;
+constexpr uint8_t kPictureLight = 0x8;
+bool g_pictureTones = false;
 uint8_t* g_lsb = nullptr;
 uint8_t* g_msb = nullptr;
 
@@ -133,6 +140,8 @@ bool overlayGray() {
   bool any = false;
   uint8_t* front = epd_hl_get_framebuffer(&g_hl);
   const uint32_t total = epdiyDriver().geometry().bufferSize;
+  const uint8_t dark = g_pictureTones ? kPictureDark : kGrayDark;
+  const uint8_t light = g_pictureTones ? kPictureLight : kGrayLight;
   for (uint32_t i = 0; i < total; ++i) {
     const uint8_t l = g_lsb[i];
     const uint8_t m = g_msb[i];
@@ -142,7 +151,7 @@ bool overlayGray() {
     for (uint8_t bit = 0; bit < 8; ++bit) {
       const uint8_t mask = 0x80 >> bit;
       if (((l | m) & mask) == 0) continue;
-      const uint8_t level = (m & mask) && !(l & mask) ? kGrayLight : kGrayDark;
+      const uint8_t level = (m & mask) && !(l & mask) ? light : dark;
       uint8_t& pair = px[bit / 2];
       pair = (bit & 1) ? static_cast<uint8_t>((pair & 0x0F) | (level << 4)) : static_cast<uint8_t>((pair & 0xF0) | level);
     }
@@ -378,6 +387,8 @@ void EpdiyDriver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, cons
   }
   drawFront(how);
 }
+
+void EpdiyDriver::setOverlayFullTone(bool fullTone) { g_pictureTones = fullTone; }
 
 void EpdiyDriver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
   (void)bus;

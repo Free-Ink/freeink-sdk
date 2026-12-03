@@ -1206,9 +1206,123 @@ void testPeerConnParamsOutOfBoundsRejected() {
   CHECK(!freeink::acceptPeerConnParams(tooFast));
 }
 
+// A full BLE keyboard exposing Boot Keyboard Input (0x2A22) receives Boot Protocol
+// notifications in the 8-byte boot layout alongside any 0x2A4D reports.
+void testBootKeyboardPreferredAndDecoded() {
+  fakeble::resetWorld();
+  const int bootIdx = fakeble::addCharacteristic(0x2A22, false, false, true);
+  fakeble::addInputReport(1);
+  CHECK(fakeble::beginHost());
+  CHECK(fakeble::connectTo("11:22:33:44:55:66"));
+
+  const uint8_t pressA[8] = {0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};  // Shift + 'a'
+  const uint8_t release[8] = {0};
+  CHECK(fakeble::notify(bootIdx, pressA, sizeof pressA));
+  freeink::KeyEvent ev{};
+  CHECK(fakeble::host().popKey(ev));
+  CHECK(ev.keycode == 0x04 && ev.mods == 0x02);
+  CHECK(fakeble::notify(bootIdx, release, sizeof release));
+  CHECK(!fakeble::host().popKey(ev));
+}
+
+// An NKRO keyboard whose Report Map declares a 1-bit-per-key bitmap on Usage Page 0x07
+// (e.g. Logitech MX Keys S) decodes modifiers and active key usages from Report Protocol.
+void testNkroBitmapReportMapDecoded() {
+  fakeble::resetWorld();
+  // Report ID 1: 8-bit modifier byte (0xE0..0xE7) + 120-bit key bitmap (usage 0x00..0x77).
+  const uint8_t reportMap[] = {
+      0x05, 0x01,  // Usage Page (Generic Desktop)
+      0x09, 0x06,  // Usage (Keyboard)
+      0xA1, 0x01,  // Collection (Application)
+      0x85, 0x01,  //   Report ID (1)
+      0x05, 0x07,  //   Usage Page (Keyboard/Keypad)
+      0x19, 0xE0,  //   Usage Minimum (0xE0)
+      0x29, 0xE7,  //   Usage Maximum (0xE7)
+      0x75, 0x01,  //   Report Size (1)
+      0x95, 0x08,  //   Report Count (8)
+      0x81, 0x02,  //   Input (Data, Var, Abs)
+      0x19, 0x00,  //   Usage Minimum (0x00)
+      0x29, 0x77,  //   Usage Maximum (0x77)
+      0x75, 0x01,  //   Report Size (1)
+      0x95, 0x78,  //   Report Count (120) -> 15 bytes
+      0x81, 0x02,  //   Input (Data, Var, Abs)
+      0xC0         // End Collection
+  };
+  const int mapIdx = fakeble::addCharacteristic(0x2A4B, true, false, false);
+  fakeble::setValue(mapIdx, reportMap, sizeof reportMap);
+  const int repIdx = fakeble::addInputReport(1);
+  CHECK(fakeble::beginHost());
+  CHECK(fakeble::connectTo("22:33:44:55:66:77"));
+
+  uint8_t report[16] = {0};
+  report[0] = 0x01;       // Left Ctrl
+  report[1 + (0x04 / 8)] |= (1u << (0x04 % 8));  // usage 0x04 ('a')
+  CHECK(fakeble::notify(repIdx, report, sizeof report));
+  freeink::KeyEvent ev{};
+  CHECK(fakeble::host().popKey(ev));
+  CHECK(ev.keycode == 0x04 && ev.mods == 0x01);
+
+  uint8_t release[16] = {0};
+  CHECK(fakeble::notify(repIdx, release, sizeof release));
+  CHECK(!fakeble::host().popKey(ev));
+}
+
+// activePairingPasskey() exposes a pending pairing PIN without consuming it, and clears
+// once pairing succeeds or the link drops.
+void testActivePairingPasskeyLifecycle() {
+  fakeble::resetWorld();
+  fakeble::addInputReport(1);
+  CHECK(fakeble::beginHost());
+  CHECK(fakeble::host().activePairingPasskey() == 0);
+  fakeble::host().onPairingPasskey(654321);
+  CHECK(fakeble::host().activePairingPasskey() == 654321);
+  CHECK(fakeble::host().activePairingPasskey() == 654321);  // non-consuming
+  CHECK(fakeble::connectTo("33:44:55:66:77:88"));
+  CHECK(fakeble::host().activePairingPasskey() == 0);       // cleared on link up
+}
+
+// Split-report NKRO keyboards (modifiers on report 1, key bitmap on report 2 with no
+// modifier byte) must carry the active Shift modifier into the NKRO key event.
+void testSplitReportShiftWithNkroBitmap() {
+  fakeble::resetWorld();
+  const uint8_t reportMap[] = {
+      0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,
+      0x85, 0x01,  // Report ID 1: 8-byte boot-style modifier + 6 keys
+      0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+      0x75, 0x08, 0x95, 0x01, 0x81, 0x01,
+      0x19, 0x00, 0x29, 0x65, 0x75, 0x08, 0x95, 0x06, 0x81, 0x00,
+      0x85, 0x02,  // Report ID 2: NKRO 120-bit bitmap with NO modifier byte
+      0x05, 0x07, 0x19, 0x00, 0x29, 0x77, 0x75, 0x01, 0x95, 0x78, 0x81, 0x02,
+      0xC0,
+  };
+  const int mapIdx = fakeble::addCharacteristic(0x2A4B, true, false, false);
+  fakeble::setValue(mapIdx, reportMap, sizeof reportMap);
+  const int rep1 = fakeble::addInputReport(1);
+  const int rep2 = fakeble::addInputReport(2);
+  CHECK(fakeble::beginHost());
+  CHECK(fakeble::connectTo("44:55:66:77:88:99"));
+
+  // Hold Left Shift on report 1 -> no spurious key event emitted.
+  const uint8_t shiftDown[8] = {0x02, 0, 0, 0, 0, 0, 0, 0};
+  CHECK(fakeble::notify(rep1, shiftDown, sizeof shiftDown));
+  freeink::KeyEvent ev{};
+  CHECK(!fakeble::host().popKey(ev));
+
+  // Press 'a' (0x04) on report 2 -> inherits Left Shift (0x02) -> 'A'.
+  uint8_t nkroA[15] = {0};
+  nkroA[0x04 / 8] |= (1u << (0x04 % 8));
+  CHECK(fakeble::notify(rep2, nkroA, sizeof nkroA));
+  CHECK(fakeble::host().popKey(ev));
+  CHECK(ev.keycode == 0x04 && ev.mods == 0x02 && ev.ch == 'A');
+}
+
 int main() {
   testPeerConnParamsAcceptedWithHostTimeout();
   testPeerConnParamsOutOfBoundsRejected();
+  testBootKeyboardPreferredAndDecoded();
+  testNkroBitmapReportMapDecoded();
+  testActivePairingPasskeyLifecycle();
+  testSplitReportShiftWithNkroBitmap();
   testRemoteButtonProfiles();
   testKeyboardPressIsOneKeyEvent();
   testHidFoundByListingWhenUuidSearchFails();

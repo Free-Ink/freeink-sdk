@@ -1281,12 +1281,48 @@ void testActivePairingPasskeyLifecycle() {
   CHECK(fakeble::host().activePairingPasskey() == 0);       // cleared on link up
 }
 
+// Split-report NKRO keyboards (modifiers on report 1, key bitmap on report 2 with no
+// modifier byte) must carry the active Shift modifier into the NKRO key event.
+void testSplitReportShiftWithNkroBitmap() {
+  fakeble::resetWorld();
+  const uint8_t reportMap[] = {
+      0x05, 0x01, 0x09, 0x06, 0xA1, 0x01,
+      0x85, 0x01,  // Report ID 1: 8-byte boot-style modifier + 6 keys
+      0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,
+      0x75, 0x08, 0x95, 0x01, 0x81, 0x01,
+      0x19, 0x00, 0x29, 0x65, 0x75, 0x08, 0x95, 0x06, 0x81, 0x00,
+      0x85, 0x02,  // Report ID 2: NKRO 120-bit bitmap with NO modifier byte
+      0x05, 0x07, 0x19, 0x00, 0x29, 0x77, 0x75, 0x01, 0x95, 0x78, 0x81, 0x02,
+      0xC0,
+  };
+  const int mapIdx = fakeble::addCharacteristic(0x2A4B, true, false, false);
+  fakeble::setValue(mapIdx, reportMap, sizeof reportMap);
+  const int rep1 = fakeble::addInputReport(1);
+  const int rep2 = fakeble::addInputReport(2);
+  CHECK(fakeble::beginHost());
+  CHECK(fakeble::connectTo("44:55:66:77:88:99"));
+
+  // Hold Left Shift on report 1 -> no spurious key event emitted.
+  const uint8_t shiftDown[8] = {0x02, 0, 0, 0, 0, 0, 0, 0};
+  CHECK(fakeble::notify(rep1, shiftDown, sizeof shiftDown));
+  freeink::KeyEvent ev{};
+  CHECK(!fakeble::host().popKey(ev));
+
+  // Press 'a' (0x04) on report 2 -> inherits Left Shift (0x02) -> 'A'.
+  uint8_t nkroA[15] = {0};
+  nkroA[0x04 / 8] |= (1u << (0x04 % 8));
+  CHECK(fakeble::notify(rep2, nkroA, sizeof nkroA));
+  CHECK(fakeble::host().popKey(ev));
+  CHECK(ev.keycode == 0x04 && ev.mods == 0x02 && ev.ch == 'A');
+}
+
 int main() {
   testPeerConnParamsAcceptedWithHostTimeout();
   testPeerConnParamsOutOfBoundsRejected();
   testBootKeyboardPreferredAndDecoded();
   testNkroBitmapReportMapDecoded();
   testActivePairingPasskeyLifecycle();
+  testSplitReportShiftWithNkroBitmap();
   testRemoteButtonProfiles();
   testKeyboardPressIsOneKeyEvent();
   testHidFoundByListingWhenUuidSearchFails();

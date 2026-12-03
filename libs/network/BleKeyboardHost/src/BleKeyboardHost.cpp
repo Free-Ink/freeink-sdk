@@ -203,10 +203,12 @@ struct KbdArrayLayout {
 };
 KbdBitmapLayout g_kbdBitmap{};
 KbdArrayLayout g_kbdArray{};
+uint8_t g_activeMods = 0;  // tracks latest keyboard modifier byte for split-report NKRO keyboards
 
 void parseKeyboardLayouts(const uint8_t* map, size_t len) {
   g_kbdBitmap = {};
   g_kbdArray = {};
+  g_activeMods = 0;
   if (!map || len < 2) return;
 
   struct RepBits {
@@ -484,6 +486,7 @@ bool setupHid(NimBLEClient* client) {
   g_bareKeys = {};
   g_kbdBitmap = {};
   g_kbdArray = {};
+  g_activeMods = 0;
   g_lastGenericCode = 0;
   g_bootChar = nullptr;
   g_notifyIsBoot = false;
@@ -1367,6 +1370,7 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
 
   if (g_notifyIsBoot && len >= 8) {
     mod = data[0];
+    g_activeMods = mod;
     for (int i = 0; i < 6; ++i) keys[i] = data[2 + i];
     keyboardShaped = true;
   } else if (g_kbdBitmap.bitmapBits > 0 &&
@@ -1382,7 +1386,12 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
     }
     const size_t bmpBytes = (g_kbdBitmap.bitmapBits + 7) / 8;
     if (bn >= static_cast<size_t>(g_kbdBitmap.bitmapByte) + bmpBytes) {
-      if (g_kbdBitmap.modByte < bn) mod = bp[g_kbdBitmap.modByte];
+      if (g_kbdBitmap.modByte < bn) {
+        mod = bp[g_kbdBitmap.modByte];
+        g_activeMods = mod;
+      } else {
+        mod = g_activeMods;
+      }
       size_t k = 0;
       for (uint16_t bit = 0; bit < g_kbdBitmap.bitmapBits && k < 6; ++bit) {
         if (bp[g_kbdBitmap.bitmapByte + (bit / 8)] & (1u << (bit % 8))) {
@@ -1404,7 +1413,12 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
       an -= 1;
     }
     if (an >= static_cast<size_t>(g_kbdArray.keysByte) + g_kbdArray.keysCount) {
-      if (g_kbdArray.modByte < an) mod = ap[g_kbdArray.modByte];
+      if (g_kbdArray.modByte < an) {
+        mod = ap[g_kbdArray.modByte];
+        g_activeMods = mod;
+      } else {
+        mod = g_activeMods;
+      }
       size_t k = 0;
       for (uint8_t i = 0; i < g_kbdArray.keysCount && k < 6; ++i) {
         const uint8_t u = ap[g_kbdArray.keysByte + i];
@@ -1432,10 +1446,12 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
       keyboardShaped = true;
     } else if (n == 8 && g_notifyReportId != 0x10 && g_notifyReportId != 0x11 && g_notifyReportId != 0x12) {
       mod = p[0];
+      g_activeMods = mod;
       for (int i = 0; i < 6; ++i) keys[i] = p[2 + i];
       keyboardShaped = true;
     } else if (n == 7 && g_notifyReportId != 0x10 && g_notifyReportId != 0x11 && g_notifyReportId != 0x12) {
       mod = p[0];
+      g_activeMods = mod;
       for (int i = 0; i < 6; ++i) keys[i] = p[1 + i];
       keyboardShaped = true;
     }
@@ -1489,7 +1505,9 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
   // A report whose key slots still hold a key belongs to the keyboard path: a
   // remote that streams a held key repeats it, and each repeat would read here
   // as a new press.
-  const bool tryGeneric = !emittedKb && !keyHeld && n <= 8 && (g_hasConsumerPage || !g_hasKeyboardPage || n < 7);
+  const bool modifierOnly = keyboardShaped && mod != 0 && !keyHeld;
+  const bool tryGeneric =
+      !emittedKb && !keyHeld && !modifierOnly && n <= 8 && (g_hasConsumerPage || !g_hasKeyboardPage || n < 7);
   if (tryGeneric) {
     size_t codeIdx = 0;
     const uint8_t code = extractPrimaryCode(p, n, &codeIdx);
@@ -1823,6 +1841,7 @@ void BleKeyboardHost::onLinkDown() {
   // A link that drops while a key is down never delivers its release. Forget the
   // key, so its first press on the next link reads as a press.
   memset(prevKeys_, 0, sizeof(prevKeys_));
+  g_activeMods = 0;
   g_lastGenericCode = 0;
 }
 

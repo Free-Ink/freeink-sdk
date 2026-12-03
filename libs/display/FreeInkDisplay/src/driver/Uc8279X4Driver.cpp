@@ -760,7 +760,9 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     bus.cmd(0x2A);
     const uint8_t zero[3] = {};
     bus.data(zero, sizeof(zero));
-    const auto* bank = variant >= 0x67 && variant <= 0x69 ? kX4ProTextUc8279Zhx : kX4ProTextUc8279;
+    // QY panels (0x02/0x03) use the QY bank; ZHX (0x67..0x69) and BOE D/E
+    // (0x41/0x42) use ZHX, matching selectAaLuts().
+    const auto* bank = variant == 0x02 || variant == 0x03 ? kX4ProTextUc8279 : kX4ProTextUc8279Zhx;
     for (unsigned i = 0; i < 5; ++i) {
       bus.cmd(0x20 + i);
       bus.data(bank + i * 49, 49);

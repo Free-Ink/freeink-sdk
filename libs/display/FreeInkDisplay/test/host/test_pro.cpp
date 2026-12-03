@@ -579,6 +579,7 @@ static void testUc8279X4WaveformSelection() {
     assert(panelSettings == 2);
     return bank();
   };
+  BoardConfig::ACTIVE.displayControllerVariant = 0x68;  // a ZHX panel with a quality packet
   const auto quality = render(GrayscaleMode::Direct, 0, false);
   assert(quality[2] != quality[3]);
   assert(render(GrayscaleMode::Absolute, 0, false) == quality);
@@ -1123,6 +1124,10 @@ static void testOnePassText() {
         for (size_t i = 0; i < bus.writes.size(); ++i)
           if (bus.writes[i].command == 0x01) { ++volts; assert(i > 0 && bus.writes[i - 1].command == 0x02); }
         assert(volts == (qy && !off ? 1u : 0u));
+        // Text waveform bank by panel vendor: QY for 0x02/0x03, ZHX otherwise
+        // (ZHX 0x67..0x69 and BOE D/E 0x41/0x42), as in stock.
+        const auto* bank = qy ? kX4ProTextUc8279 : kX4ProTextUc8279Zhx;
+        for (unsigned r = 0; r < 5; ++r) assert(lastPlane(bus, 0x20 + r) == Bytes(bank + r * 49, bank + r * 49 + 49));
       }
     }
     // Change three white pixels across a byte boundary on the second row.
@@ -1455,7 +1460,7 @@ int main(int argc, char** argv) {
     testTextAaAllocationFailure<Ssd1677Driver>();
     testTextAaAllocationFailure<Uc8179Driver>();
     testTextAaAllocationFailure<Uc8279X4Driver>();
-    for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69}) {
+    for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69, 0x41, 0x42}) {
       BoardConfig::ACTIVE.displayControllerVariant = variant;
       testOnePassText<Uc8279X4Driver>();
     }

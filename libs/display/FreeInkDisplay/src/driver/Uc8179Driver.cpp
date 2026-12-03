@@ -215,7 +215,6 @@ void Uc8179Driver::restoreBwConfiguration(EpdBus& bus) {
 void Uc8179Driver::begin(EpdBus& bus) {
   _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb,
                    _h);
-  _textAa.setHoldGray(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic());
   _directGrayOnPanel = false;
   _directGrayConfigured = false;
   _directGrayPass = false;
@@ -763,14 +762,6 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     bus.data(2);
     for (unsigned i = 0; i < 5; ++i) {
       bus.cmd(0x20 + i);
-      if (i == 2 && _textAa.holdsGray()) {
-        // LUTKW is the hold code. Stock gives it one white frame; with gray
-        // pixels holding too that frame would lighten them a little on every
-        // page, so here it drives nothing.
-        static constexpr uint8_t kHold[42] = {};
-        bus.data(kHold, 42);
-        continue;
-      }
       bus.data(kX4ProTextUc8179 + i * 42, 42);
     }
     bus.cmd(CMD_VCOM_DATA_INTERVAL);

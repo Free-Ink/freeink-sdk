@@ -275,9 +275,15 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   _glassUnknown = false;
   bool redraw = reading;
   if (mode == RefreshMode::Fast && !redraw && _old) {
+    constexpr uint32_t scanBlockBytes = 256;
+    const uint32_t redrawThreshold = size / 8;
     uint32_t changed = 0;
-    for (uint32_t i = 0; i < size; ++i) changed += _old[i] != fb[i];
-    redraw = changed > size / 8;
+    // Check once per block so sparse updates keep a simple inner loop.
+    for (uint32_t i = 0; i < size && changed <= redrawThreshold;) {
+      const uint32_t end = i + std::min(scanBlockBytes, size - i);
+      for (; i < end; ++i) changed += _old[i] != fb[i];
+    }
+    redraw = changed > redrawThreshold;
   }
   // Undriven blacks fade: on a dark background erased white text shows as deeper
   // black, and in UI dither old dots show through. Drive every black pixel as

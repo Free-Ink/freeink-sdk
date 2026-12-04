@@ -710,6 +710,23 @@ int main(int argc, char** argv) {
       assert(s._needsPowerOn == (uiFrame == 0));
     }
 
+    // Exactly 1/8 changed bytes keeps mode 3; one more selects the redraw LUT,
+    // even if the deciding byte is in the last, partial scan block.
+    const auto planeSize = s.geometry().bufferSize;
+    Bytes scanBase(planeSize, 0xFF), scanTarget = scanBase;
+    memset(scanTarget.data(), 0, planeSize / 8);
+    for (bool redraw : {false, true}) {
+      s.display(bus, scanBase.data(), nullptr, RefreshMode::Full, false);
+      bus.clear();
+      scanTarget.back() = redraw ? 0xFE : 0xFF;
+      s.display(bus, scanTarget.data(), nullptr, RefreshMode::Fast, false);
+      lut = nullptr;
+      for (const auto& w : bus.writes)
+        if (w.command == 0x20) lut = &w.bytes;
+      const auto* expected = redraw ? lut_picco_se0400_fast : lut_picco_se0400_mode3;
+      assert(lut && *lut == Bytes(expected, expected + 535));
+    }
+
     // Regression (single-buffer ghosting): the host builds with
     // EINK_DISPLAY_SINGLE_BUFFER_MODE, so `prev` is ALWAYS null. The driver must
     // use its OWN retained old plane — seeded white in begin (stock's 0xFF

@@ -4,6 +4,8 @@
 
 #if FREEINK_DEVICE_PICCO || FREEINK_DEVICE_STICKY
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 
 #include "../lut/Ssd2677Luts.h"
@@ -81,15 +83,39 @@ constexpr uint8_t CMD_REFRESH = 0x12;
 constexpr uint8_t CMD_DEEP_SLEEP = 0x07;
 constexpr uint16_t LUT_LEN = 535;
 
+// Spread four bits into the even positions.
+constexpr uint8_t kSpreadNibble[] = {0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
+                                     0x40, 0x41, 0x44, 0x45, 0x50, 0x51, 0x54, 0x55};
+
+constexpr auto kSpreadByte = [] {
+  std::array<uint16_t, 256> table{};
+  for (size_t i = 0; i < table.size(); ++i) {
+    table[i] = (kSpreadNibble[i >> 4] << 8) | kSpreadNibble[i & 15];
+  }
+  return table;
+}();
+
 // 8 pixels of old + new -> two bytes of 2-bit pixels, old in the high bit,
 // MSB-first (stock FUN_422869b4).
-inline void packPixels(uint8_t oldByte, uint8_t newByte, uint8_t* out) {
-  // Spread four bits into the even positions. A 16-byte flash table replaces
-  // eight per-pixel shifts for every framebuffer byte, preserving wire order.
-  static constexpr uint8_t spread[] = {0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
-                                       0x40, 0x41, 0x44, 0x45, 0x50, 0x51, 0x54, 0x55};
-  out[0] = static_cast<uint8_t>((spread[oldByte >> 4] << 1) | spread[newByte >> 4]);
-  out[1] = static_cast<uint8_t>((spread[oldByte & 15] << 1) | spread[newByte & 15]);
+inline __attribute__((always_inline)) void packPixels(uint8_t high, uint8_t low, uint8_t* out) {
+  const uint16_t pixels = (kSpreadByte[high] << 1) | kSpreadByte[low];
+  out[0] = static_cast<uint8_t>(pixels >> 8);
+  out[1] = static_cast<uint8_t>(pixels);
+}
+
+void packSpan(const uint8_t* hi, const uint8_t* lo, uint32_t count, uint8_t* out, bool exclusive) {
+  if (hi && lo && !exclusive) {
+    for (uint32_t i = 0; i < count; ++i) {
+      packPixels(hi[i], lo[i], out + 2 * i);
+    }
+    return;
+  }
+  // A null plane is all white (0xFF), stock's begin-time seed.
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t low = lo ? lo[i] : 0xFF;
+    const uint8_t high = hi ? hi[i] : 0xFF;
+    packPixels(exclusive ? static_cast<uint8_t>(high & ~low) : high, low, out + 2 * i);
+  }
 }
 
 // 6-bit LUT count: value bits 0..5 on byte bits 4,7,6,1,0,3, active-low.
@@ -273,28 +299,27 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
 
 void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive) {
   const PanelGeometry g = geometry();
-  static uint8_t chunk[1024];
-  // The Sticky panel scans rows bottom-to-top relative to the framebuffer
-  // (stock mirrors in software); the Picco takes them in order.
-  const bool reversed = isSticky();
+  // Arduino SPI reads the transmit buffer as 32-bit words.
+  alignas(uint32_t) static uint8_t chunk[1024];
+  constexpr uint32_t chunkPairs = sizeof(chunk) / 2;
+  // Picco reads one contiguous span; Sticky reads one row at a time, bottom first.
+  const uint32_t spanSize = isSticky() ? g.widthBytes : g.bufferSize;
   bus.cmd(CMD_DATA);
   auto txn = bus.beginTxn();
-  uint16_t n = 0;
-  for (uint16_t r = 0; r < g.height; ++r) {
-    const uint32_t row = static_cast<uint32_t>(reversed ? g.height - 1 - r : r) * g.widthBytes;
-    for (uint16_t xb = 0; xb < g.widthBytes; ++xb) {
-      // A null plane is all white (0xFF), stock's begin-time seed.
-      const uint8_t low = lo ? lo[row + xb] : 0xFF;
-      const uint8_t high = hi ? hi[row + xb] : 0xFF;
-      packPixels(exclusive ? static_cast<uint8_t>(high & ~low) : high, low, &chunk[n]);
-      n += 2;
-      if (n == sizeof(chunk)) {
-        txn.writeBytes(chunk, n);
-        n = 0;
+  uint32_t filled = 0;
+  for (uint32_t end = g.bufferSize; end != 0; end -= spanSize) {
+    for (uint32_t offset = end - spanSize; offset < end;) {
+      const uint32_t count = std::min(end - offset, chunkPairs - filled);
+      packSpan(hi ? hi + offset : nullptr, lo ? lo + offset : nullptr, count, chunk + 2 * filled, exclusive);
+      offset += count;
+      filled += count;
+      if (filled == chunkPairs) {
+        txn.writeBytes(chunk, sizeof(chunk));
+        filled = 0;
       }
     }
   }
-  if (n) txn.writeBytes(chunk, n);
+  if (filled) txn.writeBytes(chunk, 2 * filled);
 }
 
 void Ssd2677Driver::powerOffBetweenFrames(EpdBus& bus) {

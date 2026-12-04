@@ -118,6 +118,35 @@ void packSpan(const uint8_t* hi, const uint8_t* lo, uint32_t count, uint8_t* out
   }
 }
 
+// Arduino SPI reads the transmit buffer as 32-bit words. Use it under the bus transaction.
+alignas(uint32_t) uint8_t packedChunk[1024];
+constexpr uint32_t chunkPairs = sizeof(packedChunk) / 2;
+
+void appendPacked(EpdBus::Transaction& txn, uint32_t& filled, const uint8_t* hi, const uint8_t* lo, uint32_t size,
+                  bool exclusive = false) {
+  for (uint32_t offset = 0; offset < size;) {
+    const uint32_t count = std::min(size - offset, chunkPairs - filled);
+    packSpan(hi ? hi + offset : nullptr, lo ? lo + offset : nullptr, count, packedChunk + 2 * filled, exclusive);
+    offset += count;
+    filled += count;
+    if (filled == chunkPairs) {
+      txn.writeBytes(packedChunk, sizeof(packedChunk));
+      filled = 0;
+    }
+  }
+}
+
+void sendWhiteClear(EpdBus& bus, uint32_t planeSize) {
+  bus.cmd(CMD_DATA);
+  auto txn = bus.beginTxn();
+  memset(packedChunk, 0x55, sizeof(packedChunk));
+  for (uint32_t remaining = planeSize * 2; remaining != 0;) {
+    const uint32_t count = std::min<uint32_t>(remaining, sizeof(packedChunk));
+    txn.writeBytes(packedChunk, count);
+    remaining -= count;
+  }
+}
+
 // 6-bit LUT count: value bits 0..5 on byte bits 4,7,6,1,0,3, active-low.
 inline int lutCount(uint8_t v) {
   static constexpr uint8_t bits[6] = {4, 7, 6, 1, 0, 3};
@@ -267,8 +296,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     // (the sleep screen after a wake), not the white the old plane is seeded
     // with. Clean to white first, with every pixel taken as black so each one
     // gets the white drive; the paint below then starts from white.
-    memset(_old, 0x00, size);
-    sendPacked(bus, _old, nullptr);
+    sendWhiteClear(bus, size);
     refreshWith(bus, lut_picco_se0400_full, true);
     memset(_old, 0xFF, size);
   }
@@ -305,27 +333,16 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
 
 void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive) {
   const PanelGeometry g = geometry();
-  // Arduino SPI reads the transmit buffer as 32-bit words.
-  alignas(uint32_t) static uint8_t chunk[1024];
-  constexpr uint32_t chunkPairs = sizeof(chunk) / 2;
   // Picco reads one contiguous span; Sticky reads one row at a time, bottom first.
   const uint32_t spanSize = isSticky() ? g.widthBytes : g.bufferSize;
   bus.cmd(CMD_DATA);
   auto txn = bus.beginTxn();
   uint32_t filled = 0;
   for (uint32_t end = g.bufferSize; end != 0; end -= spanSize) {
-    for (uint32_t offset = end - spanSize; offset < end;) {
-      const uint32_t count = std::min(end - offset, chunkPairs - filled);
-      packSpan(hi ? hi + offset : nullptr, lo ? lo + offset : nullptr, count, chunk + 2 * filled, exclusive);
-      offset += count;
-      filled += count;
-      if (filled == chunkPairs) {
-        txn.writeBytes(chunk, sizeof(chunk));
-        filled = 0;
-      }
-    }
+    const uint32_t offset = end - spanSize;
+    appendPacked(txn, filled, hi ? hi + offset : nullptr, lo ? lo + offset : nullptr, spanSize, exclusive);
   }
-  if (filled) txn.writeBytes(chunk, 2 * filled);
+  if (filled) txn.writeBytes(packedChunk, 2 * filled);
 }
 
 void Ssd2677Driver::powerOffBetweenFrames(EpdBus& bus) {
@@ -534,28 +551,39 @@ bool Ssd2677Driver::displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* 
     return false;
   // Resend the image planes with the rectangle's pixels taken from fb (black 00, white 11).
   powerOn(bus);
-  bus.cmd(CMD_DATA);
-  {
-    static uint8_t chunk[1024];
+  if (!fb) {
+    sendPacked(bus, _old, _lsb);
+  } else {
+    const uint16_t lastPixel = x + w - 1;
+    const uint16_t firstByte = x / 8;
+    const uint16_t lastByte = lastPixel / 8;
+    const uint8_t firstMask = 0xFF >> (x % 8);
+    const uint8_t lastMask = 0xFF << (7 - lastPixel % 8);
+    bus.cmd(CMD_DATA);
     auto txn = bus.beginTxn();
-    uint16_t n = 0;
-    for (uint32_t i = 0; i < g.bufferSize; ++i) {
-      uint8_t mask = 0;
-      const uint16_t row = i / g.widthBytes;
-      if (fb && row >= y && row < y + h) {
-        const uint16_t column = (i % g.widthBytes) * 8;
-        for (uint8_t bit = 0; bit < 8; ++bit)
-          if (column + bit >= x && column + bit < x + w) mask |= 0x80 >> bit;
+    uint32_t filled = 0;
+    const auto appendEdge = [&](uint32_t i, uint8_t mask) {
+      const uint8_t bw = fb[i] & mask;
+      const uint8_t hi = (_old[i] & ~mask) | bw;
+      const uint8_t lo = (_lsb[i] & ~mask) | bw;
+      appendPacked(txn, filled, &hi, &lo, 1);
+    };
+    uint32_t offset = 0;
+    for (uint32_t row = y; row < y + h; ++row) {
+      const uint32_t first = row * g.widthBytes + firstByte;
+      const uint32_t last = row * g.widthBytes + lastByte;
+      appendPacked(txn, filled, _old + offset, _lsb + offset, first - offset);
+      if (first == last) {
+        appendEdge(first, firstMask & lastMask);
+      } else {
+        appendEdge(first, firstMask);
+        appendPacked(txn, filled, fb + first + 1, fb + first + 1, last - first - 1);
+        appendEdge(last, lastMask);
       }
-      const uint8_t bw = fb ? fb[i] & mask : 0;
-      packPixels((_old[i] & ~mask) | bw, (_lsb[i] & ~mask) | bw, &chunk[n]);
-      n += 2;
-      if (n == sizeof(chunk)) {
-        txn.writeBytes(chunk, n);
-        n = 0;
-      }
+      offset = last + 1;
     }
-    if (n) txn.writeBytes(chunk, n);
+    appendPacked(txn, filled, _old + offset, _lsb + offset, g.bufferSize - offset);
+    if (filled) txn.writeBytes(packedChunk, 2 * filled);
   }
   refreshWith(bus, lut_picco_se0400_image, true);
   return true;

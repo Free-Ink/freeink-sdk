@@ -466,7 +466,15 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   s.copyGrayscaleLsb(bus, lsb.data());
   s.copyGrayscaleMsb(bus, msb.data());
   assert(bus.writes.empty());  // nothing presented before the combined pass
+  bool waited = false;
+  bus.onRefreshWait = [&] {
+    assert(bus.writes.back().command == 0x12);
+    assert(s._textAa.onPanel() && !s._textAa.active());  // finish() ran during refresh
+    waited = true;
+  };
   s.displayGray(bus, base.data(), false, nullptr, false);
+  assert(waited);
+  bus.onRefreshWait = {};
   unsigned refreshes = 0;
   const Bytes* packed = nullptr;
   for (const auto& w : bus.writes) {
@@ -512,6 +520,40 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   bus.clear();
   s.cleanupGrayscaleBuffers(bus, base.data());
   assert(!s._textAa.active() && !bus.writes.empty());
+
+  // BUSY can finish during bookkeeping; an observed pulse needs no second wait.
+  s.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  s.copyGrayscaleLsb(bus, lsb.data());
+  s.copyGrayscaleMsb(bus, msb.data());
+  bus.clear();
+  unsigned busyReads = 0;
+  bus.readBusy = [&] { return busyReads++ == 0; };
+  bus.onRefreshWait = [] { assert(false && "BUSY pulse already completed"); };
+  s.displayGray(bus, base.data(), false, nullptr, false);
+  assert(s._textAa.onPanel() && s._needsPowerOn);
+
+  // A timed-out waveform must not publish the new history or send power-off.
+  s.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  s.copyGrayscaleLsb(bus, lsb.data());
+  s.copyGrayscaleMsb(bus, msb.data());
+  bus.clear();
+  bus.onRefreshWait = {};
+  bool busy = true;
+  bus.readBusy = [&] { return busy; };
+  bus.onReset = [&] {
+    assert(busy && bus.writes.back().command == 0x12);
+    busy = false;
+  };
+  s.displayGray(bus, base.data(), false, nullptr, false);
+  assert(!busy && s._needsPowerOn);
+  assert(!s._textAa.onPanel() && !s._grayPending && s._needsInitialFull && s._glassUnknown);
+  bus.onReset = {};
+  bus.clear();
+  s.display(bus, next.data(), nullptr, RefreshMode::Fast, false);
+  refreshes = 0;
+  for (const auto& w : bus.writes) refreshes += w.command == 0x12;
+  assert(refreshes == 2 && !s._glassUnknown && !s._needsInitialFull);
+  bus.readBusy = {};
   s.setReaderRefresh(false);
 }
 

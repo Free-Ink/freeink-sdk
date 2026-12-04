@@ -89,7 +89,7 @@ class Ssd2677Driver : public PanelDriver {
   void sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive = false);
   bool ensureLsb();
   void powerOn(EpdBus& bus);
-  void powerAndRefresh(EpdBus& bus, bool turnOff);
+  void startRefresh(EpdBus& bus, const unsigned char* lut);
   void refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff);
 
   X4ProTextAa _textAa;

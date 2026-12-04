@@ -243,7 +243,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     const bool fast = mode == RefreshMode::Fast && _old != nullptr;
     latchOtpWaveform(bus, fast ? OTP_FAST_ROOM : OTP_FULL_ROOM);
     sendPacked(bus, fast ? _old : fb, fb);
-    powerAndRefresh(bus, !fast || turnOff);
+    refreshWith(bus, nullptr, !fast || turnOff);
     if (_old) memcpy(_old, fb, geometry().bufferSize);
     _needsInitialFull = false;
     return;
@@ -344,18 +344,20 @@ void Ssd2677Driver::powerOn(EpdBus& bus) {
   }
 }
 
-void Ssd2677Driver::powerAndRefresh(EpdBus& bus, bool turnOff) {
+void Ssd2677Driver::startRefresh(EpdBus& bus, const unsigned char* lut) {
+  if (lut) {
+    bus.cmd(CMD_LUT);
+    bus.data(lut, LUT_LEN);
+  }
   powerOn(bus);
   bus.cmd(CMD_REFRESH);
   bus.data(0x00);
-  bus.waitRefreshComplete("refresh");
-  if (turnOff) powerOffBetweenFrames(bus);
 }
 
 void Ssd2677Driver::refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff) {
-  bus.cmd(CMD_LUT);
-  bus.data(lut, LUT_LEN);
-  powerAndRefresh(bus, turnOff);
+  startRefresh(bus, lut);
+  bus.waitRefreshComplete("refresh");
+  if (turnOff) powerOffBetweenFrames(bus);
 }
 
 bool Ssd2677Driver::ensureLsb() {
@@ -457,10 +459,23 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     if (!isSticky()) powerOn(bus);
     else if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
     sendPacked(bus, _textAa.high(), _textAa.low());
-    refreshWith(bus, lut_picco_se0400_text, true);  // stock reader pages power off
-    if (isSticky()) _latchedWaveform = LATCH_REINIT;
     const auto* text = lut_picco_se0400_text;
+    startRefresh(bus, text);
+    const bool sawBusy = bus.isBusy();
+    // Both planes are in controller RAM; update charge while the glass drives.
     _textAa.finish(ssd2677LutDose(text, 1), ssd2677LutDose(text, 2), ssd2677LutDose(text, 3), ssd2677LutDose(text, 4));
+    // If BUSY already went active and cleared, there's no new edge to wait for.
+    if (!sawBusy || bus.isBusy()) bus.waitRefreshComplete("refresh");
+    if (bus.isBusy()) {
+      _textAa.invalidate();
+      _grayPending = _grayMaskReady = false;
+      // Reset the timed-out controller before the next paint writes frame data.
+      initPanel(bus);
+      _needsInitialFull = _glassUnknown = true;
+      return;
+    }
+    if (isSticky()) _latchedWaveform = LATCH_REINIT;
+    powerOffBetweenFrames(bus);  // stock reader pages power off
     // B/W history: the page's base, with its gray pixels flagged so the next
     // B/W frame drives each of them to its target.
     const uint32_t size = geometry().bufferSize;
@@ -481,7 +496,7 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     // Stock powers off after the image. The glass now holds gray a differential
     // refresh can't clear, so the next B/W frame is a full one.
     if (isSticky()) {
-      powerAndRefresh(bus, true);
+      refreshWith(bus, nullptr, true);
     } else {
       powerOn(bus);
       sendPacked(bus, _old, _lsb);

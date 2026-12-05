@@ -70,6 +70,18 @@ class SecureHttpClient {
   // Skip peer verification (SecureClient does likewise). Required today because
   // the wolfSSL transport has no CA bundle wired up; see setCACert().
   void setInsecure() { _insecure = true; }
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+  // The caller owns the transport and must enforce routing on every connect.
+  // Keep it alive until detached or this client is destroyed. Requests
+  // require verified HTTPS and stay on the origin of the first dial attempt.
+  void setTransport(Client* transport) {
+    closeConnection();
+    _secure.setTransport(transport);
+    _externalTransport = transport;
+    _externalHost.clear();
+    _externalPort = 0;
+  }
+#endif
   // Bulk download: lend wolfSSL a full-record buffer once the request is sent
   // (see SecureClient::reserveFullRecord()). Applies to https connections.
   void setReserveFullRecord(bool on) { _reserveFullRecord = on; }
@@ -532,6 +544,16 @@ class SecureHttpClient {
     if (connectionMatches()) return true;
     closeConnection();
     if (_scheme == "https") {
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+      if (_externalTransport) {
+        if (_insecure || !_rootCA) return false;
+        if (_externalHost.empty()) {
+          _externalHost = _host;
+          _externalPort = _port;
+        }
+        if (_externalHost != _host || _externalPort != _port) return false;
+      }
+#endif
       if (_insecure) {
         _secure.setInsecure();
       } else if (_rootCA) {
@@ -546,6 +568,9 @@ class SecureHttpClient {
       _conn = &_secure;
       _connHttps = true;
     } else {
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+      if (_externalTransport) return false;
+#endif
       _plain.setTimeout(_timeoutMs);
       _plain.setConnectionTimeout(_timeoutMs);
       if (!hostResolves(_host.c_str()) || !_plain.connect(_host.c_str(), _port)) return false;
@@ -759,6 +784,11 @@ class SecureHttpClient {
 
   // Kept-alive connection state. _conn points at _secure or _plain while a
   // connection is held open, and null otherwise.
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+  Client* _externalTransport = nullptr;
+  std::string _externalHost;
+  uint16_t _externalPort = 0;
+#endif
   WiFiClient _plain;
   bool _reserveFullRecord = false;
   SecureClient _secure;

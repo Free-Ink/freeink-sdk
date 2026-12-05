@@ -128,11 +128,11 @@ stays dormant until that scan is calibrated.
 whatever the consumer requests: a differential first frame never drives pixels
 that stay white, which left a ghost of the sleep image. A Fast
 frame that changes nothing is skipped without powering the panel. The TPS65185
-rails are dropped after every frame; with
-`FREEINK_METALIO_EINK4_PLUS_DU_BURST=1` a successful DU pass holds them for a
-1.5 s interactive burst window instead (opt-in per build; measured 261 ms cold
-DU pass, 174-188 ms inside a burst, and typing on it validated on glass with no
-ghosting reported by the device owner). Consumers should request Half when leaving
+rails are held for 1 s after every frame, so passes in quick succession (typing,
+list scrolling) skip the ~85 ms power-up, and a mutex keeps a frame in progress
+from being cut off when the hold lapses (measured 261 ms cold DU pass, 174-188 ms
+with the rails held, and typing on it validated on glass with no ghosting
+reported by the device owner). Consumers should request Half when leaving
 grey content (a book page): a changed-pixels update left a ghost of the book in
 Home's grey areas.
 

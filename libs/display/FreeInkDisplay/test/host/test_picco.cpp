@@ -553,6 +553,12 @@ static void expectOnePassTextAa(Ssd1677Driver& d, bool expected) {
     activations += write.command == 0x22 && write.bytes == Bytes{0xcc};
   }
   assert(activations == 1);
+  // Pixels outside the window are coded hold, black included: the hold row drives nothing.
+  {
+    Bytes lut(lut_picco_depg_text, lut_picco_depg_text + 105);
+    for (unsigned i = 10; i < 20; ++i) lut[i] = 0;
+    assert(*lastLut(bus) == lut);
+  }
   assert(d.displayGrayscaleWindow(bus, base.data(), 6, 0, 2, 1));
   d.cleanupGrayscaleBuffers(bus, base.data());
   // Leaving the reader: gray pixels are driven to the new page, black/white are differential.

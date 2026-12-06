@@ -1159,10 +1159,9 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_RED, _textAa.low(), _bufferSize);
     _textAaRestoreOwed = false;
-    // Licorice drives held white on a full page. A window must leave the surrounding page alone.
-    const bool x4ProWindow =
-        BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro && _textAa.windowActive();
-    const bool suppressHoldPulse = _textAa.holdsGray() || x4ProWindow;
+    // Licorice drives held white on a full page. A window codes every pixel
+    // outside it as hold, black included, so the hold row must drive nothing.
+    const bool suppressHoldPulse = _textAa.holdsGray() || _textAa.windowActive();
     loadLut(bus, _textLut, suppressHoldPulse ? 1 : -1);
     bus.cmd(CMD_BORDER_WAVEFORM);
     bus.data(0xC0);

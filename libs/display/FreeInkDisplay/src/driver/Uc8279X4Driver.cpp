@@ -292,8 +292,8 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
 }
 
 void Uc8279X4Driver::begin(EpdBus& bus) {
-  const bool x4Pro = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
-  _textAa.allocate(x4Pro || BoardConfig::isX4Classic(), _wb, _h, x4Pro ? kLicoriceInitialCharge : 0);
+  _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb,
+                   _h);
   _directGrayOnPanel = false;
   _grayImagePass = false;
   _absoluteInput = false;

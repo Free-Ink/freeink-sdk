@@ -1082,7 +1082,6 @@ static void testOnePassText() {
     assert(bus.writes.empty()); // no intermediate B/W presentation
     d.displayGray(bus, base.data(), off, nullptr, false);
     assert(d._textAa.onPanel() && !d._textAa.active());
-    if (x4Pro && !off) assert(d._textAa._median == -127);  // stock first text frame
     // With gray holding, the second page's unchanged gray and white pixels hold (code 10).
     const bool held = d._textAa.holdsGray() && off;
     assert(d._textAa.high()[0] == 0x1f);  // after the refresh: the shown page's white mask
@@ -1179,6 +1178,32 @@ static void testOnePassText() {
   d.display(bus, base.data(), nullptr, RefreshMode::Fast, true);
   assert(!d._textAa.onPanel());
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
+}
+
+static void testUc8179ClearsRecentInk() {
+  Uc8179Driver driver;
+  EpdBus bus;
+  driver.begin(bus);
+  Bytes page(48000, 0xff), noGray(48000, 0);
+  driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+  driver.setReaderRefresh(true);
+  const auto turnPage = [&] {
+    bus.clear();
+    driver.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    driver.copyGrayscaleLsb(bus, noGray.data());
+    driver.copyGrayscaleMsb(bus, noGray.data());
+    driver.displayGray(bus, page.data(), false, nullptr, false);
+    assert(driver._textAa.onPanel());
+    // The first source byte appears on controller row 479.
+    return lastPlane(bus, 0x10)[479 * 100];
+  };
+
+  page[0] = 0x7f;
+  assert(turnPage() == 0x7f);
+  page[0] = 0xff;
+  assert(turnPage() == 0x80);
+  // The recently erased pixel still has enough modeled charge for a second white pulse.
+  assert(turnPage() == 0x80);
 }
 
 // UC8179 cleanup leaves text selectors in RAM. The next text page overwrites
@@ -1458,6 +1483,7 @@ int main(int argc, char** argv) {
     testSsd1677DeferredTextRestore();
     testSsd1677BlackPulseTextRestore();
     testOnePassText<Uc8179Driver>();
+    testUc8179ClearsRecentInk();
     testUc8179DeferredTextRestore();
     testUc8279X4LeavingReaderHalf();
     testTextAaAllocationFailure<Ssd1677Driver>();

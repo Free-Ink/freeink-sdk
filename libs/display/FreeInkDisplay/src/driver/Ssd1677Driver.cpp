@@ -429,7 +429,7 @@ void Ssd1677Driver::begin(EpdBus& bus) {
   const bool x4Pro = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
   _textLut = _cfg.textAaLut;
   if (!_textLut && (x4Pro || BoardConfig::isX4Classic())) _textLut = kX4ProTextSsd1677;
-  _textAa.allocate(_textLut != nullptr, _wb, _h, x4Pro ? kLicoriceInitialCharge : 0);
+  _textAa.allocate(_textLut != nullptr, _wb, _h);
   _textAa.setHoldGray(BoardConfig::isX4Classic());
   bus.reset();
   initController(bus);

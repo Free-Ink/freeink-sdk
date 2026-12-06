@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <algorithm>
+
 #include "esp_heap_caps.h"
 #define private public
 #include "FreeInkDisplay.h"

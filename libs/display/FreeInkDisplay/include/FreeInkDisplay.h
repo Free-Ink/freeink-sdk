@@ -211,6 +211,28 @@ class FreeInkDisplay {
   // Framebuffer must remain unchanged until waitRefreshComplete().
   bool displayGrayscaleBaseAsync(RefreshMode fallback = FAST_REFRESH);
 
+  // What the facade does with this panel, for hosts planning around it. Ask these
+  // rather than isX3Mode(): each answers one question a host has, and the facade's
+  // own refresh decisions are made by these same predicates, so the answer cannot
+  // drift from the behaviour.
+  //
+  // A FAST refresh diffs against a previous frame the HOST keeps: the secondary
+  // buffer, or the RED plane seeded from it (syncRedRamFromFrameBuffer()). So while
+  // the secondary is released or lent, a FAST becomes a HALF unless the caller
+  // seeded RED and opted in (setSingleBufferFastDiff; see resolveReleasedMode).
+  // False on the X3 and M5 panel paths, whose drivers keep their own baseline (the
+  // X3's in DTM1): a release costs them no FAST refreshes and needs no seed. Keyed
+  // on the panel selection, not the driver: the X4-family UltraChip drivers keep a
+  // DTM1 baseline too, but the facade still feeds them the host frame.
+  bool fastRefreshNeedsHostFrame() const { return _panelSel == PanelSel::X4; }
+  // An async refresh gets no shadow copy: displayBufferAsync() refreshes blocking
+  // in single-buffer builds, and triggerDisplayAsync() is triggerDisplay(), whose
+  // driver may re-read the displayed frame until completeDisplay() (the X3's
+  // UC8279 re-syncs DTM1 from it). So a single-buffer host must not draw into the
+  // frame buffer while isRefreshPending(). supportsAsyncRefresh() can be true here
+  // as well (the X3's UC8279). The X3 panel path.
+  bool asyncRefreshHoldsFrameBuffer() const { return _panelSel == PanelSel::X3; }
+
   // ------------------------------------------------------------------------
   // CrossPoint EInkDisplay compatibility surface.
   //

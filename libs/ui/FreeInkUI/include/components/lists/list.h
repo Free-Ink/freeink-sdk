@@ -475,6 +475,15 @@ inline ListRowLayout measureListRow(const DrawTarget &target, AssetResolver *ass
     result.valueWidth = props.toggleWidth < 18 ? 18 : props.toggleWidth;
   } else if (item.value) {
     result.valueWidth = target.measureText(props.valueText.font, item.value, props.valueText).width;
+    // A long value gives way to the label, down to half the row. It is drawn
+    // with an ellipsis; the label keeps its own width, or the other half.
+    if (item.label) {
+      const int16_t labelW = target.measureText(labelStyle.font, item.label, labelStyle).width;
+      const int16_t half = static_cast<int16_t>(contentWidth / 2);
+      const int16_t room = static_cast<int16_t>(contentWidth - props.valueInset - props.textGap -
+                                                (labelW < half ? labelW : half));
+      if (room > 0 && result.valueWidth > room) result.valueWidth = room;
+    }
   } else if (listItemHasValueIcon(item)) {
     result.valueWidth = static_cast<int16_t>(item.valueIcon->width);
   }

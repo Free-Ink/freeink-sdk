@@ -11,6 +11,8 @@ namespace {
 constexpr uint32_t kTagLatn = uint32_t('l') << 24 | uint32_t('a') << 16 | uint32_t('t') << 8 | 'n';
 constexpr uint32_t kTagDflt = uint32_t('D') << 24 | uint32_t('F') << 16 | uint32_t('L') << 8 | 'T';
 constexpr unsigned kMaxWork = 4096;
+// A kern feature lists a handful of lookups; more is malformed or hostile.
+constexpr unsigned kMaxKernLookups = 64;
 
 struct View {
   const uint8_t* data = nullptr;
@@ -174,8 +176,8 @@ unsigned xAdvanceOffset(unsigned valueFormat) {
 
 // A PairPos subtable's adjustment for (left, right). `found` distinguishes a
 // genuine record (even a zero-valued one — format 2 matrices are dense, and a
-// matched pair must stop the lookup walk exactly as a shaper's would) from
-// "this subtable does not cover the pair".
+// matched pair must end the lookup's subtables exactly as a shaper's would)
+// from "this subtable does not cover the pair".
 int32_t pairAdjustment(View subtable, unsigned left, unsigned right, bool& found) {
   found = false;
   const unsigned format = subtable.u16(0);
@@ -291,64 +293,73 @@ int32_t PairKernAdjustment(const uint8_t* gposBytes, size_t gposSize, uint32_t l
   const unsigned featureIndexCount = langSys.u16(4);
   if (!langSys.has(6, size_t(featureIndexCount) * 2)) return 0;
 
-  auto processFeature = [&](unsigned featureIndex, bool& found) -> int32_t {
-    found = false;
-    if (featureIndex >= featureCount || ++work > kMaxWork) return 0;
+  // A shaper applies each lookup of the kern feature once, in LookupList
+  // order, and adds up their adjustments. Fonts list the lookups in another
+  // order (Noto Sans: 3 before 2), or in more than one kern feature, so the
+  // indices are gathered first: sorted, without repeats.
+  uint16_t kernLookups[kMaxKernLookups];
+  unsigned kernLookupCount = 0;
+  auto addFeature = [&](unsigned featureIndex) {
+    if (featureIndex >= featureCount || ++work > kMaxWork) return;
     const size_t record = 2 + featureIndex * 6;
-    if (memcmp(features.data + record, "kern", 4) != 0) return 0;
+    if (memcmp(features.data + record, "kern", 4) != 0) return;
     View feature = features.sub(features.u16(record + 4));
     const unsigned count = feature.u16(2);
-    if (!feature.has(4, size_t(count) * 2)) return 0;
-    for (unsigned i = 0; i < count; ++i) {
-      if (++work > kMaxWork) return 0;
+    if (!feature.has(4, size_t(count) * 2)) return;
+    for (unsigned i = 0; i < count && ++work <= kMaxWork; ++i) {
       const unsigned index = feature.u16(4 + i * 2);
       if (index >= lookupCount) continue;
-      View lookup = lookups.sub(lookups.u16(2 + index * 2));
-      const unsigned type = lookup.u16(0);
-      const unsigned flags = lookup.u16(2);
-      const unsigned subtableCount = lookup.u16(4);
-      if ((type != 2 && type != 9) || !lookup.has(6, size_t(subtableCount) * 2)) continue;
-      if (flags & kReservedFlags) continue;
-      unsigned markSet = 0;
-      if (flags & kUseMarkFilteringSet) {
-        const size_t markSetOffset = 6 + size_t(subtableCount) * 2;
-        if (!lookup.has(markSetOffset, 2)) continue;
-        markSet = lookup.u16(markSetOffset);
+      unsigned at = 0;
+      while (at < kernLookupCount && kernLookups[at] < index) ++at;
+      if ((at < kernLookupCount && kernLookups[at] == index) || kernLookupCount == kMaxKernLookups) continue;
+      memmove(kernLookups + at + 1, kernLookups + at, (kernLookupCount - at) * sizeof kernLookups[0]);
+      kernLookups[at] = uint16_t(index);
+      ++kernLookupCount;
+    }
+  };
+  if (requiredFeatureIndex != 0xFFFFu) addFeature(requiredFeatureIndex);
+  for (unsigned i = 0; i < featureIndexCount; ++i) addFeature(langSys.u16(6 + i * 2));
+  if (work > kMaxWork) return 0;
+
+  int32_t total = 0;
+  for (unsigned k = 0; k < kernLookupCount; ++k) {
+    View lookup = lookups.sub(lookups.u16(2 + kernLookups[k] * 2));
+    const unsigned type = lookup.u16(0);
+    const unsigned flags = lookup.u16(2);
+    const unsigned subtableCount = lookup.u16(4);
+    if ((type != 2 && type != 9) || !lookup.has(6, size_t(subtableCount) * 2)) continue;
+    if (flags & kReservedFlags) continue;
+    unsigned markSet = 0;
+    if (flags & kUseMarkFilteringSet) {
+      const size_t markSetOffset = 6 + size_t(subtableCount) * 2;
+      if (!lookup.has(markSetOffset, 2)) continue;
+      markSet = lookup.u16(markSetOffset);
+    }
+    if (!glyphAllowed(gdef, leftGlyph, flags, markSet, work) ||
+        !glyphAllowed(gdef, rightGlyph, flags, markSet, work)) {
+      if (work > kMaxWork) return 0;
+      continue;
+    }
+    for (unsigned j = 0; j < subtableCount; ++j) {
+      if (++work > kMaxWork) return 0;
+      View subtable = lookup.sub(lookup.u16(6 + j * 2));
+      if (type == 9) {
+        // Extension Positioning: format 1 wraps another lookup type at a
+        // 32-bit offset. Unwrap it if it wraps a pair adjustment (2).
+        if (!subtable.has(0, 8) || subtable.u16(0) != 1 || subtable.u16(2) != 2) continue;
+        subtable = subtable.sub(subtable.u32(4));
       }
-      if (!glyphAllowed(gdef, leftGlyph, flags, markSet, work) ||
-          !glyphAllowed(gdef, rightGlyph, flags, markSet, work)) {
-        if (work > kMaxWork) return 0;
-        continue;
-      }
-      for (unsigned j = 0; j < subtableCount; ++j) {
-        if (++work > kMaxWork) return 0;
-        View subtable = lookup.sub(lookup.u16(6 + j * 2));
-        if (type == 9) {
-          // Extension Positioning: format 1 wraps another lookup type at a
-          // 32-bit offset. Unwrap it if it wraps a pair adjustment (2).
-          if (!subtable.has(0, 8) || subtable.u16(0) != 1 || subtable.u16(2) != 2) continue;
-          subtable = subtable.sub(subtable.u32(4));
-        }
-        const int32_t value = pairAdjustment(subtable, leftGlyph, rightGlyph, found);
-        // A found record — zero-valued or not — ends the walk: within a
-        // lookup only the first matching subtable applies, and this
-        // single-feature reader treats the first matching lookup as final.
-        if (found) return value;
+      bool found = false;
+      const int32_t value = pairAdjustment(subtable, leftGlyph, rightGlyph, found);
+      // Within a lookup only the first subtable that matches applies, a
+      // zero-valued record included.
+      if (found) {
+        total += value;
+        break;
       }
     }
-    return 0;
-  };
-
-  bool found = false;
-  if (requiredFeatureIndex != 0xFFFFu) {
-    const int32_t result = processFeature(requiredFeatureIndex, found);
-    if (found) return result;
   }
-  for (unsigned i = 0; i < featureIndexCount; ++i) {
-    const int32_t result = processFeature(langSys.u16(6 + i * 2), found);
-    if (found) return result;
-  }
-  return 0;
+  return total;
 }
 
 }  // namespace gpos

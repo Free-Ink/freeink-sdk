@@ -336,6 +336,102 @@ void testLookupFlags() {
          "GDEF mark coverage scan obeys query work limit");
 }
 
+// A lookup holding several subtables, in order (no Extension).
+std::vector<uint8_t> lookupOf(uint16_t type, const std::vector<std::vector<uint8_t>>& subtables) {
+  std::vector<uint8_t> bytes;
+  appendU16be(bytes, type);
+  appendU16be(bytes, 0);
+  appendU16be(bytes, uint16_t(subtables.size()));
+  size_t offset = 6 + 2 * subtables.size();
+  for (const auto& subtable : subtables) {
+    appendU16be(bytes, uint16_t(offset));
+    offset += subtable.size();
+  }
+  for (const auto& subtable : subtables) appendBlob(bytes, subtable);
+  return bytes;
+}
+
+// GPOS whose latn DefaultLangSys activates one 'kern' feature listing the
+// lookup indices `order`, in that order, over `lookups`.
+std::vector<uint8_t> gposListing(const std::vector<uint16_t>& order, const std::vector<std::vector<uint8_t>>& lookups) {
+  std::vector<uint8_t> scriptList;
+  appendU16be(scriptList, 1);
+  appendTag(scriptList, "latn");
+  appendU16be(scriptList, 8);       // Script offset
+  appendU16be(scriptList, 4);       // DefaultLangSys offset (from Script)
+  appendU16be(scriptList, 0);       // LangSysCount
+  appendU16be(scriptList, 0);       // LookupOrder
+  appendU16be(scriptList, 0xFFFF);  // RequiredFeatureIndex
+  appendU16be(scriptList, 1);       // FeatureIndexCount
+  appendU16be(scriptList, 0);
+
+  std::vector<uint8_t> featureList;
+  appendU16be(featureList, 1);
+  appendTag(featureList, "kern");
+  appendU16be(featureList, 8);  // Feature offset
+  appendU16be(featureList, 0);  // FeatureParams
+  appendU16be(featureList, uint16_t(order.size()));
+  for (uint16_t index : order) appendU16be(featureList, index);
+
+  std::vector<uint8_t> lookupList;
+  appendU16be(lookupList, uint16_t(lookups.size()));
+  size_t offset = 2 + 2 * lookups.size();
+  for (const auto& lk : lookups) {
+    appendU16be(lookupList, uint16_t(offset));
+    offset += lk.size();
+  }
+  for (const auto& lk : lookups) appendBlob(lookupList, lk);
+
+  std::vector<uint8_t> bytes;
+  appendU32be(bytes, 0x00010000);
+  appendU16be(bytes, 10);
+  appendU16be(bytes, uint16_t(10 + scriptList.size()));
+  appendU16be(bytes, uint16_t(10 + scriptList.size() + featureList.size()));
+  appendBlob(bytes, scriptList);
+  appendBlob(bytes, featureList);
+  appendBlob(bytes, lookupList);
+  return bytes;
+}
+
+// The kern feature's lookups apply as a shaper applies them: each once, in
+// LookupList order, adding up.
+void testLookupsAddUp() {
+  using freeink::font::gpos::PairKernAdjustment;
+  const auto summed = gposListing(
+      {0, 1}, {lookup(2, pairPos1(10, 20, -100), false), lookup(2, pairPos1(10, 20, -20), false)});
+  expect(PairKernAdjustment(summed.data(), summed.size(), 10, 20) == -120, "kern lookups add up");
+
+  const auto firstSubtable =
+      gposListing({0}, {lookupOf(2, {pairPos1(10, 20, -100), pairPos1(10, 20, -50)})});
+  expect(PairKernAdjustment(firstSubtable.data(), firstSubtable.size(), 10, 20) == -100,
+         "first matching subtable of a lookup wins");
+
+  // Noto Sans lists its kern lookups 3 before 2: lookup 3's class matrix
+  // covers quoteleft with a zero record, lookup 2 kerns quoteleft/A -70.
+  const auto zeroFirst = gposListing(
+      {1, 0}, {lookup(2, pairPos1(10, 20, -70), true), lookup(2, pairPos2(10, 99, -45), false)});
+  expect(PairKernAdjustment(zeroFirst.data(), zeroFirst.size(), 10, 20) == -70,
+         "zero class record in an earlier-listed lookup does not hide the pair");
+
+  const auto listedTwice = gposListing({0, 0}, {lookup(2, pairPos1(10, 20, -100), false)});
+  expect(PairKernAdjustment(listedTwice.data(), listedTwice.size(), 10, 20) == -100,
+         "lookup listed twice applies once");
+
+  const auto mixed = gposListing(
+      {0, 1}, {lookup(2, pairPos1(10, 20, -100), false, 0x0008), lookup(2, pairPos1(10, 20, -20), false)});
+  const auto rightMark = syntheticGdef(1, 3);
+  expect(PairKernAdjustment(mixed.data(), mixed.size(), 10, 20, rightMark.data(), rightMark.size()) == -20,
+         "unflagged lookup still kerns beside a filtered one");
+
+  for (size_t len = 0; len <= zeroFirst.size(); ++len) (void)PairKernAdjustment(zeroFirst.data(), len, 10, 20);
+  for (size_t i = 0; i < zeroFirst.size(); ++i) {
+    auto corrupt = zeroFirst;
+    corrupt[i] ^= 0xFF;
+    (void)PairKernAdjustment(corrupt.data(), corrupt.size(), 10, 20);
+  }
+  expect(true, "multi-lookup truncation/corruption sweep completed");
+}
+
 // sfnt table lookup for plain (non-collection) fonts — enough for fixtures.
 bool findTable(const std::vector<uint8_t>& font, const char* tag, size_t& offset, size_t& length) {
   if (font.size() < 12) return false;
@@ -418,6 +514,7 @@ int main(int argc, char** argv) {
   }
   expect(true, "truncation/corruption sweep completed");
   testLookupFlags();
+  testLookupsAddUp();
 
   // --- Real font: FtFont fallback end-to-end -------------------------------
   if (argc > 1) {

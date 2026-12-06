@@ -1070,6 +1070,7 @@ static void testOnePassText() {
   const auto caps = d.grayscaleCapabilities();
   assert(caps.base == GrayscaleBase::Combined && caps.stripUploads && !caps.asyncBase);
   assert(d.grayscaleCapabilities(GrayscaleMode::Absolute).encoding == imageEncoding);
+  const bool x4Pro = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
   for (bool off : {false, true}) {
     base[1] = off ? 0x0f : 0xf0; // the next page must replace, not overlay, the previous text
     bus.clear();
@@ -1081,6 +1082,7 @@ static void testOnePassText() {
     assert(bus.writes.empty()); // no intermediate B/W presentation
     d.displayGray(bus, base.data(), off, nullptr, false);
     assert(d._textAa.onPanel() && !d._textAa.active());
+    if (x4Pro && !off) assert(d._textAa._median == -127);  // stock first text frame
     // With gray holding, the second page's unchanged gray and white pixels hold (code 10).
     const bool held = d._textAa.holdsGray() && off;
     assert(d._textAa.high()[0] == 0x1f);  // after the refresh: the shown page's white mask
@@ -1098,10 +1100,10 @@ static void testOnePassText() {
       Bytes sentHigh(d._textAa.high(), d._textAa.high() + 48000);
       if (held) sentHigh[0] = 0x7f;  // the held page's codes, before high() became its white mask
       assert(lastPlane(bus, 0x24) == sentHigh);
-      // Hold-gray silences LUT row 1 (the hold code); otherwise the stock row is sent.
+      // Licorice on X4 Pro uploads the stock hold row on whole-page updates.
       const Bytes lut = lastPlane(bus, 0x32);
       for (unsigned i = 10; i < 20; ++i)
-        assert(lut[i] == (d._textAa.holdsGray() ? 0 : d._textLut[i]));
+        assert(lut[i] == (x4Pro ? d._textLut[i] : 0));
       assert(lut[0] == d._textLut[0] && lut[20] == d._textLut[20]);
       assert(lastPlane(bus, 0x26) == Bytes(d._textAa.low(), d._textAa.low() + 48000));
     } else {
@@ -1124,9 +1126,9 @@ static void testOnePassText() {
         for (size_t i = 0; i < bus.writes.size(); ++i)
           if (bus.writes[i].command == 0x01) { ++volts; assert(i > 0 && bus.writes[i - 1].command == 0x02); }
         assert(volts == (qy && !off ? 1u : 0u));
-        // Text waveform bank by panel vendor: QY for 0x02/0x03, ZHX otherwise
-        // (ZHX 0x67..0x69 and BOE D/E 0x41/0x42), as in stock.
-        const auto* bank = qy ? kX4ProTextUc8279 : kX4ProTextUc8279Zhx;
+        const auto variant = BoardConfig::ACTIVE.displayControllerVariant;
+        const bool zhx = x4Pro ? (variant >= 0x67 && variant <= 0x69) : !qy;
+        const auto* bank = zhx ? kX4ProTextUc8279Zhx : kX4ProTextUc8279;
         for (unsigned r = 0; r < 5; ++r) assert(lastPlane(bus, 0x20 + r) == Bytes(bank + r * 49, bank + r * 49 + 49));
       }
     }
@@ -1138,6 +1140,8 @@ static void testOnePassText() {
       update[101] = 0x7f;
       assert(d.canUpdateGrayscaleWindow());
       assert(d.displayGrayscaleWindow(bus, update.data(), 6, 1, 3, 1));
+      const Bytes lut = lastPlane(bus, 0x32);
+      for (unsigned i = 10; i < 20; ++i) assert(lut[i] == 0);
       const auto& high = lastPlane(bus, 0x24);
       const auto& low = lastPlane(bus, 0x26);
       assert(high[100] == 0xfc && high[101] == 0x7f);

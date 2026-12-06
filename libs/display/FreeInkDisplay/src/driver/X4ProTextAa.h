@@ -20,7 +20,7 @@ public:
   // Sized to the panel: one 1bpp plane is widthBytes x height bytes; the
   // helper holds 13 of them (three planes, an ink plane, a byte per pixel and
   // the hot mask).
-  void allocate(bool enabled, uint16_t widthBytes, uint16_t height) {
+  void allocate(bool enabled, uint16_t widthBytes, uint16_t height, int8_t initialCharge = 0) {
     const uint32_t size = static_cast<uint32_t>(widthBytes) * height;
     if (size != _size) {
       free(_storage);
@@ -29,6 +29,7 @@ public:
     _wb = widthBytes;
     _h = height;
     _size = size;
+    _initialCharge = initialCharge;
     _enabled = enabled && size != 0;
 #if defined(BOARD_HAS_PSRAM)
     if (_enabled && !_storage)
@@ -48,6 +49,7 @@ public:
   bool holdsGray() const { return _holdGray; }
   bool active() const { return _active; }
   bool onPanel() const { return _onPanel; }
+  bool windowActive() const { return _active && _window.endRow != 0; }
   const uint8_t *base() const { return _storage; }
   const uint8_t *low() const { return _storage + _size; }
   const uint8_t *high() const { return _storage + _size * 2; }
@@ -165,7 +167,7 @@ public:
     uint32_t histogram[256] = {};
     // -Os otherwise outlines this lambda on Xtensa, adding a call per pixel.
     const auto nextCharge = [&](int previous, unsigned code) __attribute__((always_inline)) {
-      int v = 0;
+      int v = _initialCharge;
       if (_chargeValid) {
         // Rounds to nearest, as firmware 26110201 does (0x421877f6: +512, >>10).
         v = ((previous - _median) * 998 + 512) >> 10;
@@ -284,6 +286,7 @@ private:
   uint16_t _wb = 0, _h = 0;
   uint16_t _rows[2] = {};
   int _median = 0;
+  int8_t _initialCharge = 0;
   bool _enabled = false;
   bool _active = false, _onPanel = false, _history = false,
        _chargeValid = false, _failed = false, _holdGray = false;

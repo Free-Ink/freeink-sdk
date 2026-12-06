@@ -426,11 +426,11 @@ uint32_t Ssd1677Driver::spiHz() const {
 PanelGeometry Ssd1677Driver::geometry() const { return {_w, _h, _wb, _bufferSize}; }
 
 void Ssd1677Driver::begin(EpdBus& bus) {
+  const bool x4Pro = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
   _textLut = _cfg.textAaLut;
-  if (!_textLut && (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic()))
-    _textLut = kX4ProTextSsd1677;
-  _textAa.allocate(_textLut != nullptr, _wb, _h);
-  _textAa.setHoldGray(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic());
+  if (!_textLut && (x4Pro || BoardConfig::isX4Classic())) _textLut = kX4ProTextSsd1677;
+  _textAa.allocate(_textLut != nullptr, _wb, _h, x4Pro ? kLicoriceInitialCharge : 0);
+  _textAa.setHoldGray(BoardConfig::isX4Classic());
   bus.reset();
   initController(bus);
 #if FREEINK_DEVICE_PICCO
@@ -1159,9 +1159,11 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_RED, _textAa.low(), _bufferSize);
     _textAaRestoreOwed = false;
-    // Row 1 is the hold code. Stock gives it a white phase; with gray pixels
-    // holding too it would lighten them on every page, so it drives nothing.
-    loadLut(bus, _textLut, _textAa.holdsGray() ? 1 : -1);
+    // Licorice drives held white on a full page. A window must leave the surrounding page alone.
+    const bool x4ProWindow =
+        BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro && _textAa.windowActive();
+    const bool suppressHoldPulse = _textAa.holdsGray() || x4ProWindow;
+    loadLut(bus, _textLut, suppressHoldPulse ? 1 : -1);
     bus.cmd(CMD_BORDER_WAVEFORM);
     bus.data(0xC0);
     bus.cmd(CMD_DISPLAY_UPDATE_CTRL1);
@@ -1171,7 +1173,8 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     bus.cmd(CMD_MASTER_ACTIVATION);
     // Like stock, update the charge history while the waveform runs. Both
     // planes are already in controller RAM; a failed refresh discards it.
-    _textAa.finish(textDose(_textLut, 0), textDose(_textLut, 2), textDose(_textLut, 1), textDose(_textLut, 3));
+    _textAa.finish(textDose(_textLut, 0), textDose(_textLut, 2), suppressHoldPulse ? 0 : textDose(_textLut, 1),
+                   textDose(_textLut, 3));
     bus.waitRefreshComplete("SSD1677 one-pass text AA");
     if (bus.isBusy()) { _textAa.invalidate(); _needsInitialFull = true; return; }
     _isScreenOn = true;

@@ -213,8 +213,8 @@ void Uc8179Driver::restoreBwConfiguration(EpdBus& bus) {
 }
 
 void Uc8179Driver::begin(EpdBus& bus) {
-  _textAa.allocate(BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic(), _wb,
-                   _h);
+  const bool x4Pro = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
+  _textAa.allocate(x4Pro || BoardConfig::isX4Classic(), _wb, _h, x4Pro ? kLicoriceInitialCharge : 0);
   _directGrayOnPanel = false;
   _directGrayConfigured = false;
   _directGrayPass = false;

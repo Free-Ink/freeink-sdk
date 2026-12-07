@@ -1070,6 +1070,7 @@ static void testOnePassText() {
   const auto caps = d.grayscaleCapabilities();
   assert(caps.base == GrayscaleBase::Combined && caps.stripUploads && !caps.asyncBase);
   assert(d.grayscaleCapabilities(GrayscaleMode::Absolute).encoding == imageEncoding);
+  const bool x4Pro = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
   for (bool off : {false, true}) {
     base[1] = off ? 0x0f : 0xf0; // the next page must replace, not overlay, the previous text
     bus.clear();
@@ -1098,10 +1099,10 @@ static void testOnePassText() {
       Bytes sentHigh(d._textAa.high(), d._textAa.high() + 48000);
       if (held) sentHigh[0] = 0x7f;  // the held page's codes, before high() became its white mask
       assert(lastPlane(bus, 0x24) == sentHigh);
-      // Hold-gray silences LUT row 1 (the hold code); otherwise the stock row is sent.
+      // Licorice on X4 Pro uploads the stock hold row on whole-page updates.
       const Bytes lut = lastPlane(bus, 0x32);
       for (unsigned i = 10; i < 20; ++i)
-        assert(lut[i] == (d._textAa.holdsGray() ? 0 : d._textLut[i]));
+        assert(lut[i] == (x4Pro ? d._textLut[i] : 0));
       assert(lut[0] == d._textLut[0] && lut[20] == d._textLut[20]);
       assert(lastPlane(bus, 0x26) == Bytes(d._textAa.low(), d._textAa.low() + 48000));
     } else {
@@ -1124,9 +1125,9 @@ static void testOnePassText() {
         for (size_t i = 0; i < bus.writes.size(); ++i)
           if (bus.writes[i].command == 0x01) { ++volts; assert(i > 0 && bus.writes[i - 1].command == 0x02); }
         assert(volts == (qy && !off ? 1u : 0u));
-        // Text waveform bank by panel vendor: QY for 0x02/0x03, ZHX otherwise
-        // (ZHX 0x67..0x69 and BOE D/E 0x41/0x42), as in stock.
-        const auto* bank = qy ? kX4ProTextUc8279 : kX4ProTextUc8279Zhx;
+        const auto variant = BoardConfig::ACTIVE.displayControllerVariant;
+        const bool zhx = x4Pro ? (variant >= 0x67 && variant <= 0x69) : !qy;
+        const auto* bank = zhx ? kX4ProTextUc8279Zhx : kX4ProTextUc8279;
         for (unsigned r = 0; r < 5; ++r) assert(lastPlane(bus, 0x20 + r) == Bytes(bank + r * 49, bank + r * 49 + 49));
       }
     }
@@ -1138,6 +1139,8 @@ static void testOnePassText() {
       update[101] = 0x7f;
       assert(d.canUpdateGrayscaleWindow());
       assert(d.displayGrayscaleWindow(bus, update.data(), 6, 1, 3, 1));
+      const Bytes lut = lastPlane(bus, 0x32);
+      for (unsigned i = 10; i < 20; ++i) assert(lut[i] == 0);
       const auto& high = lastPlane(bus, 0x24);
       const auto& low = lastPlane(bus, 0x26);
       assert(high[100] == 0xfc && high[101] == 0x7f);
@@ -1175,6 +1178,32 @@ static void testOnePassText() {
   d.display(bus, base.data(), nullptr, RefreshMode::Fast, true);
   assert(!d._textAa.onPanel());
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
+}
+
+static void testUc8179ClearsRecentInk() {
+  Uc8179Driver driver;
+  EpdBus bus;
+  driver.begin(bus);
+  Bytes page(48000, 0xff), noGray(48000, 0);
+  driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+  driver.setReaderRefresh(true);
+  const auto turnPage = [&] {
+    bus.clear();
+    driver.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    driver.copyGrayscaleLsb(bus, noGray.data());
+    driver.copyGrayscaleMsb(bus, noGray.data());
+    driver.displayGray(bus, page.data(), false, nullptr, false);
+    assert(driver._textAa.onPanel());
+    // The first source byte appears on controller row 479.
+    return lastPlane(bus, 0x10)[479 * 100];
+  };
+
+  page[0] = 0x7f;
+  assert(turnPage() == 0x7f);
+  page[0] = 0xff;
+  assert(turnPage() == 0x80);
+  // The recently erased pixel still has enough modeled charge for a second white pulse.
+  assert(turnPage() == 0x80);
 }
 
 // UC8179 cleanup leaves text selectors in RAM. The next text page overwrites
@@ -1454,6 +1483,7 @@ int main(int argc, char** argv) {
     testSsd1677DeferredTextRestore();
     testSsd1677BlackPulseTextRestore();
     testOnePassText<Uc8179Driver>();
+    testUc8179ClearsRecentInk();
     testUc8179DeferredTextRestore();
     testUc8279X4LeavingReaderHalf();
     testTextAaAllocationFailure<Ssd1677Driver>();

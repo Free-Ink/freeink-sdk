@@ -48,6 +48,7 @@ public:
   bool holdsGray() const { return _holdGray; }
   bool active() const { return _active; }
   bool onPanel() const { return _onPanel; }
+  bool windowActive() const { return _active && _window.endRow != 0; }
   const uint8_t *base() const { return _storage; }
   const uint8_t *low() const { return _storage + _size; }
   const uint8_t *high() const { return _storage + _size * 2; }

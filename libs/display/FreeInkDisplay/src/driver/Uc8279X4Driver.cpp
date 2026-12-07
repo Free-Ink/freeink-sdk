@@ -723,9 +723,10 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     if (!_textAa.compose()) { _textAa.invalidate(); _needFullClear = true; return; }
     bus.waitBusy("8279 text ready");
     const uint8_t variant = BoardConfig::ACTIVE.displayControllerVariant;
+    const bool qy = variant == 0x02 || variant == 0x03;
     // Firmware 26110201/26112401 write this block once, with the panel powered
     // off, before the first one-pass refresh.
-    if ((variant == 2 || variant == 3) && !_textVoltsSet) {
+    if (qy && !_textVoltsSet) {
       if (_isScreenOn) {
         bus.cmd(CMD_POWER_OFF);
         bus.waitBusy("8279 text volts POF");
@@ -753,9 +754,10 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     bus.cmd(0x2A);
     const uint8_t zero[3] = {};
     bus.data(zero, sizeof(zero));
-    // QY panels (0x02/0x03) use the QY bank; ZHX (0x67..0x69) and BOE D/E
-    // (0x41/0x42) use ZHX, matching selectAaLuts().
-    const auto* bank = variant == 0x02 || variant == 0x03 ? kX4ProTextUc8279 : kX4ProTextUc8279Zhx;
+    // Licorice 26112401 uses the ZHX text bank only for IDs 0x67 through 0x69.
+    const bool x4Pro = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
+    const bool zhx = x4Pro ? (variant >= 0x67 && variant <= 0x69) : !qy;
+    const auto* bank = zhx ? kX4ProTextUc8279Zhx : kX4ProTextUc8279;
     for (unsigned i = 0; i < 5; ++i) {
       bus.cmd(0x20 + i);
       bus.data(bank + i * 49, 49);

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "X4ProTextAa.h"
+#include "RestTextAa.h"
 
 // UC8179 panel driver — Xteink X4 / X4 Pro, newer production run (800x480 B/W).
 // UltraChip UC8179 driven in KW mode (PSR KW/R=1): 1-bpp, DTM1 = OLD plane,
@@ -106,7 +106,7 @@ class Uc8179Driver : public PanelDriver {
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
 
  private:
-  X4ProTextAa _textAa;
+  RestTextAa _textAa;
   bool _readerRefresh = false;
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);

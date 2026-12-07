@@ -1055,6 +1055,27 @@ static void testTextAaCharge() {
   assert(!other.planeComplete(0));
 }
 
+static void testRestTextTransitions() {
+  RestTextAa aa;
+  aa.allocate(true, 1, 1);
+  const uint8_t initial = 0x0f;
+  aa.glassIs(&initial);
+  const auto show = [&](uint8_t page, uint8_t gray) {
+    const uint8_t none = 0;
+    aa.begin(&page);
+    aa.stage(0, &gray, 0, 1);
+    aa.stage(1, &none, 0, 1);
+    assert(aa.compose());
+    const auto codes = std::make_pair(aa.high()[0], aa.low()[0]);
+    aa.finish(0, 0, 0, 0);
+    return codes;
+  };
+
+  assert(show(0x0f, 0x30) == std::make_pair(uint8_t(0xcf), uint8_t(0x30)));
+  assert(show(0x0f, 0x30) == std::make_pair(uint8_t(0xff), uint8_t(0x00)));
+  assert(show(0x3f, 0x0c) == std::make_pair(uint8_t(0xf3), uint8_t(0x3c)));
+}
+
 template<class Driver>
 static void testOnePassText() {
   Driver d;
@@ -1108,7 +1129,10 @@ static void testOnePassText() {
     } else {
       const unsigned row = std::is_same_v<Driver, Uc8179Driver> ? 479 : 120;
       assert(lastPlane(bus, 0x10)[row * 100] == d._textAa.low()[0]);
-      assert(lastPlane(bus, 0x13)[row * 100] == (held ? 0x7f : d._textAa.high()[0]));
+      if constexpr (std::is_same_v<Driver, Uc8179Driver>)
+        assert(lastPlane(bus, 0x13)[row * 100] == (off ? 0xff : 0x9f));
+      else
+        assert(lastPlane(bus, 0x13)[row * 100] == (held ? 0x7f : d._textAa.high()[0]));
       if constexpr (std::is_same_v<Driver, Uc8279X4Driver>) {
         assert(lastRegister(bus, 0x30) == d._cfg.pll);
         // AA uses the same RAM row order as B/W, including after power-on.
@@ -1180,7 +1204,7 @@ static void testOnePassText() {
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
-static void testUc8179ClearsRecentInk() {
+static void testUc8179RestsSettledInk() {
   Uc8179Driver driver;
   EpdBus bus;
   driver.begin(bus);
@@ -1199,11 +1223,31 @@ static void testUc8179ClearsRecentInk() {
   };
 
   page[0] = 0x7f;
-  assert(turnPage() == 0x7f);
+  assert(turnPage() == 0x00);
   page[0] = 0xff;
   assert(turnPage() == 0x80);
-  // The recently erased pixel still has enough modeled charge for a second white pulse.
-  assert(turnPage() == 0x80);
+  assert(turnPage() == 0x00);
+
+  bus.clear();
+  driver.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  driver.copyGrayscaleLsb(bus, noGray.data());
+  driver.copyGrayscaleMsb(bus, noGray.data());
+  driver.displayGray(bus, page.data(), false, nullptr, false);
+  auto polarity = [](unsigned level) { return level == 1 ? 1 : level == 2 ? -1 : 0; };
+  const int dose[] = {-16, 0, -6, 12};
+  for (unsigned row = 1; row <= 4; ++row) {
+    const Bytes& table = lastPlane(bus, uint8_t(0x20 + row));
+    assert(table.size() == 42);
+    int net = 0, frames = 0;
+    for (unsigned group = 0; group < 7; ++group)
+      for (unsigned phase = 0; phase < 4; ++phase) {
+        const int n = table[group * 6 + 1 + phase] * table[group * 6 + 5];
+        net += polarity((table[group * 6] >> (6 - phase * 2)) & 3) * n;
+        frames += n;
+      }
+    assert(net == dose[row - 1] && frames == 18);
+  }
+  free(driver._grayBase);
 }
 
 // UC8179 cleanup leaves text selectors in RAM. The next text page overwrites
@@ -1477,13 +1521,14 @@ int main(int argc, char** argv) {
   testLegacyTextStrips<Uc8179Driver>();
   testLegacyTextStrips<Uc8279X4Driver>();
   testTextAaCharge();
+  testRestTextTransitions();
   for (auto board : {BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic}) {
     BoardConfig::ACTIVE.board = board;
     testOnePassText<Ssd1677Driver>();
     testSsd1677DeferredTextRestore();
     testSsd1677BlackPulseTextRestore();
     testOnePassText<Uc8179Driver>();
-    testUc8179ClearsRecentInk();
+    testUc8179RestsSettledInk();
     testUc8179DeferredTextRestore();
     testUc8279X4LeavingReaderHalf();
     testTextAaAllocationFailure<Ssd1677Driver>();

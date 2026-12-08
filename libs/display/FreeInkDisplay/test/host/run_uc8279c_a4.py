@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="uc8279c-a4-test-") as directory:
     root = Path(directory)
     for folder in ("driver", "bus", "lut"):
         (root / folder).mkdir()
-    for name in ("Uc8279cA4Driver.cpp", "Uc8279cA4Driver.h", "PanelDriver.h"):
+    for name in ("Uc8279cA4Driver.cpp", "Uc8279cA4Driver.h", "PanelDriver.h", "UcVcom.h"):
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8279cA4Luts.h", root / "lut/Uc8279cA4Luts.h")
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")
@@ -110,9 +110,15 @@ inline void* heap_caps_malloc(size_t n, int) {
   return malloc(n);
 }
 """)
+    # Auto-measure stand-in: what the controller read on a bench unit.
+    (root / "UcVcomFake.cpp").write_text("""#include "driver/UcVcom.h"
+namespace freeink {
+uint8_t ucMeasuredVcomDc(EpdBus&, uint8_t) { return 0x3c; }
+}
+""")
     exe = root / "test_uc8279c_a4"
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
                     "-Wno-unused-parameter", "-I"+str(root), str(HERE / "test_uc8279c_a4.cpp"),
-                    str(root / "driver/Uc8279cA4Driver.cpp"), "-o", str(exe)], check=True)
+                    str(root / "driver/Uc8279cA4Driver.cpp"), str(root / "UcVcomFake.cpp"), "-o", str(exe)], check=True)
     for failed_buffer in (1, 2):
         subprocess.run([str(exe), str(failed_buffer)], check=True)

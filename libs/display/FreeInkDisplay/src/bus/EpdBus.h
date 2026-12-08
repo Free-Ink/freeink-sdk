@@ -207,6 +207,12 @@ class EpdBus {
   // widthBytes), as one CS-low burst. No framebuffer touched.
   void fillPlane(uint8_t ramCmd, uint8_t fillByte, uint16_t height, uint16_t widthBytes);
 
+  // Sends command `c`, then reads `len` bytes back on the SDA (MOSI) line,
+  // bit-banged. UC81xx controllers answer read commands on SDA, so no MISO wire
+  // is needed. The SPI peripheral is stopped for the read and started again
+  // afterwards, so do not call this while another device is using the bus.
+  void readHalfDuplex(uint8_t c, uint8_t* out, uint8_t len);
+
   const EpdPins& pins() const { return _pins; }
   uint32_t spiHz() const { return _spiHz; }
   BusyPolarity busyPolarity() const { return _busy; }
@@ -235,6 +241,7 @@ class EpdBus {
   BusyPolarity _busy = BusyPolarity::ActiveHigh;
   uint32_t _spiHz = 20000000;
   int8_t _coCs = -1;
+  int8_t _spiMiso = -1;
 };
 
 }  // namespace freeink

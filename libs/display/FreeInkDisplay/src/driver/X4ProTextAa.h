@@ -16,6 +16,54 @@ namespace freeink {
 //   Clean:     nothing holds.
 enum class TextPass : uint8_t { Normal, HoldBlack, Periodic, Clean };
 
+// Which one-pass waveform the next text page uses, as stock firmware
+// 26120701 picks it: the clean pass when a full refresh was asked for with
+// the page known, the first-page waveform after an OTP GC, the periodic one
+// every fourth page and after a clean pass, otherwise the normal one.
+class TextPagePolicy {
+ public:
+  enum class Page : uint8_t { Normal, First, Periodic, Clean };
+  Page next() const {
+    if (_cleanNext) return Page::Clean;
+    if (_afterGc) return Page::First;
+    if (_afterClean || _pages >= 3) return Page::Periodic;
+    return Page::Normal;
+  }
+  void requestClean() { _cleanNext = true; }
+  void gcDone() { _afterGc = true; }
+  void shown(Page page) {
+    _pages = page == Page::Normal ? static_cast<uint8_t>(_pages < 0xff ? _pages + 1 : 0xff) : 0;
+    _afterClean = page == Page::Clean;
+    _cleanNext = _afterGc = false;
+  }
+  void reset() { *this = TextPagePolicy(); }
+  static TextPass pass(Page page) {
+    return page == Page::Clean ? TextPass::Clean : page == Page::Periodic ? TextPass::Periodic : TextPass::HoldBlack;
+  }
+  // First and clean pages run at the default VCOM_DC, the others lower.
+  static bool defaultVcom(Page page) { return page == Page::First || page == Page::Clean; }
+
+ private:
+  uint8_t _pages = 0;
+  bool _cleanNext = false, _afterClean = false, _afterGc = false;
+};
+
+// Charge-map doses (black, gray, hold, white) of a 245-byte one-pass profile,
+// computed as stock firmware 26120701 does: for each row, the first phase of
+// every group, frames x repeat x AB repeat, black positive.
+inline void textProfileDoses(const uint8_t* profile, int doses[4]) {
+  for (unsigned code = 0; code < 4; ++code) {
+    const uint8_t* row = profile + 49 * (4 - code);  // rows 0x21..0x24 = white, hold, gray, black
+    int dose = 0;
+    for (unsigned g = 0; g < 7; ++g, row += 7) {
+      const int frames = row[5] * (row[1] & 0x3f);
+      const unsigned level = row[1] >> 6;
+      dose += row[0] * (level == 1 ? frames : level == 2 ? -frames : 0);
+    }
+    doses[code] = dose;  // code 0 = black (row 0x24) ... 3 = white (row 0x21)
+  }
+}
+
 // Full-target text path: black, one AA gray, and charge-aware white.
 class X4ProTextAa {
 public:

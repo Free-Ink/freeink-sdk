@@ -114,11 +114,7 @@ class Uc8179Driver : public PanelDriver {
   // VCOM_DC (0x82) holds the default 0x14 written at power-on; a text page
   // that writes its own value clears this so the next refresh restores it.
   bool _vcomDefault = false;
-  // One-pass text pages since the last periodic, clean or first page.
-  uint8_t _textPages = 0;
-  bool _textCleanNext = false;   // the next text page is the clean pass
-  bool _textAfterClean = false;  // the last text page was the clean pass
-  bool _textAfterGc = false;     // the last refresh was a full GC before a text page
+  TextPagePolicy _textPolicy;
   uint8_t psr1() const { return _s3Stock ? 0x48 : _cfg.psr1; }
   uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }
   // PON if the panel is off, then the default VCOM_DC if it was overridden.

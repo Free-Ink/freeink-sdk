@@ -1,4 +1,5 @@
 #include "Uc8179Driver.h"
+#include "../lut/X4ProTextAaLuts.h"
 
 #include <Arduino.h>
 #include <BoardConfig.h>
@@ -93,21 +94,6 @@ constexpr TextWaveform kTextPeriodic = {{0x00, 0x06, 0x02, 0x06, 0x04, 0x01, 0x0
 constexpr TextWaveform kTextClean = {{0x00, 0x06, 0x02, 0x06, 0x04, 0x01, 0x00, 0x06, 0x02, 0x06, 0x02, 0x01},
                                      {{0x55, 0xAA}, {0x55, 0x12}, {0x55, 0x12}, {0xAA, 0x55}}};
 
-// Net drive of one row in frames, black positive: the charge map's dose.
-int textDose(const TextWaveform& w, unsigned row) {
-  int dose = 0;
-  for (unsigned g = 0; g < 2; ++g) {
-    const uint8_t* t = w.timing + g * 6;
-    int net = 0;
-    for (unsigned phase = 0; phase < 4; ++phase) {
-      const unsigned level = (w.level[row][g] >> (6 - 2 * phase)) & 3;
-      if (level == 1) net += t[1 + phase];
-      if (level == 2) net -= t[1 + phase];
-    }
-    dose += net * t[5];
-  }
-  return dose;
-}
 
 // OEM XTF_PRE_BW_MID conditioning waveform. Each row is command-prefixed:
 // byte 0 selects LUT register 0x20..0x24 and the remaining 42 bytes are data.
@@ -277,8 +263,7 @@ void Uc8179Driver::powerOn(EpdBus& bus, const char* tag) {
 void Uc8179Driver::begin(EpdBus& bus) {
   _s3Stock = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
   _textAa.allocate(_s3Stock, _wb, _h);
-  _textPages = 0;
-  _textCleanNext = _textAfterClean = _textAfterGc = false;
+  _textPolicy.reset();
   _directGrayOnPanel = false;
   _directGrayConfigured = false;
   _directGrayPass = false;
@@ -689,10 +674,10 @@ void Uc8179Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode 
       // Stock runs a full refresh asked for inside the reader as the clean
       // text pass, which needs the shown page; otherwise it is an OTP GC.
       if (!_needFullClear && _textAa.onPanel()) {
-        _textCleanNext = true;
+        _textPolicy.requestClean();
       } else {
         display(bus, fb, nullptr, fallback, false);
-        _textAfterGc = true;
+        _textPolicy.gcDone();
       }
     }
     _absoluteInput = false;
@@ -803,21 +788,20 @@ void Uc8179Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const 
 // a full refresh requested inside the reader becomes the DC-balanced clean
 // pass; the page after an OTP GC uses the first-page waveform.
 void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
-  const TextWaveform* waveform = &kTextNormal;
-  TextPass pass = TextPass::HoldBlack;
-  uint8_t vcom = VCOM_TEXT;
-  if (_textCleanNext) {
-    waveform = &kTextClean;
-    pass = TextPass::Clean;
-    vcom = VCOM_DEFAULT;
-  } else if (_textAfterGc) {
-    waveform = &kTextFirst;
-    vcom = VCOM_DEFAULT;
-  } else if (_textAfterClean || _textPages >= 3) {
-    waveform = &kTextPeriodic;
-    pass = TextPass::Periodic;
-  }
-  if (!_textAa.compose(pass)) {
+  using Page = TextPagePolicy::Page;
+  const Page page = _textPolicy.next();
+  // The UC8179 rows are stock's conversions of these profiles; stock takes
+  // the charge doses from the profiles themselves.
+  const TextWaveform* waveform = page == Page::Clean      ? &kTextClean
+                                 : page == Page::First    ? &kTextFirst
+                                 : page == Page::Periodic ? &kTextPeriodic
+                                                          : &kTextNormal;
+  const uint8_t* profile = page == Page::Clean      ? kTextUc8279Clean
+                           : page == Page::First    ? kTextUc8279First
+                           : page == Page::Periodic ? kTextUc8279Periodic
+                                                    : kTextUc8279Normal;
+  const uint8_t vcom = TextPagePolicy::defaultVcom(page) ? VCOM_DEFAULT : VCOM_TEXT;
+  if (!_textAa.compose(TextPagePolicy::pass(page))) {
     _textAaRestoreOwed = false;
     _textAa.invalidate();
     _needFullClear = true;
@@ -854,17 +838,12 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   bus.cmd(CMD_DISPLAY_REFRESH);
   // Like stock, update the charge history while the waveform runs. Both
   // planes are already in controller RAM; a failed refresh discards it.
-  // Rows 0..3 are white, hold, gray, black; finish() takes black first.
-  _textAa.finish(textDose(*waveform, 3), textDose(*waveform, 2), textDose(*waveform, 1), textDose(*waveform, 0));
+  int doses[4];
+  textProfileDoses(profile, doses);
+  _textAa.finish(doses[0], doses[1], doses[2], doses[3]);
   bus.waitRefreshComplete("UC8179 one-pass text AA");
   if (bus.isBusy()) { _textAa.invalidate(); _needFullClear = true; return; }
-  if (waveform == &kTextNormal) {
-    if (_textPages < 0xff) ++_textPages;
-  } else {
-    _textPages = 0;
-  }
-  _textAfterClean = waveform == &kTextClean;
-  _textCleanNext = _textAfterGc = false;
+  _textPolicy.shown(page);
   _grayRefreshedOnce = true;
   _needFullClear = false;
   _oldPlaneValid = false;

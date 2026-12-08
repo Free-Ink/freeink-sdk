@@ -572,7 +572,7 @@ static void testUc8279X4WaveformSelection() {
     unsigned panelSettings = 0;
     for (const auto& w : bus.writes) {
       if (w.command == 0x00) {
-        assert(w.bytes == Bytes({driver._cfg.psr0, driver._cfg.psr1}));
+        assert(w.bytes == Bytes({driver._cfg.psr0, driver.psr1()}));
         ++panelSettings;
       }
     }
@@ -609,8 +609,8 @@ static void testUc8279X4WaveformSelection() {
     assert(lastPlane(bus, 0x01) == Bytes({0x17, 0, 0x78, 0x78, 0x14}));
     assert(lastPlane(bus, 0x2A) == Bytes({0, 0, 0}));
     assert(lastRegister(bus, 0x82) == 0x24);
-    assert(lastRegister(bus, 0x30) == driver._cfg.pll);
-    assert(lastRegister(bus, 0x03) == driver._cfg.pfs);
+    assert(lastRegister(bus, 0x30) == driver.pll());
+    assert(lastRegister(bus, 0x03) == driver.pfs());
     assert(lastRegister(bus, 0xe1) == driver._cfg.gateScan);
     unsigned paints = 0;
     for (const auto& w : bus.writes) paints += w.command == 0x12;
@@ -928,27 +928,17 @@ static void testTextWaveforms() {
                 kX4ProTextSsd1677[50 + group * 5 + phase];
     assert(dose == ssdDose[row]);
   }
-  const int ucDose[] = {-22, -1, -1, 20};
-  for (unsigned row = 1; row <= 4; ++row) {
-    int dose = 0;
-    for (unsigned group = 0; group < 7; ++group)
-      for (unsigned phase = 0; phase < 4; ++phase)
-        dose += polarity((kX4ProTextUc8179[row * 42 + group * 6] >> (6 - phase * 2)) & 3) *
-                kX4ProTextUc8179[row * 42 + group * 6 + phase + 1] *
-                kX4ProTextUc8179[row * 42 + group * 6 + 5];
-    assert(dose == ucDose[row - 1]);
-  }
-  for (const auto* bank : {kX4ProTextUc8279, kX4ProTextUc8279Zhx}) {
-    const int doseByRow[] = {-20, -2, -2, 15};
-    for (unsigned row = 1; row <= 4; ++row) {
-      int dose = 0;
-      for (unsigned group = 0; group < 7; ++group)
-        for (unsigned phase = 1; phase <= 2; ++phase) {
-          const auto v = bank[row * 49 + group * 7 + phase];
-          dose += polarity(v >> 6) * (v & 63) * bank[row * 49 + group * 7];
-        }
-      assert(dose == doseByRow[row - 1]);
-    }
+  // Stock 26120701 one-pass profiles, doses as stock computes them (black, gray, hold, white).
+  const struct { const uint8_t* profile; int dose[4]; } profiles[] = {
+      {kTextUc8279Normal, {6, 6, 0, -6}},
+      {kTextUc8279First, {6, 6, 0, -6}},
+      {kTextUc8279Periodic, {6, 6, 0, -6}},
+      {kTextUc8279Clean, {0, 6, 6, 0}},
+  };
+  for (const auto& p : profiles) {
+    int dose[4];
+    textProfileDoses(p.profile, dose);
+    for (unsigned c = 0; c < 4; ++c) assert(dose[c] == p.dose[c]);
   }
 }
 
@@ -1084,7 +1074,7 @@ static void testOnePassText() {
     assert(d._textAa.onPanel() && !d._textAa.active());
     // With gray holding, the second page's unchanged gray and white pixels hold (code 10).
     const bool held = d._textAa.holdsGray() && off;
-    if constexpr (std::is_same_v<Driver, Uc8179Driver>) {
+    if constexpr (std::is_same_v<Driver, Uc8179Driver> || std::is_same_v<Driver, Uc8279X4Driver>) {
       // Stock 26120701 holds black that stays black (code 10): high() keeps
       // the codes, ink() the shown page (black and gray).
       assert(d._textAa.high()[0] == (off ? 0x9f : 0x1f));
@@ -1117,7 +1107,8 @@ static void testOnePassText() {
       assert(lastPlane(bus, 0x10)[row * 100] == d._textAa.low()[0]);
       assert(lastPlane(bus, 0x13)[row * 100] == (held ? 0x7f : d._textAa.high()[0]));
       if constexpr (std::is_same_v<Driver, Uc8279X4Driver>) {
-        assert(lastRegister(bus, 0x30) == d._cfg.pll);
+        // Stock 26120701 one-pass writes no PLL.
+        for (const auto& w : bus.writes) assert(w.command != 0x30);
         // AA uses the same RAM row order as B/W, including after power-on.
         unsigned panelSettings = 0;
         for (const auto& w : bus.writes) {
@@ -1126,15 +1117,10 @@ static void testOnePassText() {
           ++panelSettings;
         }
         assert(panelSettings == 2);
-        // ids 0x02/0x03: voltage block once, written with the panel powered off.
-        const bool qy = BoardConfig::ACTIVE.displayControllerVariant == 2 || BoardConfig::ACTIVE.displayControllerVariant == 3;
-        unsigned volts = 0;
-        for (size_t i = 0; i < bus.writes.size(); ++i)
-          if (bus.writes[i].command == 0x01) { ++volts; assert(i > 0 && bus.writes[i - 1].command == 0x02); }
-        assert(volts == (qy && !off ? 1u : 0u));
-        const auto variant = BoardConfig::ACTIVE.displayControllerVariant;
-        const bool zhx = x4Pro ? (variant >= 0x67 && variant <= 0x69) : !qy;
-        const auto* bank = zhx ? kX4ProTextUc8279Zhx : kX4ProTextUc8279;
+        // No voltage block any more, on any vendor id; the shared profiles go
+        // up as they are (the Full GC ran before the reader, so both are normal pages).
+        for (const auto& w : bus.writes) assert(w.command != 0x01);
+        const auto* bank = kTextUc8279Normal;
         for (unsigned r = 0; r < 5; ++r) assert(lastPlane(bus, 0x20 + r) == Bytes(bank + r * 49, bank + r * 49 + 49));
       }
     }
@@ -1209,22 +1195,24 @@ static void testUc8179ClearsRecentInk() {
   assert(turnPage() == 0x7f);
   page[0] = 0xff;
   assert(turnPage() == 0x80);
-  // The recently erased pixel still has enough modeled charge for a second white pulse.
-  assert(turnPage() == 0x80);
+  // With stock 26120701 doses (black +6, white -6) the erased pixel is no
+  // longer above the hot threshold on the next page, so it holds.
+  assert(turnPage() == 0x00);
 }
 
 // UC8179 cleanup leaves text selectors in RAM. The next text page overwrites
 // them; a B/W refresh first restores the shown page into DTM1.
-// Stock 26120701 one-pass policy on X4 Pro / X4C UC8179: waveform per page,
-// VCOM_DC per page, held black, and the clean pass in place of a reader GC.
-static void testUc8179StockTextPolicy() {
-  Uc8179Driver d;
+// Stock 26120701 one-pass policy on X4 Pro / X4C (UC8179 and UC8279): the
+// waveform per page, VCOM_DC per page, held black, and the clean pass in
+// place of a reader GC.
+template <typename Driver>
+static void testStockTextPolicy() {
+  Driver d;
   EpdBus bus;
   d.begin(bus);
   Bytes base(48000, 0xff), lsb(48000, 0), msb(48000, 0);
   base[0] = 0x7f;  // pixel 0 black on every page
   d.setReaderRefresh(true);
-  // Last VCOM_DC written before the last refresh, and the refresh count.
   const auto vcomAtRefresh = [&] {
     int vcom = -1;
     for (const auto& w : bus.writes) {
@@ -1245,22 +1233,36 @@ static void testUc8179StockTextPolicy() {
     d.displayGray(bus, base.data(), false, nullptr, false);
     assert(d._textAa.onPanel());
   };
-  // Level byte of row 0x21 (white) and 0x22 (hold), group 1.
-  const auto whiteLevel = [&] { return lastPlane(bus, 0x21)[0]; };
-  const auto holdLevel = [&] { return lastPlane(bus, 0x22)[0]; };
+  constexpr bool uc8179 = std::is_same_v<Driver, Uc8179Driver>;
+  // Which stock waveform the last text page uploaded.
+  const auto uploaded = [&](const uint8_t* profile) {
+    if constexpr (uc8179) {
+      // Converted rows: the VCOM row's timing and the hold/white level bytes tell them apart.
+      const Bytes& vcom = lastPlane(bus, 0x20);
+      if (profile == kTextUc8279First) return vcom[2] == 0x03;
+      if (profile == kTextUc8279Clean) return lastPlane(bus, 0x21)[0] == 0x55 && lastPlane(bus, 0x21)[6] == 0xAA;
+      if (profile == kTextUc8279Periodic) return vcom[2] == 0x02 && vcom[7] == 0x02 && lastPlane(bus, 0x22)[0] == 0x20;
+      return vcom[2] == 0x02 && vcom[7] == 0x01 && lastPlane(bus, 0x22)[0] == 0x00;
+    } else {
+      for (unsigned r = 0; r < 5; ++r)
+        if (lastPlane(bus, 0x20 + r) != Bytes(profile + r * 49, profile + r * 49 + 49)) return false;
+      return true;
+    }
+  };
+  const unsigned row = uc8179 ? 479 : 120;  // controller row of source row 0
 
   // First page: an OTP GC (fallback Full), then the first-page waveform at 0x14.
   page(RefreshMode::Full);
-  assert(refreshes() == 2 && lastPlane(bus, 0x20)[2] == 0x03 && vcomAtRefresh() == 0x14);
-  // Normal pages: 19-frame waveform, hold idle, VCOM_DC 0x04, black held.
+  assert(refreshes() == 2 && uploaded(kTextUc8279First) && vcomAtRefresh() == 0x14);
+  // Normal pages: VCOM_DC 0x04 and black that stays black held (code 10).
   for (int i = 0; i < 3; ++i) {
     page(RefreshMode::Fast);
-    assert(refreshes() == 1 && lastPlane(bus, 0x20)[7] == 0x01 && holdLevel() == 0x00 && vcomAtRefresh() == 0x04);
-    assert((lastPlane(bus, 0x13)[479 * 100] & 0x80) && !(lastPlane(bus, 0x10)[479 * 100] & 0x80));  // code 10
+    assert(refreshes() == 1 && uploaded(kTextUc8279Normal) && vcomAtRefresh() == 0x04);
+    assert((lastPlane(bus, 0x13)[row * 100] & 0x80) && !(lastPlane(bus, 0x10)[row * 100] & 0x80));
   }
-  // Fourth page since the first: periodic, held white gets two frames.
+  // Fourth page since the first: periodic.
   page(RefreshMode::Fast);
-  assert(holdLevel() == 0x20 && vcomAtRefresh() == 0x04);
+  assert(uploaded(kTextUc8279Periodic) && vcomAtRefresh() == 0x04);
   // A B/W refresh restores the default VCOM_DC before it runs.
   d.setReaderRefresh(false);
   bus.clear();
@@ -1271,11 +1273,17 @@ static void testUc8179StockTextPolicy() {
   page(RefreshMode::Fast);
   // A full refresh asked for inside the reader is the clean pass: no OTP GC.
   page(RefreshMode::Half);
-  assert(refreshes() == 1 && whiteLevel() == 0x55 && lastPlane(bus, 0x21)[6] == 0xAA && vcomAtRefresh() == 0x14);
+  assert(refreshes() == 1 && uploaded(kTextUc8279Clean) && vcomAtRefresh() == 0x14);
+  if constexpr (!uc8179) assert(lastRegister(bus, 0x50) == 0x97);
   // The page after the clean pass is periodic.
   page(RefreshMode::Fast);
-  assert(holdLevel() == 0x20);
-  std::printf("UC8179 stock 26120701 one-pass text policy passed\n");
+  assert(uploaded(kTextUc8279Periodic));
+  if constexpr (!uc8179) assert(lastRegister(bus, 0x50) == 0xD7);
+  // Doses are stock's: first phase of each group only.
+  int doses[4];
+  textProfileDoses(kTextUc8279Normal, doses);
+  assert(doses[0] == 6 && doses[1] == 6 && doses[2] == 0 && doses[3] == -6);
+  std::printf("%s stock 26120701 one-pass text policy passed\n", uc8179 ? "UC8179" : "UC8279");
 }
 
 static void testUc8179DeferredTextRestore() {
@@ -1561,7 +1569,8 @@ int main(int argc, char** argv) {
     testOnePassText<Uc8179Driver>();
     testUc8179ClearsRecentInk();
     testUc8179DeferredTextRestore();
-    testUc8179StockTextPolicy();
+    testStockTextPolicy<Uc8179Driver>();
+    testStockTextPolicy<Uc8279X4Driver>();
     testUc8279X4LeavingReaderHalf();
     testTextAaAllocationFailure<Ssd1677Driver>();
     testTextAaAllocationFailure<Uc8179Driver>();

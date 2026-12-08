@@ -29,10 +29,6 @@ struct ListItem {
   // Optional section heading drawn immediately before this selectable row.
   // It shares the row's logical index and interaction value.
   const char *sectionHeading = nullptr;
-  // Optional second heading line, drawn under sectionHeading (or on its own,
-  // after a half section gap) in headerText, without the underline. Never a
-  // touch target: a tap on it does nothing.
-  const char *sectionSubheading = nullptr;
   // Emphasize this label without changing row interactivity or list-wide bold text.
   bool bold = false;
   // Icon in the value slot (a status mark such as "downloaded"), drawn in the
@@ -188,6 +184,13 @@ struct ListProps {
   // never reach it: the heading is still not selectable. It rides on the row's
   // touch registration, so it needs props.action set and the item enabled.
   ActionId sectionHeadingAction = NO_ACTION;
+  // Optional second heading lines, parallel to `items`: sectionSubheadings[k]
+  // (null or empty for none) is drawn above items[k], under its
+  // sectionHeading or on its own after half a section gap, in headerText
+  // without the underline. Never a touch target. Array path only: ignored
+  // when rowProvider is set. Kept out of ListItem so lists that don't use it
+  // don't pay for it in every item.
+  const char *const *sectionSubheadings = nullptr;
   // Optional viewport-feedback channel: when set, list() reports the laid-out
   // viewport back to the nav (effective top, indexes that actually fit,
   // whether the selected row was drawn). Variable-height rows (wrapped
@@ -602,68 +605,32 @@ __attribute__((noinline)) inline void drawListValueSlot(DrawTarget &target, cons
 }
 
 // The heading block drawn above a row: its sectionHeading (with the section
-// gap above it unless it is the first row) and its sectionSubheading (with
-// half a section gap above it when it stands alone), each followed by the row
-// gap. Kept out of list() so callers that use neither pay for one copy.
+// gap above it unless it is the first row) and its entry in
+// sectionSubheadings (with half a section gap above it when it stands alone),
+// each followed by the row gap. The three functions below are defined once in
+// FreeInkUI.cpp, so list() instantiations and callers that use neither line
+// share one copy.
 struct ListSectionBlock {
+  const char *subheading = nullptr;  // non-empty, or null
   int16_t pad = 0;     // decorative space above the block, never content
   int16_t height = 0;  // pad included; 0 when the item has neither line
   bool heading = false;
-  bool subheading = false;
 };
 
-__attribute__((noinline)) inline ListSectionBlock
-measureListSectionBlock(const ListItem &item, const ListProps &props, const int16_t headerH, const int16_t headerLh,
-                        const int16_t rowGap, const bool first) {
-  ListSectionBlock block;
-  block.heading = item.sectionHeading != nullptr && item.sectionHeading[0] != '\0';
-  block.subheading = item.sectionSubheading != nullptr && item.sectionSubheading[0] != '\0';
-  if (!first)
-    block.pad = block.heading ? props.sectionGap
-                              : (block.subheading ? static_cast<int16_t>(props.sectionGap / 2) : 0);
-  int height = block.pad;
-  if (block.heading) height += headerH + rowGap;
-  if (block.subheading) height += headerLh + rowGap;
-  block.height = static_cast<int16_t>(height);
-  return block;
-}
+// `index` is the row's absolute index in the list.
+ListSectionBlock measureListSectionBlock(const ListItem &item, const ListProps &props, uint16_t index,
+                                         int16_t headerH, int16_t headerLh, int16_t rowGap, bool first);
 
 // Draws the block at cursorY and returns the y below it. headingBottom gets
 // the y where the heading's touch band ends: the subheading takes no taps.
-__attribute__((noinline)) inline int16_t
-drawListSectionBlock(DrawTarget &target, const ListItem &item, const ListProps &props, const ListSectionBlock &block,
-                     const Rect rowArea, const int16_t sidePad, const int16_t headerH, const int16_t headerLh,
-                     const int16_t rowGap, int16_t cursorY, int16_t &headingBottom) {
-  if (block.pad && (block.heading || block.subheading))
-    cursorY = static_cast<int16_t>(cursorY + block.pad);
-  const int16_t lineX = static_cast<int16_t>(rowArea.x + sidePad);
-  const int16_t lineW = static_cast<int16_t>(rowArea.width - sidePad * 2);
-  if (block.heading) {
-    const Rect headerRow{lineX, cursorY, lineW, headerLh};
-    target.text(headerRow, item.sectionHeading, props.headerText);
-    if (props.headerUnderline)
-      target.fill(Rect{lineX, static_cast<int16_t>(cursorY + headerLh + 2), lineW, 1},
-                  Paint::solid(props.headerText.color));
-    cursorY = static_cast<int16_t>(cursorY + headerH + rowGap);
-  }
-  headingBottom = cursorY;
-  if (block.subheading) {
-    target.text(Rect{lineX, cursorY, lineW, headerLh}, item.sectionSubheading, props.headerText);
-    cursorY = static_cast<int16_t>(cursorY + headerLh + rowGap);
-  }
-  return cursorY;
-}
+int16_t drawListSectionBlock(DrawTarget &target, const ListItem &item, const ListProps &props,
+                             const ListSectionBlock &block, Rect rowArea, int16_t sidePad, int16_t headerH,
+                             int16_t headerLh, int16_t rowGap, int16_t cursorY, int16_t &headingBottom);
 
 // Touch rect for ListProps::sectionHeadingAction: the heading band from the
 // top of the block down to headingBottom, clipped to the list. Empty when the
 // row has no heading.
-__attribute__((noinline)) inline Rect listSectionHeadingHit(const ListSectionBlock &block, const Rect rowArea,
-                                                            const int16_t top, const int16_t headingBottom) {
-  if (!block.heading) return Rect{};
-  const int16_t bottom = headingBottom < rowArea.bottom() ? headingBottom : rowArea.bottom();
-  if (bottom <= top) return Rect{};
-  return Rect{rowArea.x, top, rowArea.width, static_cast<int16_t>(bottom - top)};
-}
+Rect listSectionHeadingHit(const ListSectionBlock &block, Rect rowArea, int16_t top, int16_t headingBottom);
 
 inline int listContentHeight(const DrawTarget& target, AssetResolver* assets, Rect rect, const ListProps& props) {
   const int gap = props.rowGap > 0 ? props.rowGap : 0;
@@ -687,7 +654,7 @@ inline int listContentHeight(const DrawTarget& target, AssetResolver* assets, Re
     if (item.isHeader) {
       height += headerH + (i ? props.sectionGap : 0);
     } else {
-      height += measureListSectionBlock(item, props, static_cast<int16_t>(headerH), headerLh,
+      height += measureListSectionBlock(item, props, i, static_cast<int16_t>(headerH), headerLh,
                                         static_cast<int16_t>(gap), i == 0)
                     .height;
       height += measureListRow(target, assets, static_cast<int16_t>(width), props, item).height;
@@ -818,7 +785,7 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
                                                  rowArea.width, props, item);
     const int16_t itemH = layout.height;
     const int16_t subH = layout.subtitleHeight;
-    const ListSectionBlock block = measureListSectionBlock(item, props, headerH, headerLh, rowGap, i == top);
+    const ListSectionBlock block = measureListSectionBlock(item, props, i, headerH, headerLh, rowGap, i == top);
     const bool partial = cursorY + block.height + itemH > rowArea.bottom();
     const Rect previousClip = frame.target().clipRect();
     if (partial) {

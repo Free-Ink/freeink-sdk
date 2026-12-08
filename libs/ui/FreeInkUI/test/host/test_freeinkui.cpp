@@ -1152,16 +1152,16 @@ void testListSectionSubheading() {
   ListItem items[3]{};
   items[0].label = "Book A";
   items[0].sectionHeading = "Author";
-  items[0].sectionSubheading = "Series: X";
   items[0].actionValue = 0;
   items[1].label = "Book B";
-  items[1].sectionSubheading = "Series: Y";
   items[1].actionValue = 1;
   items[2].label = "Book C";
   items[2].actionValue = 2;
 
   ListProps props;
+  const char *const subheadings[3] = {"Series: X", "Series: Y", ""};
   props.items = items;
+  props.sectionSubheadings = subheadings;
   props.count = 3;
   props.action = 9;
   props.sectionHeadingAction = 7;
@@ -1221,6 +1221,49 @@ void testListSectionSubheading() {
   event = tapGrown(30);
   CHECK_EQ(event.action, 9);
   CHECK_EQ(event.value, 0);
+
+  // A virtual window: the subheadings array is parallel to the supplied
+  // items, so subheadings[k] belongs to absolute row itemsWindowFirst + k.
+  // Rows 1 and 2 of a longer list: series Y 0..12, B 12..52, C 52..92.
+  FakeDrawTarget windowDraw;
+  InteractionBuffer<16> windowed;
+  device.minTouchSize = 40;
+  Frame<16> windowFrame(windowDraw, device, input, windowed);
+  ListProps window = props;
+  window.items = items + 1;
+  window.sectionSubheadings = subheadings + 1;
+  window.itemsWindowFirst = 1;
+  window.itemsWindowCount = 2;
+  window.count = 100;  // so the top is not clamped back to row 0
+  window.topIndex = 1;
+  list(windowFrame, rect, window);
+  CHECK_EQ(windowDraw.countKind(FakeDrawTarget::Op::Text), 3u);
+  InputSnapshot windowTap;
+  windowTap.touchReleased = true;
+  windowTap.touchX = 100;
+  windowTap.touchY = 6;  // series Y: nothing
+  CHECK_EQ(windowed.route(windowTap).action, NO_ACTION);
+  windowTap.touchY = 30;
+  event = windowed.route(windowTap);
+  CHECK_EQ(event.action, 9);
+  CHECK_EQ(event.value, 1);
+  windowTap.touchY = 70;
+  event = windowed.route(windowTap);
+  CHECK_EQ(event.action, 9);
+  CHECK_EQ(event.value, 2);
+
+  // A row provider ignores the array: no subheading is drawn.
+  FakeDrawTarget providerDraw;
+  InteractionBuffer<16> provided;
+  Frame<16> providerFrame(providerDraw, device, input, provided);
+  ListProps viaProvider = props;
+  viaProvider.items = nullptr;
+  viaProvider.rowProviderCtx = items;
+  viaProvider.rowProvider = [](void *ctx, const uint16_t index, ListItem &item) {
+    item = static_cast<const ListItem *>(ctx)[index];
+  };
+  list(providerFrame, rect, viaProvider);
+  CHECK_EQ(providerDraw.countKind(FakeDrawTarget::Op::Text), 4u);
 }
 
 void testListInlineSectionHeadingDoesNotOrphan() {

@@ -66,4 +66,16 @@ inline constexpr uint8_t kX4ProTextUc8279Zhx[245] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00,
 };
+// Not from firmware: replacement gray rows (LUT 0x23) for the two UC8279 text
+// banks above. Stock gray (W7 K5, ZHX W6 K4) lands at its level only from
+// white; a pixel the B/W base left black stays near black. These drive white
+// for as long as the white row does, then give stock's black dose, so gray
+// lands where stock gray lands from white, from any start. One row = repeat,
+// then six phases of (level << 6) | frames: 1 = VDH/black, 2 = VDL/white.
+inline constexpr uint8_t kX4ProTextUc8279Gray[49] = {
+    0x01, 0x94, 0x45, 0x00, 0x00, 0x01, 0x00,
+};
+inline constexpr uint8_t kX4ProTextUc8279ZhxGray[49] = {
+    0x01, 0x94, 0x44, 0x00, 0x00, 0x01, 0x00,
+};
 }  // namespace freeink

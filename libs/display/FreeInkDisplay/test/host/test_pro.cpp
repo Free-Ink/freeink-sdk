@@ -952,6 +952,27 @@ static void testTextWaveforms() {
       assert(dose == doseByRow[row - 1]);
     }
   }
+  // UC8279 replacement gray: white for as long as the white row, then stock's
+  // black dose, so it lands at stock's from-white gray from any start. Its
+  // charge is the dose Uc8279X4Driver passes to finish().
+  const std::pair<const uint8_t*, const uint8_t*> grays[] = {
+      {kX4ProTextUc8279, kX4ProTextUc8279Gray}, {kX4ProTextUc8279Zhx, kX4ProTextUc8279ZhxGray}};
+  const int grayDose[] = {-15, -16};
+  for (unsigned g = 0; g < 2; ++g) {
+    const auto frames = [](const uint8_t* row, unsigned level) {
+      int n = 0;
+      for (unsigned group = 0; group < 7; ++group)
+        for (unsigned phase = 1; phase <= 6; ++phase)
+          if ((row[group * 7 + phase] >> 6) == level) n += (row[group * 7 + phase] & 63) * row[group * 7];
+      return n;
+    };
+    const auto* stock = grays[g].first + 3 * 49;
+    const auto* gray = grays[g].second;
+    assert(gray[1] >> 6 == 2);  // white comes first
+    assert(frames(gray, 2) >= frames(grays[g].first + 49, 2));
+    assert(frames(gray, 1) == frames(stock, 1));
+    assert(frames(gray, 1) - frames(gray, 2) == grayDose[g]);
+  }
 }
 
 template<class Driver>
@@ -1157,7 +1178,11 @@ static void testOnePassText() {
         const auto variant = BoardConfig::ACTIVE.displayControllerVariant;
         const bool zhx = x4Pro ? (variant >= 0x67 && variant <= 0x69) : !qy;
         const auto* bank = zhx ? kX4ProTextUc8279Zhx : kX4ProTextUc8279;
-        for (unsigned r = 0; r < 5; ++r) assert(lastPlane(bus, 0x20 + r) == Bytes(bank + r * 49, bank + r * 49 + 49));
+        const auto* gray = zhx ? kX4ProTextUc8279ZhxGray : kX4ProTextUc8279Gray;
+        for (unsigned r = 0; r < 5; ++r) {
+          const auto* row = r == 3 ? gray : bank + r * 49;
+          assert(lastPlane(bus, 0x20 + r) == Bytes(row, row + 49));
+        }
       }
     }
     bus.clear();

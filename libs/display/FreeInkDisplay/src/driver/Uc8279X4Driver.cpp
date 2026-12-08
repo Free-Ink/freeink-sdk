@@ -758,9 +758,12 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     const bool x4Pro = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro;
     const bool zhx = x4Pro ? (variant >= 0x67 && variant <= 0x69) : !qy;
     const auto* bank = zhx ? kX4ProTextUc8279Zhx : kX4ProTextUc8279;
+    // Stock gray only reaches gray from white, so AA after a B/W refresh stayed
+    // black; this gray clears to white first (see X4ProTextAaLuts.h).
+    const auto* gray = zhx ? kX4ProTextUc8279ZhxGray : kX4ProTextUc8279Gray;
     for (unsigned i = 0; i < 5; ++i) {
       bus.cmd(0x20 + i);
-      bus.data(bank + i * 49, 49);
+      bus.data(i == 3 ? gray : bank + i * 49, 49);
     }
     bus.cmd(CMD_VCOM_DATA_INTERVAL);
     bus.data(0xD7);
@@ -776,7 +779,8 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     bus.waitRefreshComplete("UC8279 one-pass text AA");
     if (bus.isBusy()) { _textAa.invalidate(); _needFullClear = true; return; }
     _grayRefreshedOnce = true;
-    _textAa.finish(15, -2, -2, -20);
+    // Charge per pixel = black frames - white frames of its row.
+    _textAa.finish(15, zhx ? -16 : -15, -2, -20);
     bus.cmd(CMD_PLL);
     bus.data(_cfg.pll);
     _needFullClear = false;

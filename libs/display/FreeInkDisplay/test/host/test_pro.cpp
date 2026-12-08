@@ -2,7 +2,9 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 // Inspect private state without adding test-only methods to the SDK API.
 #define private public
@@ -1071,9 +1073,15 @@ static void testRestTextTransitions() {
     return codes;
   };
 
-  assert(show(0x0f, 0x30) == std::make_pair(uint8_t(0xcf), uint8_t(0x30)));
-  assert(show(0x0f, 0x30) == std::make_pair(uint8_t(0xff), uint8_t(0x00)));
-  assert(show(0x3f, 0x0c) == std::make_pair(uint8_t(0xf3), uint8_t(0x3c)));
+  // Codes (high, low): 00 black, 01 gray, 10 hold white, 11 to white.
+  // Glass 0x0f: bits 0-3 black, 4-7 white. Page: 0-1 black, 2-3 gray, 4-7
+  // white. White on white holds; black and gray are driven.
+  assert(show(0x0f, 0x30) == std::make_pair(uint8_t(0x0f), uint8_t(0x30)));
+  // Same page again: held black and held gray are still driven, so the hold
+  // row's white frame never reaches them.
+  assert(show(0x0f, 0x30) == std::make_pair(uint8_t(0x0f), uint8_t(0x30)));
+  // Bits 2-3 gray to white and 6-7 white to gray: only 4-5 hold.
+  assert(show(0x3f, 0x0c) == std::make_pair(uint8_t(0x33), uint8_t(0x3c)));
 }
 
 template<class Driver>
@@ -1129,10 +1137,7 @@ static void testOnePassText() {
     } else {
       const unsigned row = std::is_same_v<Driver, Uc8179Driver> ? 479 : 120;
       assert(lastPlane(bus, 0x10)[row * 100] == d._textAa.low()[0]);
-      if constexpr (std::is_same_v<Driver, Uc8179Driver>)
-        assert(lastPlane(bus, 0x13)[row * 100] == (off ? 0xff : 0x9f));
-      else
-        assert(lastPlane(bus, 0x13)[row * 100] == (held ? 0x7f : d._textAa.high()[0]));
+      assert(lastPlane(bus, 0x13)[row * 100] == (held ? 0x7f : d._textAa.high()[0]));
       if constexpr (std::is_same_v<Driver, Uc8279X4Driver>) {
         assert(lastRegister(bus, 0x30) == d._cfg.pll);
         // AA uses the same RAM row order as B/W, including after power-on.
@@ -1204,7 +1209,7 @@ static void testOnePassText() {
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
-static void testUc8179RestsSettledInk() {
+static void testUc8179HoldsSettledWhite() {
   Uc8179Driver driver;
   EpdBus bus;
   driver.begin(bus);
@@ -1219,33 +1224,39 @@ static void testUc8179RestsSettledInk() {
     driver.displayGray(bus, page.data(), false, nullptr, false);
     assert(driver._textAa.onPanel());
     // The first source byte appears on controller row 479.
-    return lastPlane(bus, 0x10)[479 * 100];
+    return std::make_pair(lastPlane(bus, 0x13)[479 * 100], lastPlane(bus, 0x10)[479 * 100]);
   };
+  const auto codes = [](uint8_t high, uint8_t low) { return std::make_pair(high, low); };
 
+  // Codes (high, low): 00 black, 10 hold white, 11 to white.
   page[0] = 0x7f;
-  assert(turnPage() == 0x00);
+  assert(turnPage() == codes(0x7f, 0x00));
+  // A black pixel that stays black is driven again: the hold row's white frame
+  // would fade it on every page.
+  assert(turnPage() == codes(0x7f, 0x00));
   page[0] = 0xff;
-  assert(turnPage() == 0x80);
-  assert(turnPage() == 0x00);
+  assert(turnPage() == codes(0xff, 0x80));
+  assert(turnPage() == codes(0xff, 0x00));
 
   bus.clear();
   driver.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
   driver.copyGrayscaleLsb(bus, noGray.data());
   driver.copyGrayscaleMsb(bus, noGray.data());
   driver.displayGray(bus, page.data(), false, nullptr, false);
-  auto polarity = [](unsigned level) { return level == 1 ? 1 : level == 2 ? -1 : 0; };
-  const int dose[] = {-16, 0, -6, 12};
-  for (unsigned row = 1; row <= 4; ++row) {
+  // Frame by frame: W drives to white (VDL), K to black (VDH), . is ground.
+  // Held white gets one frame after the last K.
+  const char* expected[] = {"..................", "WWWWWWWWWWWWWWWW..", ".............W....",
+                            "WWWWWWWWKKKK....WW", "KKKKKKKKKKKK......"};
+  for (unsigned row = 0; row <= 4; ++row) {
     const Bytes& table = lastPlane(bus, uint8_t(0x20 + row));
     assert(table.size() == 42);
-    int net = 0, frames = 0;
+    std::string frames;
     for (unsigned group = 0; group < 7; ++group)
       for (unsigned phase = 0; phase < 4; ++phase) {
-        const int n = table[group * 6 + 1 + phase] * table[group * 6 + 5];
-        net += polarity((table[group * 6] >> (6 - phase * 2)) & 3) * n;
-        frames += n;
+        const unsigned n = table[group * 6 + 1 + phase] * table[group * 6 + 5];
+        frames.append(n, ".KW?"[(table[group * 6] >> (6 - phase * 2)) & 3]);
       }
-    assert(net == dose[row - 1] && frames == 18);
+    assert(frames == expected[row]);
   }
   free(driver._grayBase);
 }
@@ -1528,7 +1539,7 @@ int main(int argc, char** argv) {
     testSsd1677DeferredTextRestore();
     testSsd1677BlackPulseTextRestore();
     testOnePassText<Uc8179Driver>();
-    testUc8179RestsSettledInk();
+    testUc8179HoldsSettledWhite();
     testUc8179DeferredTextRestore();
     testUc8279X4LeavingReaderHalf();
     testTextAaAllocationFailure<Ssd1677Driver>();

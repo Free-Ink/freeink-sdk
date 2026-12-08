@@ -43,7 +43,7 @@ class RestTextAa {
   }
 
   bool ready() const { return _enabled && _storage != nullptr; }
-  bool holdsGray() const { return true; }
+  bool holdsGray() const { return false; }  // gray is always driven; see compose()
   bool active() const { return _active; }
   bool onPanel() const { return _onPanel; }
   const uint8_t* base() const { return _storage; }
@@ -86,27 +86,23 @@ class RestTextAa {
 
   bool planeComplete(unsigned plane_) const { return !_failed && _rows[plane_] == _h; }
 
+  // Codes (high, low): 00 black, 01 gray, 10 hold white, 11 to white.
+  // Only white that was already white holds. The hold row gives it one white
+  // frame per page: with no drive at all, held white drifts to a mottled gray
+  // on some X4 panels while neighbours are driven. Because that frame would
+  // fade a held black or gray pixel a little on every page, black and gray are
+  // always driven; both rows land at their level from any start.
   bool compose() {
     if (!_active || _failed || _rows[0] != _h || _rows[1] != _h) return false;
     uint8_t* lo = plane(1);
     uint8_t* hi = plane(2);
     for (uint32_t i = 0; i < _size; ++i) {
       const uint8_t gray = lo[i] | hi[i];
-      uint8_t rest = 0, toWhite = 0, toGray = 0;
       const uint8_t white = _storage[i] & ~gray;
-      if (_history) {
-        const uint8_t wasWhite = _glassBw[i] & ~_glassGray[i];
-        const uint8_t wasBlack = ~_glassBw[i] & ~_glassGray[i];
-        rest = (white & wasWhite) | (~_storage[i] & ~gray & wasBlack) | (gray & _glassGray[i]);
-        toWhite = white & ~rest;
-        toGray = gray & ~rest;
-      } else {
-        toWhite = white;
-        toGray = gray;
-      }
+      const uint8_t hold = _history ? static_cast<uint8_t>(white & _glassBw[i] & ~_glassGray[i]) : 0;
       _pageGray[i] = gray;
-      lo[i] = toWhite | toGray;
-      hi[i] = rest | toWhite;
+      lo[i] = gray | (white & ~hold);
+      hi[i] = white;
     }
     return true;
   }

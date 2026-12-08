@@ -125,7 +125,9 @@ void Uc8279Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, 
 bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
                                 const uint8_t *prev, RefreshMode mode,
                                 bool turnOff) {
-  const bool paintDestination = _directGrayOnPanel;
+  // After a Direct gray pass DTM1/DTM2 hold gray selectors, and before the
+  // first paint DTM1 is unknown. Either way there is no binary OLD frame.
+  const bool unknownOld = _directGrayOnPanel || !_oldPlaneValid;
   _directGrayOnPanel = false;
   _directGrayPass = false;
   (void)prev; // single-buffer: DTM1 holds the previous frame from
@@ -140,36 +142,20 @@ bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
   // initial-full budget is unspent (so the first content screen after boot is a
   // real clear, since CrossPoint paints home with FAST); DU only for a Fast
   // request with a baseline.
-  const bool useGc = (mode != RefreshMode::Fast) || !_oldPlaneValid ||
+  const bool useGc = (mode != RefreshMode::Fast) || unknownOld ||
                      _forceFullSyncNext || _initialFullsRemaining > 0;
 
-  if (paintDestination) {
+  // KW planes: OLD (0x10) + NEW (0x13). With a baseline, OLD is the frame
+  // synced in displayFinish(). Without one, OLD gets the target too, so GC
+  // selects only the WW and BB rows. Both drive +26/-26 frames and end on the
+  // target. A white OLD would select the one-way WB row (+26) for every black
+  // pixel, and that net DC accumulates over Direct <-> B/W round trips.
+  if (unknownOld) {
     grayWindowIn(bus);
-    bus.sendPlaneFlippedInverted(CMD_DTM1, fb, _h, _wb);
+    bus.sendPlaneFlipped(CMD_DTM1, fb, _h, _wb);
     bus.cmd(CMD_DATA_STOP);
-    bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
-    bus.cmd(CMD_DATA_STOP);
-    bus.cmd(CMD_VCOM_DATA_INTERVAL);
-    bus.data(_firstRefresh ? kUc8279X3_CdiFirst : kUc8279X3_CdiLater);
-    loadBank(bus, kUc8279X3_BwDu);
-    if (!_isScreenOn) {
-      bus.cmd(CMD_POWER_ON);
-      bus.waitBusy(" 8279_PON");
-      _isScreenOn = true;
-    }
-    bus.cmd(CMD_DISPLAY_REFRESH);
-    bus.waitBusy(" 8279_BW_TARGET_DRF");
-    bus.cmd(CMD_PARTIAL_OUT);
-  }
-
-  bus.cmd(CMD_PARTIAL_IN);  // enter the full-panel PTL window set in init
-
-  // KW planes: OLD (0x10) + NEW (0x13). Seed OLD white ONLY on the first paint
-  // (no previous frame exists yet); every later refresh diffs against the OLD
-  // plane synced to the last displayed frame in displayFinish().
-  if (!_oldPlaneValid) {
-    bus.fillPlane(CMD_DTM1, 0xFF, _h, _wb);
-    bus.cmd(CMD_DATA_STOP);
+  } else {
+    bus.cmd(CMD_PARTIAL_IN);  // enter the full-panel PTL window set in init
   }
   bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   bus.cmd(CMD_DATA_STOP);

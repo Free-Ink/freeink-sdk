@@ -1238,6 +1238,23 @@ static void testUc8179HoldsSettledWhite() {
   assert(turnPage() == codes(0xff, 0x80));
   assert(turnPage() == codes(0xff, 0x00));
 
+  // A B/W refresh (opening a book, or the reader menu) shows anti-aliased
+  // pixels as black. The next text page must still drive them to gray; the
+  // gray row starts with white, so it reaches the same level from black.
+  page[0] = 0x7f;
+  driver.setReaderRefresh(false);
+  driver.display(bus, page.data(), nullptr, RefreshMode::Half, false);
+  driver.setReaderRefresh(true);
+  page[0] = 0xff;
+  Bytes edge(48000, 0);
+  edge[0] = 0x80;
+  bus.clear();
+  driver.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  driver.copyGrayscaleLsb(bus, noGray.data());
+  driver.copyGrayscaleMsb(bus, edge.data());
+  driver.displayGray(bus, page.data(), false, nullptr, false);
+  assert(lastPlane(bus, 0x13)[479 * 100] == 0x7f && lastPlane(bus, 0x10)[479 * 100] == 0x80);  // gray, held white
+
   bus.clear();
   driver.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
   driver.copyGrayscaleLsb(bus, noGray.data());

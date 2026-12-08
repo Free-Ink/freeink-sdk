@@ -9,6 +9,13 @@
 
 namespace freeink {
 
+// Which pixels a one-pass text page holds (codes 10 = hold, no drive).
+//   Normal:    white that stays white, unless the charge map marks it hot.
+//   HoldBlack: as Normal, and black that stays black.
+//   Periodic:  white that stays white, hot or not; black is driven.
+//   Clean:     nothing holds.
+enum class TextPass : uint8_t { Normal, HoldBlack, Periodic, Clean };
+
 // Full-target text path: black, one AA gray, and charge-aware white.
 class X4ProTextAa {
 public:
@@ -18,8 +25,8 @@ public:
   X4ProTextAa &operator=(const X4ProTextAa &) = delete;
 
   // Sized to the panel: one 1bpp plane is widthBytes x height bytes; the
-  // helper holds 13 of them (three planes, an ink plane, a byte per pixel and
-  // the hot mask).
+  // helper holds 15 of them (three planes, an ink plane, a byte per pixel, the
+  // hot mask, and the shown page's white and black for non-Normal passes).
   void allocate(bool enabled, uint16_t widthBytes, uint16_t height) {
     const uint32_t size = static_cast<uint32_t>(widthBytes) * height;
     if (size != _size) {
@@ -33,7 +40,7 @@ public:
 #if defined(BOARD_HAS_PSRAM)
     if (_enabled && !_storage)
       _storage = static_cast<uint8_t *>(
-          heap_caps_malloc(size * 13, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+          heap_caps_malloc(size * PLANES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 #endif
     invalidate();
   }
@@ -56,7 +63,7 @@ public:
   // begin() and stage() keep it; beginWindow() changes it before its upload.
   const uint8_t *ink() const { return _storage + _size * 3; }
   void invalidate() {
-    _active = _onPanel = _history = _chargeValid = false;
+    _active = _onPanel = _history = _chargeValid = _paged = _pageValid = false;
     _window = {};
     _median = 0;
     _rows[0] = _rows[1] = 0;
@@ -127,10 +134,12 @@ public:
     for (uint32_t i = 0; i < _size; ++i) output[i] = low()[i] & ~high()[i];
   }
 
-  bool compose() {
+  bool compose(TextPass pass = TextPass::Normal) {
     if (_window.endRow != 0) return _active;
     if (!_active || _failed || _rows[0] != _h || _rows[1] != _h)
       return false;
+    _paged = false;
+    if (pass != TextPass::Normal && !_holdGray) return composePass(pass);
     auto *lo = _storage + _size;
     auto *hi = _storage + _size * 2;
     const auto *ink = _storage + _size * 3;
@@ -177,10 +186,16 @@ public:
     for (uint32_t i = 0; i < _size; ++i) {
       const auto lo = low()[i], hi = high()[i];
       if (_window.endRow == 0) {
-        ink[i] = ~hi;
-        // The B/W baseline treats gray as white, while ink includes gray.
-        // Together they distinguish gray from both solid colors in later windows.
-        _storage[i] = hi | lo;
+        if (_paged) {
+          // Held black is coded like held white: take the page from compose().
+          ink[i] = static_cast<uint8_t>(~_storage[_size * 13 + i]);
+          _storage[i] = static_cast<uint8_t>(~_storage[_size * 14 + i]);
+        } else {
+          ink[i] = ~hi;
+          // The B/W baseline treats gray as white, while ink includes gray.
+          // Together they distinguish gray from both solid colors in later windows.
+          _storage[i] = hi | lo;
+        }
       } else {
         whitePlane[i] = ~ink[i];  // B/W cleanup needs the whole shown baseline.
       }
@@ -237,9 +252,40 @@ public:
     }
     _active = false;
     _history = _chargeValid = _onPanel = true;
+    _pageValid = _paged;
   }
 
 private:
+  static constexpr uint32_t PLANES = 15;
+
+  // compose() for the non-Normal passes. Codes (high, low): 00 black,
+  // 01 gray, 10 hold, 11 white.
+  bool composePass(TextPass pass) {
+    auto* lo = _storage + _size;
+    auto* hi = _storage + _size * 2;
+    const auto* ink = _storage + _size * 3;
+    const auto* hot = _storage + _size * 12;
+    auto* pageWhite = _storage + _size * 13;
+    auto* pageBlack = _storage + _size * 14;
+    const bool holdWhite = _history && pass != TextPass::Clean;
+    const bool holdBlack = _history && _pageValid && pass == TextPass::HoldBlack;
+    const bool useHot = _chargeValid && pass == TextPass::HoldBlack;
+    for (uint32_t i = 0; i < _size; ++i) {
+      const uint8_t gray = lo[i] | hi[i];
+      const uint8_t white = static_cast<uint8_t>(_storage[i] & ~gray);
+      const uint8_t black = static_cast<uint8_t>(~(_storage[i] | gray));
+      uint8_t hold = holdWhite ? static_cast<uint8_t>(white & ~ink[i]) : 0;
+      if (useHot) hold &= static_cast<uint8_t>(~hot[i]);
+      const uint8_t blackHold = holdBlack ? static_cast<uint8_t>(black & pageBlack[i]) : 0;
+      lo[i] = static_cast<uint8_t>(gray | (white & ~hold));
+      hi[i] = static_cast<uint8_t>(white | blackHold);
+      pageWhite[i] = white;
+      pageBlack[i] = black;
+    }
+    _paged = true;
+    return true;
+  }
+
   // finish() for setHoldGray(true): record the page now on the panel; no charge.
   void finishHoldGray(uint8_t* ink, uint8_t* whitePlane) {
     auto* wasGray = _storage + _size * 4;
@@ -287,6 +333,7 @@ private:
   int _median = 0;
   bool _enabled = false;
   bool _active = false, _onPanel = false, _history = false,
-       _chargeValid = false, _failed = false, _holdGray = false;
+       _chargeValid = false, _failed = false, _holdGray = false,
+       _paged = false, _pageValid = false;
 };
 } // namespace freeink

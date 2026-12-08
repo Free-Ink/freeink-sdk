@@ -1084,7 +1084,14 @@ static void testOnePassText() {
     assert(d._textAa.onPanel() && !d._textAa.active());
     // With gray holding, the second page's unchanged gray and white pixels hold (code 10).
     const bool held = d._textAa.holdsGray() && off;
-    assert(d._textAa.high()[0] == 0x1f);  // after the refresh: the shown page's white mask
+    if constexpr (std::is_same_v<Driver, Uc8179Driver>) {
+      // Stock 26120701 holds black that stays black (code 10): high() keeps
+      // the codes, ink() the shown page (black and gray).
+      assert(d._textAa.high()[0] == (off ? 0x9f : 0x1f));
+      assert(d._textAa.ink()[0] == static_cast<uint8_t>(~0x1f));
+    } else {
+      assert(d._textAa.high()[0] == 0x1f);  // after the refresh: the shown page's white mask
+    }
     assert(d._textAa.high()[1] == base[1]);
     assert((d._textAa.low()[1] & static_cast<uint8_t>(~base[1])) == 0);
     assert((d._textAa.low()[0] & 0xe0) == (held ? 0x00 : 0x60)); // black + both gray masks
@@ -1208,6 +1215,69 @@ static void testUc8179ClearsRecentInk() {
 
 // UC8179 cleanup leaves text selectors in RAM. The next text page overwrites
 // them; a B/W refresh first restores the shown page into DTM1.
+// Stock 26120701 one-pass policy on X4 Pro / X4C UC8179: waveform per page,
+// VCOM_DC per page, held black, and the clean pass in place of a reader GC.
+static void testUc8179StockTextPolicy() {
+  Uc8179Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes base(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  base[0] = 0x7f;  // pixel 0 black on every page
+  d.setReaderRefresh(true);
+  // Last VCOM_DC written before the last refresh, and the refresh count.
+  const auto vcomAtRefresh = [&] {
+    int vcom = -1;
+    for (const auto& w : bus.writes) {
+      if (w.command == 0x82) vcom = w.bytes[0];
+    }
+    return vcom;
+  };
+  const auto refreshes = [&] {
+    unsigned n = 0;
+    for (const auto& w : bus.writes) n += w.command == 0x12;
+    return n;
+  };
+  const auto page = [&](RefreshMode fallback) {
+    bus.clear();
+    d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, fallback, false);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+    d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+    d.displayGray(bus, base.data(), false, nullptr, false);
+    assert(d._textAa.onPanel());
+  };
+  // Level byte of row 0x21 (white) and 0x22 (hold), group 1.
+  const auto whiteLevel = [&] { return lastPlane(bus, 0x21)[0]; };
+  const auto holdLevel = [&] { return lastPlane(bus, 0x22)[0]; };
+
+  // First page: an OTP GC (fallback Full), then the first-page waveform at 0x14.
+  page(RefreshMode::Full);
+  assert(refreshes() == 2 && lastPlane(bus, 0x20)[2] == 0x03 && vcomAtRefresh() == 0x14);
+  // Normal pages: 19-frame waveform, hold idle, VCOM_DC 0x04, black held.
+  for (int i = 0; i < 3; ++i) {
+    page(RefreshMode::Fast);
+    assert(refreshes() == 1 && lastPlane(bus, 0x20)[7] == 0x01 && holdLevel() == 0x00 && vcomAtRefresh() == 0x04);
+    assert((lastPlane(bus, 0x13)[479 * 100] & 0x80) && !(lastPlane(bus, 0x10)[479 * 100] & 0x80));  // code 10
+  }
+  // Fourth page since the first: periodic, held white gets two frames.
+  page(RefreshMode::Fast);
+  assert(holdLevel() == 0x20 && vcomAtRefresh() == 0x04);
+  // A B/W refresh restores the default VCOM_DC before it runs.
+  d.setReaderRefresh(false);
+  bus.clear();
+  d.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
+  assert(vcomAtRefresh() == 0x14);
+  d.setReaderRefresh(true);
+  page(RefreshMode::Full);  // back into the reader: GC + first page
+  page(RefreshMode::Fast);
+  // A full refresh asked for inside the reader is the clean pass: no OTP GC.
+  page(RefreshMode::Half);
+  assert(refreshes() == 1 && whiteLevel() == 0x55 && lastPlane(bus, 0x21)[6] == 0xAA && vcomAtRefresh() == 0x14);
+  // The page after the clean pass is periodic.
+  page(RefreshMode::Fast);
+  assert(holdLevel() == 0x20);
+  std::printf("UC8179 stock 26120701 one-pass text policy passed\n");
+}
+
 static void testUc8179DeferredTextRestore() {
   Uc8179Driver d;
   EpdBus bus;
@@ -1230,15 +1300,21 @@ static void testUc8179DeferredTextRestore() {
     for (const auto& w : bus.writes) n += w.command == 0x10 || w.command == 0x13;
     return n;
   };
+  // The shown page's white mask; high() holds codes, and held black is 10.
+  const auto shownPage = [&] {
+    Bytes page(48000);
+    for (size_t i = 0; i < page.size(); ++i) page[i] = static_cast<uint8_t>(~d._textAa.ink()[i]);
+    return page;
+  };
   textPage();
-  const Bytes shown(d._textAa.high(), d._textAa.high() + 48000);
+  const Bytes shown = shownPage();
   bus.clear();
   d.cleanupGrayscaleBuffers(bus, base.data());
   assert(bus.writes.empty());
 
   textPage();
   assert(planeWrites() == 2);  // only the new selectors
-  const Bytes shownNext(d._textAa.high(), d._textAa.high() + 48000);
+  const Bytes shownNext = shownPage();
   d.cleanupGrayscaleBuffers(bus, base.data());
   assert(shownNext == shown);
 
@@ -1485,6 +1561,7 @@ int main(int argc, char** argv) {
     testOnePassText<Uc8179Driver>();
     testUc8179ClearsRecentInk();
     testUc8179DeferredTextRestore();
+    testUc8179StockTextPolicy();
     testUc8279X4LeavingReaderHalf();
     testTextAaAllocationFailure<Ssd1677Driver>();
     testTextAaAllocationFailure<Uc8179Driver>();

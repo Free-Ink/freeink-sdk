@@ -1105,14 +1105,22 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // Stock X4 syncs both controller RAM planes after activation. Do the same in
   // single-buffer mode so the next differential update starts from a matched
   // BW/RED baseline instead of assuming BW survived the refresh unchanged.
-  // (Async updates always come with a facade-owned prev, so this never runs
-  // while a refresh is still in flight.)
   if ((prev == nullptr || _cfg.blackPulseClean || grayRecovery) && !async &&
       (!_cfg.piccoWaveforms || grayRecovery)) {
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
     writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
   }
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  // Dual-buffer build, async update, no host prev: the facade's secondary is lent or
+  // released, or was just reallocated. Left alone, RED keeps the frame before this one
+  // and the next such update diffs against it, so a pixel this frame set and the next
+  // one clears stays on the glass until a clean refresh. Same sync as above, once the
+  // waveform is over: displayFinish() is handed this frame. Not in single-buffer builds:
+  // their no-shadow path never has a prev and its caller rebuilds the baseline itself,
+  // so there the two plane writes would only cost every page turn time.
+  if (prev == nullptr && async && !_cfg.piccoWaveforms) _pendingFrameSync = true;
+#endif
   if (!async && _piccoOld) memcpy(_piccoOld, fb, _bufferSize);
 #if FREEINK_SSD1677_STOCK_TURNS
   // Every path above wrote full planes: the RAM holds frames again.

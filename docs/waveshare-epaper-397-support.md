@@ -60,15 +60,16 @@ With text anti-aliasing on, one page turn drives the panel twice, and both passe
 are visible:
 
 1. **B/W partial** — `0x22 = FF`, ~407 ms. Paints the whole page, aliased.
-2. **Grayscale** — external LUT via `0x32`, `0x22 = CC`, ~226 ms. Drives only the
-   AA edge pixels.
+2. **Grayscale** — external LUT via `0x32`, `0x22 = CF`, ~226 ms. Drives only the
+   AA edge pixels. `CF` is the vendor's `CC` plus the power-down bits: this board
+   sets `grayPowerDownAfter`, so the panel powers down after the gray pass.
 
 That split is structural, not a bug. The AA LUT's first group (`lut_grayscale_sticky`
 level `00`, both plane bits clear) is all zeros — no drive. Pure black and pure
 white both land in that group, so the gray pass *cannot* paint the page body; it
 only darkens the two intermediate levels the B/W pass left as solid pixels. This is
-why `combinesGrayscaleBase()` stays false for SSD1677 (only Paper Mono merges base
-and grays into one waveform).
+why `combinesGrayscaleBase()` stays false for the 3.97's text AA: the board has no
+one-pass `textAaLut`, so it uses the two-pass overlay.
 
 The vendor demo looks smoother because it only ever does step 1. Turning off
 **Settings -> text anti-aliasing** gives exactly that: one `0xFF` partial per page,

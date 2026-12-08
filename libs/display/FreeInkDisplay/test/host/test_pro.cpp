@@ -1244,9 +1244,10 @@ static void testUc8179HoldsSettledWhite() {
   driver.copyGrayscaleMsb(bus, noGray.data());
   driver.displayGray(bus, page.data(), false, nullptr, false);
   // Frame by frame: W drives to white (VDL), K to black (VDH), . is ground.
-  // Held white gets one frame after the last K.
+  // Held white gets one frame after the last K, and gray ends with the white
+  // pixels rather than after everything else has settled.
   const char* expected[] = {"..................", "WWWWWWWWWWWWWWWW..", ".............W....",
-                            "WWWWWWWWKKKK....WW", "KKKKKKKKKKKK......"};
+                            "WWWWWWWWKKKK..WW..", "KKKKKKKKKKKK......"};
   for (unsigned row = 0; row <= 4; ++row) {
     const Bytes& table = lastPlane(bus, uint8_t(0x20 + row));
     assert(table.size() == 42);

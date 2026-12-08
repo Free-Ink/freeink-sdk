@@ -820,9 +820,9 @@ void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool
 #else
   (void)noShadow;  // dual-buffer: the secondary buffer is the baseline; no shadow exists
   const RefreshMode effMode = resolveReleasedMode(mode);
-  // consumePrevFrameFor may return nullptr post-realloc: the driver then diffs
-  // against retained RED and, being async, skips the post-refresh resync — RED
-  // simply keeps that baseline until the next update rewrites it.
+  // consumePrevFrameFor may return nullptr (post-realloc, or the secondary lent or
+  // released): the driver then diffs against retained RED and resyncs it from the
+  // frame at displayFinish(), which syncPendingAsync() hands it (the SSD1677).
   _refreshPending =
       _driver->displayStart(_bus, frameBuffer, consumePrevFrameFor(effMode), toInternal(effMode), turnOffScreen);
   swapBuffers();
@@ -872,7 +872,7 @@ void FreeInkDisplay::triggerDisplayAsync(RefreshMode mode, bool turnOffScreen) {
   // The waveform is reading RED; until something re-seeds it (the grayscale
   // cleanup that follows in the inline-AA flow, or the next blocking display)
   // it is not a valid post-waveform baseline. In the released-secondary case
-  // the driver's async path also skips its post-refresh BW/RED resync.
+  // the driver's resync waits for the finish.
   _redRamSynced = false;
 }
 

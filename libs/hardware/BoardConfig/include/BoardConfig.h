@@ -2466,8 +2466,10 @@ inline bool hasHomeKey() { return ACTIVE.touch.hasHomeKey; }
 // Front Left/Right keys. Their absence means a side rocker (three side keys +
 // BOOT, e.g. the Waveshare 3.97) rather than a row of keys under the screen, so
 // there is no second axis for a key grid and no front-button row to label.
+// A single-pin ADC ladder (OnePage) carries Left/Right without per-key pins.
 inline bool hasHorizontalKeys() {
-  return ACTIVE.input.left != PIN_UNASSIGNED || ACTIVE.input.right != PIN_UNASSIGNED;
+  return ACTIVE.input.left != PIN_UNASSIGNED || ACTIVE.input.right != PIN_UNASSIGNED ||
+         ACTIVE.input.adcLadderPin != PIN_UNASSIGNED;
 }
 inline bool hasPwmFrontlight() { return ACTIVE.frontlight.gpio != PIN_UNASSIGNED || ACTIVE.frontlight.viaPm1Pwm; }
 inline bool hasI2cFrontlight() { return ACTIVE.i2cFrontlight.controller != I2cFrontlightController::None; }

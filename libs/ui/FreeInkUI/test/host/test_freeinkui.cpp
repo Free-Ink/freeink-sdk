@@ -1072,6 +1072,157 @@ void testListInlineSectionHeadingWindow() {
   CHECK_EQ(draw.countKind(FakeDrawTarget::Op::Text), 3u);  // heading + two books
 }
 
+// A tap on a section heading dispatches the heading action with its row's
+// value; a tap on the row still activates the row. With a 60px touch minimum
+// each 40px row's touch rect grows 10px up over its heading: the heading must
+// still win there, and without the action that strip belongs to the row.
+void testListSectionHeadingAction() {
+  for (const bool withAction : {true, false}) {
+    FakeDrawTarget draw;
+    DeviceContext device = makeDevice();
+    device.minTouchSize = 60;
+    InputSnapshot input;
+    InteractionBuffer<16> interactions;
+    Frame<16> frame(draw, device, input, interactions);
+
+    ListItem items[3]{};
+    items[0].label = "Book A";
+    items[0].sectionHeading = "Author A";
+    items[0].actionValue = 0;
+    items[1].label = "Book B";
+    items[1].actionValue = 1;
+    items[2].label = "Book C";
+    items[2].sectionHeading = "Author C";
+    items[2].actionValue = 2;
+
+    ListProps props;
+    props.items = items;
+    props.count = 3;
+    props.action = 9;
+    props.sectionHeadingAction = withAction ? 7 : NO_ACTION;
+    props.rowHeight = 40;
+    props.rowGap = 0;
+    props.sectionGap = 16;
+    props.headerUnderline = false;
+    // Heading A 0..16, A 16..56, B 56..96, gap 96..112, heading C 112..128,
+    // C 128..168.
+    list(frame, Rect{0, 0, 480, 200}, props);
+    CHECK_EQ(interactions.count(), withAction ? 5u : 3u);
+
+    const auto tapAt = [&interactions](const int16_t y) {
+      InputSnapshot tap;
+      tap.touchReleased = true;
+      tap.touchX = 100;
+      tap.touchY = y;
+      return interactions.route(tap);
+    };
+    const ActionId headingStrip = withAction ? 7 : 9;  // y 6..16: row A's grown rect
+    ActionEvent event = tapAt(12);
+    CHECK_EQ(event.action, headingStrip);
+    CHECK_EQ(event.value, 0);
+    if (withAction) {
+      event = tapAt(2);
+      CHECK_EQ(event.action, 7);
+    }
+    event = tapAt(30);
+    CHECK_EQ(event.action, 9);
+    CHECK_EQ(event.value, 0);
+    event = tapAt(120);
+    if (withAction) {
+      CHECK_EQ(event.action, 7);
+      CHECK_EQ(event.value, 2);
+    }
+    event = tapAt(150);
+    CHECK_EQ(event.action, 9);
+    CHECK_EQ(event.value, 2);
+  }
+}
+
+// A subheading is drawn under its heading, or alone after half a section gap.
+// It takes no taps (the heading's tap band stops above it), and the content
+// height the layout reports matches where the rows were drawn.
+void testListSectionSubheading() {
+  FakeDrawTarget draw;
+  DeviceContext device = makeDevice();
+  device.minTouchSize = 40;  // rows keep their own 40px touch rects
+  InputSnapshot input;
+  InteractionBuffer<16> interactions;
+  Frame<16> frame(draw, device, input, interactions);
+
+  ListItem items[3]{};
+  items[0].label = "Book A";
+  items[0].sectionHeading = "Author";
+  items[0].sectionSubheading = "Series: X";
+  items[0].actionValue = 0;
+  items[1].label = "Book B";
+  items[1].sectionSubheading = "Series: Y";
+  items[1].actionValue = 1;
+  items[2].label = "Book C";
+  items[2].actionValue = 2;
+
+  ListProps props;
+  props.items = items;
+  props.count = 3;
+  props.action = 9;
+  props.sectionHeadingAction = 7;
+  props.rowHeight = 40;
+  props.rowGap = 0;
+  props.sectionGap = 16;
+  props.headerUnderline = false;
+  props.scrollIndicator = false;
+  // Heading 0..16, subheading X 16..28, A 28..68, half gap 68..76,
+  // subheading Y 76..88, B 88..128, C 128..168.
+  const Rect rect{0, 0, 480, 400};
+  list(frame, rect, props);
+  CHECK_EQ(draw.countKind(FakeDrawTarget::Op::Text), 6u);
+  CHECK_EQ(listContentHeight(draw, nullptr, rect, props), 168);
+
+  const auto tapAt = [&interactions](const int16_t y) {
+    InputSnapshot tap;
+    tap.touchReleased = true;
+    tap.touchX = 100;
+    tap.touchY = y;
+    return interactions.route(tap);
+  };
+  ActionEvent event = tapAt(8);
+  CHECK_EQ(event.action, 7);
+  CHECK_EQ(event.value, 0);
+  event = tapAt(22);  // series X: nothing
+  CHECK_EQ(event.action, NO_ACTION);
+  event = tapAt(40);
+  CHECK_EQ(event.action, 9);
+  CHECK_EQ(event.value, 0);
+  event = tapAt(82);  // series Y: nothing
+  CHECK_EQ(event.action, NO_ACTION);
+  event = tapAt(100);
+  CHECK_EQ(event.action, 9);
+  CHECK_EQ(event.value, 1);
+  event = tapAt(150);
+  CHECK_EQ(event.action, 9);
+  CHECK_EQ(event.value, 2);
+
+  // A larger minimum touch size grows each row 10px up and down; the growth
+  // must not reach up over a subheading.
+  device.minTouchSize = 60;
+  InteractionBuffer<16> grown;
+  Frame<16> grownFrame(draw, device, input, grown);
+  list(grownFrame, rect, props);
+  const auto tapGrown = [&grown](const int16_t y) {
+    InputSnapshot tap;
+    tap.touchReleased = true;
+    tap.touchX = 100;
+    tap.touchY = y;
+    return grown.route(tap);
+  };
+  event = tapGrown(22);  // series X, inside A's grown rect
+  CHECK_EQ(event.action, NO_ACTION);
+  event = tapGrown(84);  // series Y, inside B's grown rect
+  CHECK_EQ(event.action, NO_ACTION);
+  event = tapGrown(30);
+  CHECK_EQ(event.action, 9);
+  CHECK_EQ(event.value, 0);
+}
+
 void testListInlineSectionHeadingDoesNotOrphan() {
   FakeDrawTarget draw;
   DeviceContext device = makeDevice();
@@ -6237,6 +6388,8 @@ int main() {
   testListItemsWindowStopsBeforePastEndMeasurement();
   testListItemsWindowSkipsUnavailablePartialPreview();
   testListInlineSectionHeadingWindow();
+  testListSectionHeadingAction();
+  testListSectionSubheading();
   testListInlineSectionHeadingDoesNotOrphan();
   testListMeasuredHeadersAndUnsupportedPreview();
   testListDeferredInput();

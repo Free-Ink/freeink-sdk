@@ -739,6 +739,10 @@ void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
 
 void FreeInkDisplay::displayBufferAsync(RefreshMode mode) { displayAsyncImpl(mode, /*turnOffScreen=*/false); }
 
+void FreeInkDisplay::setFastUiMode(bool enabled) {
+  if (_driver) _driver->setFastUiMode(enabled);
+}
+
 void FreeInkDisplay::displayAsyncImpl(RefreshMode mode, bool turnOffScreen, bool noShadow) {
   cancelGrayscalePass();
   _grayPassFailed = false;

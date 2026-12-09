@@ -49,6 +49,7 @@ const Uc8253X3Config& uc8253X3DefaultConfig() {
       {lut_x3_vcom_gc, lut_x3_ww_gc, lut_x3_bw_gc, lut_x3_wb_gc, lut_x3_bb_gc},
       {lut_x3_vcom_aa_pre_bw_mid, lut_x3_ww_aa_pre_bw_mid, lut_x3_bw_aa_pre_bw_mid, lut_x3_wb_aa_pre_bw_mid,
        lut_x3_bb_aa_pre_bw_mid},
+      {lut_x3_vcom_ultra, lut_x3_ww_ultra, lut_x3_bw_ultra, lut_x3_wb_ultra, lut_x3_bb_ultra},
       42,  // controller accepts 42 bytes of each 43-byte array
       &directGray,
   };
@@ -167,6 +168,8 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayOnPanel = false;
+  _needsTurboClean = false;
+  _lastUltraMs = 0;
   initController(bus);
 }
 
@@ -217,9 +220,19 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     loadBankCdi(bus, 0xA9, 0x07, _cfg.half);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   } else {
-    // _fast turbo differential; DTM1 retains the previous frame.
-    loadBankCdi(bus, 0x29, 0x07, _cfg.fast);
+    // _fast turbo differential (or opt-in _ultra for rapid UI navigation); DTM1 retains previous frame.
+    const bool useUltra = _fastUiMode && !_readerRefresh;
+    loadBankCdi(bus, 0x29, 0x07, useUltra ? _cfg.ultra : _cfg.fast);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
+    if (useUltra) {
+      _needsTurboClean = true;
+      _lastUltraMs = millis();
+    } else {
+      _needsTurboClean = false;
+    }
+  }
+  if (doFullSync || doHalfSync) {
+    _needsTurboClean = false;
   }
 
   // PON only when the rails are down: a redundant PON on a powered UC8253 gives
@@ -289,6 +302,7 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
 
 void Uc8253X3Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
                                    bool turnOff) {
+  _needsTurboClean = false;
   if (mode == GrayscaleMode::Direct && _cfg.directGray) {
     // Stage complete planes before the only display activation. No B/W image is
     // shown.
@@ -305,6 +319,7 @@ void Uc8253X3Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
 }
 
 void Uc8253X3Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
+  _needsTurboClean = false;
   _absoluteInput = false;
   _directGrayPass = false;
   // OEM V5.6.33 grayscale base update: write the new frame to DTM2 and fire
@@ -557,10 +572,25 @@ void Uc8253X3Driver::skipInitialResync() {
   _redRamSynced = true;
 }
 
+bool Uc8253X3Driver::hasPendingMaintenance() const {
+  constexpr unsigned long TURBO_SETTLE_IDLE_MS = 1200;
+  return _needsTurboClean && _redRamSynced && !_inGrayscaleMode && !_directGrayPass &&
+         (millis() - _lastUltraMs >= TURBO_SETTLE_IDLE_MS);
+}
+
+void Uc8253X3Driver::runMaintenance(EpdBus& bus) {
+  if (!hasPendingMaintenance()) return;
+  _needsTurboClean = false;
+  // Non-flashing scrub straight from controller DTM2 RAM (WW==BW, WB==BB).
+  loadBankCdi(bus, 0xA9, 0x07, _cfg.half);
+  triggerRefresh(bus, false, " X3_TURBO_SETTLE");
+}
+
 void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _grayState = {};
   _absoluteInput = false;
   _directGrayPass = false;
+  _needsTurboClean = false;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3 power-down");

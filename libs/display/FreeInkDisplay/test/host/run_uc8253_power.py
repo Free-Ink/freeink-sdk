@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory(prefix="uc8253_power-test-") as directory:
 #define HIGH 1
 #define PROGMEM
 #define log_e(...) std::fprintf(stderr, __VA_ARGS__)
-inline unsigned long millis() { static unsigned long t; return ++t; }
+inline unsigned long& fakeMillisRef() { static unsigned long t = 0; return t; }
+inline unsigned long millis() { return ++fakeMillisRef(); }
 inline void delay(unsigned long) {}
 inline int digitalRead(int) { return 0; }
 ''')
@@ -125,7 +126,36 @@ int main() {
  const auto before = bus.refreshes;
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
  assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
- std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
+ // Default Fast UI mode stays off (_fast LUT, no pending maintenance).
+ const auto fastVcom = freeink::uc8253X3DefaultConfig().fast.vcom;
+ const auto ultraVcom = freeink::uc8253X3DefaultConfig().ultra.vcom;
+ const auto halfVcom = freeink::uc8253X3DefaultConfig().half.vcom;
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bus.lastBank == std::vector<uint8_t>(fastVcom, fastVcom + 42));
+ assert(!d.hasPendingMaintenance());
+ // Opt-in Fast UI mode uses _ultra only when not in reader mode, then settles via _half after 1.2 s.
+ d.setFastUiMode(true);
+ d.setReaderRefresh(true);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bus.lastBank == std::vector<uint8_t>(fastVcom, fastVcom + 42));
+ assert(!d.hasPendingMaintenance());
+ d.setReaderRefresh(false);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bus.lastBank == std::vector<uint8_t>(ultraVcom, ultraVcom + 42));
+ assert(!d.hasPendingMaintenance());
+ fakeMillisRef() += 1200;
+ assert(d.hasPendingMaintenance());
+ const auto refBeforeSettle = bus.refreshes;
+ d.runMaintenance(bus);
+ assert(bus.refreshes == refBeforeSettle + 1);
+ assert(bus.lastBank == std::vector<uint8_t>(halfVcom, halfVcom + 42));
+ assert(!d.hasPendingMaintenance());
+ // deepSleep clears pending maintenance cleanly.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ d.deepSleep(bus);
+ fakeMillisRef() += 1200;
+ assert(!d.hasPendingMaintenance());
+ std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power, Turbo UI settle and Direct grayscale\\n";
 }
 """)
     exe = root / "test_uc8253_power"

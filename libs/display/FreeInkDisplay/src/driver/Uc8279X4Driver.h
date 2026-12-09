@@ -132,6 +132,9 @@ class Uc8279X4Driver : public PanelDriver {
   // VCOM_DC (0x82) holds the default 0x14 written at power-on; a refresh that
   // writes its own value clears this so the next refresh restores it.
   bool _vcomDefault = false;
+  // The panel's VCOM_DC, measured at the first power-on (X4 Pro / X4C).
+  uint8_t _vcomDc = 0x14;
+  bool _vcomMeasured = false;
   TextPagePolicy _textPolicy;
   uint8_t psr1() const { return _s3Stock ? 0x48 : _cfg.psr1; }
   uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }

@@ -1541,6 +1541,16 @@ static void testTextAaAllocationFailure() {
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
+// Stock 26120701's text-page VCOM_DC from the panel's default.
+static void testTextVcom() {
+  assert(TextPagePolicy::textVcom(0x14) == 0x04);
+  assert(TextPagePolicy::textVcom(0x15) == 0x05);
+  assert(TextPagePolicy::textVcom(0x10) == 0x00);
+  assert(TextPagePolicy::textVcom(0x28) == 0x18);
+  assert(TextPagePolicy::textVcom(0x29) == 0x09);
+  assert(TextPagePolicy::textVcom(0x3c) == 0x1c);
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "onepage") == 0) {
     testOnePage();
@@ -1557,6 +1567,7 @@ int main(int argc, char** argv) {
     std::puts("Sticky absolute capability, activation, power-down and B/W recovery passed");
     return 0;
   }
+  testTextVcom();
   testTextWaveforms();
   testLegacyTextStrips<Uc8179Driver>();
   testLegacyTextStrips<Uc8279X4Driver>();

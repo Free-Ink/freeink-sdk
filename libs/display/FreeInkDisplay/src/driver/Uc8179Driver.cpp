@@ -1,5 +1,6 @@
 #include "Uc8179Driver.h"
 #include "../lut/X4ProTextAaLuts.h"
+#include "UcVcom.h"
 
 #include <Arduino.h>
 #include <BoardConfig.h>
@@ -34,8 +35,7 @@ constexpr uint8_t CMD_GATE_SCAN = 0xE1;           // gate-scan selection
 constexpr uint8_t CMD_POWER_SAVE = 0xE3;          // PWS (VCOM/source line periods)
 constexpr uint8_t CMD_TSSET = 0xE5;
 constexpr uint8_t CMD_VCOM_DC = 0x82;              // VDCS
-constexpr uint8_t VCOM_DEFAULT = 0x14;             // stock 26120701, written at power-on
-constexpr uint8_t VCOM_TEXT = 0x04;                // stock 26120701, normal one-pass text page               // TSSET (forced temperature; frame-rate lever)
+constexpr uint8_t VCOM_FALLBACK = 0x14;             // stock 26120701, written at power-on
 
 constexpr uint8_t CDI_INTERVAL = 0x07;  // CDI byte1, constant
 constexpr uint8_t PLL_40_HZ = 0x05;
@@ -252,10 +252,15 @@ void Uc8179Driver::powerOn(EpdBus& bus, const char* tag) {
     bus.waitBusy(tag);
     _isScreenOn = true;
     _vcomDefault = false;
+    if (_s3Stock && !_vcomMeasured) {
+      // Panels differ; the first power-on measures it (cached in NVS).
+      _vcomDc = ucMeasuredVcomDc(bus, VCOM_FALLBACK);
+      _vcomMeasured = true;
+    }
   }
   if (_s3Stock && !_vcomDefault) {
     bus.cmd(CMD_VCOM_DC);
-    bus.data(VCOM_DEFAULT);
+    bus.data(_vcomDc);
     _vcomDefault = true;
   }
 }
@@ -800,7 +805,7 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
                            : page == Page::First    ? kTextUc8279First
                            : page == Page::Periodic ? kTextUc8279Periodic
                                                     : kTextUc8279Normal;
-  const uint8_t vcom = TextPagePolicy::defaultVcom(page) ? VCOM_DEFAULT : VCOM_TEXT;
+  const uint8_t vcom = TextPagePolicy::defaultVcom(page) ? _vcomDc : TextPagePolicy::textVcom(_vcomDc);
   if (!_textAa.compose(TextPagePolicy::pass(page))) {
     _textAaRestoreOwed = false;
     _textAa.invalidate();
@@ -834,7 +839,7 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   powerOn(bus, "8179 text power");
   bus.cmd(CMD_VCOM_DC);
   bus.data(vcom);
-  _vcomDefault = vcom == VCOM_DEFAULT;
+  _vcomDefault = vcom == _vcomDc;
   bus.cmd(CMD_DISPLAY_REFRESH);
   // Like stock, update the charge history while the waveform runs. Both
   // planes are already in controller RAM; a failed refresh discards it.

@@ -1,5 +1,6 @@
 #include "Uc8279X4Driver.h"
 #include "../lut/X4ProTextAaLuts.h"
+#include "UcVcom.h"
 #include "../lut/X4ProImageLuts.h"
 
 #include <Arduino.h>
@@ -35,8 +36,7 @@ constexpr uint8_t CMD_DISPLAY_REFRESH = 0x12;     // DRF
 constexpr uint8_t CMD_DTM2 = 0x13;                // NEW plane in KW mode / AA plane1
 constexpr uint8_t CMD_PLL = 0x30;                 // PLL frame rate
 constexpr uint8_t CMD_VCOM_DC = 0x82;             // VDCS
-constexpr uint8_t VCOM_DEFAULT = 0x14;            // stock 26120701, written at power-on
-constexpr uint8_t VCOM_TEXT = 0x04;               // stock 26120701, normal one-pass text page
+constexpr uint8_t VCOM_FALLBACK = 0x14;            // stock 26120701, written at power-on
 constexpr uint8_t CMD_VCOM_DATA_INTERVAL = 0x50;  // CDI — 1 data byte on this part
 constexpr uint8_t CMD_RESOLUTION = 0x61;          // TRES
 constexpr uint8_t CMD_GATE_SOURCE_START = 0x65;   // GSST (4 data bytes)
@@ -405,10 +405,15 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom
     bus.waitBusy(tag);
     _isScreenOn = true;
     _vcomDefault = false;
+    if (_s3Stock && !_vcomMeasured) {
+      // Panels differ; the first power-on measures it (cached in NVS).
+      _vcomDc = ucMeasuredVcomDc(bus, VCOM_FALLBACK);
+      _vcomMeasured = true;
+    }
   }
   if (_s3Stock && !_vcomDefault && !keepVcom) {
     bus.cmd(CMD_VCOM_DC);
-    bus.data(VCOM_DEFAULT);
+    bus.data(_vcomDc);
     _vcomDefault = true;
   }
 }
@@ -770,10 +775,10 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   streamPlane(bus, CMD_DTM2, _textAa.high());
   bus.cmd(0x11);
   powerOnIfNeeded(bus, "8279 text power");
-  const uint8_t vcom = TextPagePolicy::defaultVcom(page) ? VCOM_DEFAULT : VCOM_TEXT;
+  const uint8_t vcom = TextPagePolicy::defaultVcom(page) ? _vcomDc : TextPagePolicy::textVcom(_vcomDc);
   bus.cmd(CMD_VCOM_DC);
   bus.data(vcom);
-  _vcomDefault = vcom == VCOM_DEFAULT;
+  _vcomDefault = vcom == _vcomDc;
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(_cfg.psr0);
   bus.data(psr1());

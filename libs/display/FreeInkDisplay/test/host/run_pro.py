@@ -27,6 +27,12 @@ with tempfile.TemporaryDirectory(prefix="freeink-pro-test-") as directory:
     for name in ("Arduino.h", "BoardConfig.h", "SPI.h", "esp_heap_caps.h", "sdkconfig.h"):
         shutil.copy2(HERE / "pro_stubs" / name, root / name)
     shutil.copy2(HERE / "pro_stubs/EpdBus.h", root / "src/bus/EpdBus.h")
+    # Auto-measure stand-in: the measurement fails, so drivers use their fallback.
+    (root / "src/driver/UcVcomFake.cpp").write_text("""#include "UcVcom.h"
+namespace freeink {
+uint8_t ucMeasuredVcomDc(EpdBus&, uint8_t fallback) { return fallback; }
+}
+""")
     for single in (False, True):
         exe = root / ("single" if single else "dual")
         command = [os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
@@ -36,7 +42,7 @@ with tempfile.TemporaryDirectory(prefix="freeink-pro-test-") as directory:
         if single:
             command += ["-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1"]
         command += [str(HERE / "test_pro.cpp"), str(root / "src/FreeInkDisplay.cpp")]
-        command += [str(root / f"src/driver/{name}Driver.cpp") for name in drivers]
+        command += [str(root / f"src/driver/{name}Driver.cpp") for name in drivers] + [str(root / "src/driver/UcVcomFake.cpp")]
         subprocess.run(command + ["-o", str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
         subprocess.run([str(exe), "sticky"], check=True)
@@ -53,7 +59,7 @@ with tempfile.TemporaryDirectory(prefix="freeink-pro-test-") as directory:
                "-DFREEINK_DRIVER_SSD1677=1", "-DFREEINK_DRIVER_UC8179=1", "-DFREEINK_DRIVER_UC8279_X4=1",
                "-I" + str(root), "-I" + str(root / "include"),
                str(HERE / "test_controller_identity.cpp"), str(root / "src/FreeInkDisplay.cpp")]
-    command += [str(root / f"src/driver/{name}Driver.cpp") for name in drivers]
+    command += [str(root / f"src/driver/{name}Driver.cpp") for name in drivers] + [str(root / "src/driver/UcVcomFake.cpp")]
     subprocess.run(command + ["-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
     print("SSD1677/UC8179/UC8279 facade controller identity and unselected state passed")

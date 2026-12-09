@@ -42,6 +42,11 @@ class TextPagePolicy {
   }
   // First and clean pages run at the default VCOM_DC, the others lower.
   static bool defaultVcom(Page page) { return page == Page::First || page == Page::Clean; }
+  // The lower VCOM_DC for the other pages, from the default one, as stock
+  // firmware 26120701 derives it (0x14 gives 0x04).
+  static uint8_t textVcom(uint8_t vcom) {
+    return vcom >= 0x29 ? static_cast<uint8_t>(vcom - 0x20) : vcom > 0x10 ? static_cast<uint8_t>(vcom - 0x10) : 0;
+  }
 
  private:
   uint8_t _pages = 0;

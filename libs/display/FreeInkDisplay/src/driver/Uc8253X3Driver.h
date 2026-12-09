@@ -65,6 +65,8 @@ class Uc8253X3Driver : public PanelDriver {
                                  RefreshMode fallback, bool turnOff) override;
   void preconditionGrayscale(EpdBus &bus, uint16_t x, uint16_t y, uint16_t w,
                              uint16_t h) override;
+  bool preconditionGrayscaleStart(EpdBus &bus, uint16_t x, uint16_t y, uint16_t w,
+                                  uint16_t h) override;
   GrayscaleCapabilities grayscaleCapabilities(
       GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode == GrayscaleMode::Direct && !_cfg.directGray) return {};
@@ -118,6 +120,7 @@ private:
   } _grayState;
   bool _pendingGrayBase = false;
   bool _pendingGrayBaseBusySeen = false;
+  bool _pendingPartialOut = false;
   bool _skipInitPlaneFill = false;
 };
 

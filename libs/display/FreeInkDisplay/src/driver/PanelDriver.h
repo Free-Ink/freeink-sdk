@@ -175,6 +175,10 @@ class PanelDriver {
     (void)w;
     (void)h;
   }
+  virtual bool preconditionGrayscaleStart(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+    preconditionGrayscale(bus, x, y, w, h);
+    return false;
+  }
   virtual void copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
     (void)bus;
     (void)lsb;

@@ -1102,6 +1102,17 @@ void FreeInkDisplay::preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w, u
   _driver->preconditionGrayscale(_bus, x, y, w, h);
 }
 
+bool FreeInkDisplay::preconditionGrayscaleAsync() {
+  if (_inverted || !_driver) return false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  _refreshPending = _driver->preconditionGrayscaleStart(_bus, 0, 0, getDisplayWidth(), getDisplayHeight());
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  _pendingSingleBufferFrame = _refreshPending ? frameBuffer : nullptr;
+#endif
+  return _refreshPending;
+}
+
 void FreeInkDisplay::copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer) {
   if (!grayAllowed()) return;
   DisplayPmLock pmLock;

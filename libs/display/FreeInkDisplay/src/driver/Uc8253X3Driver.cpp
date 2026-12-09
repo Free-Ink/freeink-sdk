@@ -173,6 +173,7 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
   _directGrayOnPanel = false;
   _pendingGrayBase = false;
   _pendingGrayBaseBusySeen = false;
+  _pendingPartialOut = false;
   initController(bus);
   _skipInitPlaneFill = false;
 }
@@ -374,6 +375,7 @@ bool Uc8253X3Driver::displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, R
   while (digitalRead(busyPin) == HIGH && millis() - t0 < 100) delay(1);
   _pendingGrayBase = true;
   _pendingGrayBaseBusySeen = (digitalRead(busyPin) != HIGH);
+  _pendingPartialOut = false;
   _redRamSynced = false;
   return true;
 }
@@ -382,8 +384,10 @@ void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   (void)fb;
   if (!_pendingGrayBase) return;
   const bool seenLow = _pendingGrayBaseBusySeen;
+  const bool needsPartialOut = _pendingPartialOut;
   _pendingGrayBase = false;
   _pendingGrayBaseBusySeen = false;
+  _pendingPartialOut = false;
   if (seenLow) {
     // Pure polling wait until BUSY_N returns HIGH (no GPIO ISR).
     const int8_t busyPin = bus.pins().busy;
@@ -391,6 +395,9 @@ void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
     while (digitalRead(busyPin) != HIGH && millis() - t0 < 30000) delay(1);
   } else {
     bus.waitBusy(" X3_GRAY_BASE_DRF");
+  }
+  if (needsPartialOut) {
+    bus.cmd(CMD_PARTIAL_OUT);
   }
 }
 
@@ -431,6 +438,42 @@ void Uc8253X3Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, 
   loadBankCdi(bus, 0xA9, 0x07, _cfg.preBwMid);
   triggerRefresh(bus, /*turnOff=*/false);
   bus.cmd(CMD_PARTIAL_OUT);
+}
+
+bool Uc8253X3Driver::preconditionGrayscaleStart(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+  if (w == 0 || h == 0 || x >= _w || y >= _h) return false;
+  if (_inGrayscaleMode || !_redRamSynced || _grayState.lsbValid) return false;
+  const uint16_t xEndLogical = static_cast<uint16_t>(((x + w - 1) < (_w - 1)) ? (x + w - 1) : (_w - 1));
+  const uint16_t yEndLogical = static_cast<uint16_t>(((y + h - 1) < (_h - 1)) ? (y + h - 1) : (_h - 1));
+  const uint16_t xs = static_cast<uint16_t>(x & ~7u);
+  const uint16_t xe = static_cast<uint16_t>(xEndLogical | 7u);
+  const uint16_t gateYStart = static_cast<uint16_t>((_h - 1) - yEndLogical);
+  const uint16_t gateYEnd = static_cast<uint16_t>((_h - 1) - y);
+  const uint8_t win[9] = {static_cast<uint8_t>(xs >> 8),
+                          static_cast<uint8_t>(xs & 0xFF),
+                          static_cast<uint8_t>(xe >> 8),
+                          static_cast<uint8_t>(xe & 0xFF),
+                          static_cast<uint8_t>(gateYStart >> 8),
+                          static_cast<uint8_t>(gateYStart & 0xFF),
+                          static_cast<uint8_t>(gateYEnd >> 8),
+                          static_cast<uint8_t>(gateYEnd & 0xFF),
+                          0x01};
+  bus.cmd(CMD_PARTIAL_IN);
+  bus.cmdData(CMD_PARTIAL_WINDOW, win, 9);
+  loadBankCdi(bus, 0xA9, 0x07, _cfg.preBwMid);
+  if (!_isScreenOn) {
+    bus.cmd(CMD_POWER_ON);
+    bus.waitBusy(" X3_PON");
+    _isScreenOn = true;
+  }
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  const int8_t busyPin = bus.pins().busy;
+  const unsigned long t0 = millis();
+  while (digitalRead(busyPin) == HIGH && millis() - t0 < 100) delay(1);
+  _pendingGrayBase = true;
+  _pendingGrayBaseBusySeen = (digitalRead(busyPin) != HIGH);
+  _pendingPartialOut = true;
+  return true;
 }
 
 void Uc8253X3Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
@@ -611,6 +654,7 @@ void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _directGrayPass = false;
   _pendingGrayBase = false;
   _pendingGrayBaseBusySeen = false;
+  _pendingPartialOut = false;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3 power-down");

@@ -1183,6 +1183,12 @@ public:
     flashValue_ = value;
   }
   void clearFlash() { flashAction_ = NO_ACTION; }
+  // True while the tap flash targets this action/value. Components that take
+  // over the flash's look (KeyboardProps::flashStyle) use this to find the
+  // flashing element; stateFor() still decorates it with StateFocused.
+  bool isFlashing(const ActionId action, const int16_t value) const {
+    return flashAction_ != NO_ACTION && flashAction_ == action && flashValue_ == value;
+  }
 
 private:
   // Two generations of hit rects; building_ picks which one clear()/
@@ -1533,6 +1539,10 @@ public:
   State stateFor(ActionId action, int16_t value = 0,
                  State base = StateNormal) const {
     return interactions_.stateFor(action, value, base);
+  }
+
+  bool isFlashing(ActionId action, int16_t value) const {
+    return interactions_.isFlashing(action, value);
   }
 
   ActionEvent finish() { return interactions_.route(input_); }

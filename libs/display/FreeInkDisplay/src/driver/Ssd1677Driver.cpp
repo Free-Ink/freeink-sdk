@@ -154,10 +154,14 @@ static const Ssd1677Config& ssd1677StickyTextConfig() {
 // Ssd1677Luts.h). borderWaveformGray matches the X4's 0xC0 written alongside
 // that LUT.
 static const Ssd1677Config& ssd1677MetalioConfig() {
-  static const Ssd1677Config cfg = {
-      {0xAE, 0xC7, 0xC3, 0xC0, 0x80}, 0x02, 0x01, 0x6A, lut_grayscale_metalio,
-      0xF7, 0xFC, 0xD7, 0x01, 0x80, 0x01, 0xC0, false, true, true, true, true, true,
-      lut_factory_quality_metalio, lut_fast_metalio};
+  static const Ssd1677Config cfg = [] {
+    Ssd1677Config c = {
+        {0xAE, 0xC7, 0xC3, 0xC0, 0x80}, 0x02, 0x01, 0x6A, lut_grayscale_metalio,
+        0xF7, 0xFC, 0xD7, 0x01, 0x80, 0x01, 0xC0, false, true, true, true, true, true,
+        lut_factory_quality_metalio, lut_fast_metalio};
+    c.textAaLut = lut_metalio_text;
+    return c;
+  }();
   return cfg;
 }
 #endif

@@ -6,6 +6,7 @@
 #include <cstring>
 
 #include "../lut/Uc8279cA4Luts.h"
+#include "UcVcom.h"
 
 namespace freeink {
 namespace {
@@ -63,16 +64,16 @@ void Uc8279cA4Driver::hardwareReset(EpdBus& bus) {
 }
 
 void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
-  // Every session uses stock V1.0.3's power and VCOM_DC settings. With the
-  // earlier B/W rails (PWR 43 00 78 78 17), static screens fuzzed while idle on
-  // hardware at every B/W VCOM_DC tried (0x24, 0x26, 0x32), on different units.
+  // Every session uses stock V1.0.3's power settings and the panel's VCOM_DC
+  // (see begin()). With the earlier B/W rails (PWR 43 00 78 78 17), static
+  // screens fuzzed while idle on hardware at every B/W VCOM_DC tried (0x24,
+  // 0x26, 0x32), on different units.
   const uint8_t panel[] = {0x3f, 0x4a};
   const uint8_t power[] = {0x03, 0x00, 0x72, 0x72};
   const uint8_t booster[] = {0x25, 0x25, 0x3c};
   const uint8_t resolution[] = {0x03, 0x00, 0x02, 0x58};  // 768x600
   const uint8_t interval[] = {0x00, 0x00, 0x00, 0x00};
   const uint8_t powerOffSequence = 0x20;
-  const uint8_t vcom = 0x32;
   const uint8_t pll = 0x0f;
   const uint8_t tcon = 0x02;
 
@@ -80,7 +81,7 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
   bus.cmdData(CMD_POWER_OFF_SEQUENCE, &powerOffSequence, 1);
   bus.cmdData(CMD_POWER_SETTING, power, sizeof(power));
   bus.cmdData(CMD_BOOSTER_SOFT_START, booster, sizeof(booster));
-  bus.cmdData(CMD_VCOM_DC, &vcom, 1);
+  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
   bus.cmdData(CMD_PLL_CONTROL, &pll, 1);
   bus.cmdData(CMD_RESOLUTION, resolution, sizeof(resolution));
   bus.cmdData(CMD_GATE_SOURCE_SETTING, interval, sizeof(interval));
@@ -223,6 +224,10 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
   _basePending = false;
   hardwareReset(bus);
   initController(bus, Session::Bw);
+  // Stock writes a fixed 0x32, which left static pages fuzzing on later panel
+  // batches. The controller's auto-measure read 0x39-0x3C on one such unit.
+  _vcom = ucMeasuredVcomDc(bus, DEFAULT_VCOM_DC);
+  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
   _firstRefreshPending = true;
 }
 

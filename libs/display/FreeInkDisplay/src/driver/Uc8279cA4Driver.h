@@ -100,6 +100,10 @@ class Uc8279cA4Driver : public PanelDriver {
   // paint. The first frame is driven to its inverse, then to the target with
   // DTM1 = inverse, so every pixel swings both ways under the full LUT.
   bool _firstRefreshPending = false;
+  // VCOM_DC for every session, set in begin(). The default is used when
+  // auto-measure fails.
+  static constexpr uint8_t DEFAULT_VCOM_DC = 0x3b;
+  uint8_t _vcom = DEFAULT_VCOM_DC;
   uint8_t* _grayLsb = nullptr;
   uint8_t* _grayMsb = nullptr;
   // The overlay base (bit 1 = white): stashed undisplayed by beginGrayscale(),

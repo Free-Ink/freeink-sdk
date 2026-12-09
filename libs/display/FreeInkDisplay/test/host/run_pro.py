@@ -38,6 +38,7 @@ uint8_t ucMeasuredVcomDc(EpdBus&, uint8_t fallback) { return fallback; }
         command = [os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
                    "-Wno-unused-parameter", "-Wno-unused-function", "-DBOARD_HAS_PSRAM=1",
                    "-DARDUINO=1", "-DFREEINK_DEVICE_METALIO_EINK4=1", "-DFREEINK_DEVICE_ONEPAGE=1",
+                   "-DFREEINK_DEVICE_WS397=1",
                    "-I"+str(root), "-I"+str(root / "include")]
         if single:
             command += ["-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1"]
@@ -48,6 +49,7 @@ uint8_t ucMeasuredVcomDc(EpdBus&, uint8_t fallback) { return fallback; }
         subprocess.run([str(exe), "sticky"], check=True)
         subprocess.run([str(exe), "metalio"], check=True)
         subprocess.run([str(exe), "onepage"], check=True)
+        subprocess.run([str(exe), "ws397"], check=True)
 
     # Header-check every concrete driver against the shared identity contract.
     # The IT8951 header only needs a declaration for its owned Arduino SPI reference.

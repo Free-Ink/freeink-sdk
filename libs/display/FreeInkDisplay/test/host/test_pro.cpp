@@ -1551,7 +1551,82 @@ static void testTextVcom() {
   assert(TextPagePolicy::textVcom(0x3c) == 0x1c);
 }
 
+static void testWs397() {
+  BoardConfig::ACTIVE.board = BoardConfig::Board::WsEpaper397;
+  auto& driver = static_cast<Ssd1677Driver&>(ssd1677Driver());
+  assert(driver._cfg.halfSeqOverride == 0xD7);
+  assert(driver._cfg.halfRefreshTemp == 0x6A);
+  assert(driver._cfg.grayPowerUpFirst && driver._cfg.grayPowerDownAfter);
+  assert(driver.grayscaleCapabilities(GrayscaleMode::Absolute).supported());
+
+  FreeInkDisplay display(1, 2, 3, 4, 5, 6);
+  display._driver = &driver;
+  display.begin();
+  const auto bw = frame(33), lsb = frame(14), msb = frame(29);
+  std::memcpy(display.getFrameBuffer(), bw.data(), bw.size());
+
+  // First paint promotes FAST to WS397's vendor fast-clean HALF (0x1A=0x6A, 0x22=0xD7).
+  display._bus.clear();
+  display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+  assert(lastRegister(display._bus, 0x1A) == 0x6A);
+  assert(lastRegister(display._bus, 0x22) == 0xD7);
+  assert(lastRegister(display._bus, 0x3C) == 0x01);
+  assert(!driver._isScreenOn);
+
+  // Warm FAST uses 0xFF/0x80; explicit HALF uses 0xD7/0x6A/0x01; FULL keeps 0xF7/0x01.
+  display._bus.clear();
+  display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+  assert(lastRegister(display._bus, 0x22) == 0xFF);
+  assert(lastRegister(display._bus, 0x3C) == 0x80);
+  assert(!driver._isScreenOn);
+
+  display._bus.clear();
+  display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+  assert(lastRegister(display._bus, 0x1A) == 0x6A);
+  assert(lastRegister(display._bus, 0x22) == 0xD7);
+  assert(lastRegister(display._bus, 0x3C) == 0x01);
+
+  display._bus.clear();
+  display.displayBuffer(FreeInkDisplay::FULL_REFRESH);
+  assert(lastRegister(display._bus, 0x22) == 0xF7);
+  assert(lastRegister(display._bus, 0x3C) == 0x01);
+
+  // Overlay gray pass powers up first (0xC0) and powers down (0xCF) even with turnOff=false.
+  display._bus.clear();
+  driver.displayGray(display._bus, bw.data(), false, nullptr, false);
+  std::vector<uint8_t> activations;
+  for (const auto& w : display._bus.writes)
+    if (w.command == 0x22) activations.push_back(w.bytes.at(0));
+  assert((activations == std::vector<uint8_t>{0xC0, 0xCF}));
+  assert(!driver._isScreenOn);
+
+  // Absolute gray pass also powers down via powerOffController() when turnOff=false,
+  // and subsequent FAST promotes to HALF (0xD7/0x6A) to clear grayscale.
+  display._bus.clear();
+  assert(display.displayGrayscaleBase(GrayscaleMode::Absolute));
+  display.copyGrayscaleBuffers(lsb.data(), msb.data());
+  display._bus.clear();
+  display.displayGrayBuffer(false);
+  activations.clear();
+  for (const auto& w : display._bus.writes)
+    if (w.command == 0x22) activations.push_back(w.bytes.at(0));
+  assert((activations == std::vector<uint8_t>{0xCC, 0x03}));
+  assert(!driver._isScreenOn && driver._needsGrayClear);
+
+  display.cleanupGrayscaleBuffers(bw.data());
+  display._bus.clear();
+  display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+  assert(lastRegister(display._bus, 0x1A) == 0x6A);
+  assert(lastRegister(display._bus, 0x22) == 0xD7);
+  display.releaseBuffers();
+}
+
 int main(int argc, char** argv) {
+  if (argc > 1 && std::strcmp(argv[1], "ws397") == 0) {
+    testWs397();
+    std::puts("WS397 fast-clean HALF and grayscale power-down passed");
+    return 0;
+  }
   if (argc > 1 && std::strcmp(argv[1], "onepage") == 0) {
     testOnePage();
     std::puts("OnePage Osptek init, partial refresh, power state and grayscale cleanup passed");

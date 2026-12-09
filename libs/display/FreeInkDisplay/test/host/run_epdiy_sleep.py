@@ -14,6 +14,8 @@ code=r"""
 #include <cstdio>
 #include <string>
 using EpdWaveform=int;
+// The sliced namespace block references the epdiy geometry rect.
+struct EpdRect { int x; int y; int width; int height; };
 enum class RefreshMode {Full,Half,Fast};
 static int MY_WAVEFORM,fastWave,shortDWave;
 static int lastMode;
@@ -57,6 +59,7 @@ static void epd_hl_waveform(Hl*,const EpdWaveform* wave){selected=wave;}
 static EpdDrawError epd_hl_update_screen_full(Hl*,int,int){assert(selected==&MY_WAVEFORM);calls+='D';return drawError;}
 static EpdDrawError epd_hl_update_screen(Hl*,int mode,int){calls+='D';lastMode=mode;return drawError;}
 static EpdDrawError epd_hl_update_screen_from_white(Hl*,int,int){assert(selected==&MY_WAVEFORM);calls+='R';return drawError;}
+static EpdDrawError epd_hl_update_window(Hl*,int mode,int,EpdRect){calls+='W';lastMode=mode;return drawError;}
 static EpdDrawError epd_clear_once_checked(){calls+='C';return clearError;}
 static int epd_last_leading_skip(){return 0;}
 static int epd_last_trailing_skip(){return 0;}

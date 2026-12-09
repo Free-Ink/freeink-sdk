@@ -113,6 +113,11 @@ libs/display/epdiy`.
 | Grayscale overlay | Two extra grey levels (EPDiy levels 3 and 5) written into the front buffer, drawn with GC16 on the changed pixels |
 | 16-level image | `displayGray16Image()`: GC16 on every pixel, or on the changed pixels when `fast` |
 
+Windowed 16-level refreshes (`displayGray16ImageWindowAsync()`) scan only the
+window's rows and always run the short DU table; they never escalate to GC16
+by change fraction, so they suit small interactive edits (the keyboard's
+key-flash clear) rather than large regions.
+
 `begin()` does not touch the glass. The first frame after it drives every pixel
 whatever the consumer requests: a differential first frame never drives pixels
 that stay white, which left a ghost of the sleep image. A Fast

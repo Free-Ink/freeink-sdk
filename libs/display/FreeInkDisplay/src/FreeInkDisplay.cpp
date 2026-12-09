@@ -1075,6 +1075,35 @@ bool FreeInkDisplay::displayGray16ImageAsync(const uint8_t* levels, bool turnOff
   return consumed;
 }
 
+bool FreeInkDisplay::supportsGray16ImageWindow() const {
+  return _driver && supportsGray16Image() && _driver->supportsGray16ImageWindow();
+}
+
+bool FreeInkDisplay::displayGray16ImageWindowAsync(const uint8_t* levels, uint16_t x, uint16_t y, uint16_t w,
+                                                   uint16_t h, bool fast) {
+  if (!levels || !supportsGray16Image() || !_driver->supportsGray16ImageWindow()) return false;
+  // Inverted output re-reads the image after returning, and a pending
+  // polarity flip must drive every pixel on its next pass — a window drives
+  // only its rows. Keep both on the caller's full path, like
+  // displayGray16ImageAsync does.
+  if (!_driver->supportsAsyncDisplay() || _inverted || _inversionDirty) return false;
+  cancelGrayscalePass();
+  _grayPassFailed = false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  // As after any gray pass, no stored B/W baseline matches the glass.
+  _shadowValid = false;
+  _redRamSynced = false;
+  // The driver consumes the window's rows into its own frame state before
+  // returning, so the caller may rebuild them immediately.
+  bool consumed = false;
+  const bool deferred = _driver->displayGray16ImageWindowStart(_bus, levels, /*turnOffScreen=*/false, fast, x, y, w, h, &consumed);
+  if (deferred) _refreshPending = true;
+  // True when the window is on the glass or headed there; false means the
+  // caller should take its full-frame path.
+  return consumed;
+}
+
 bool FreeInkDisplay::setGray16Levels(const uint8_t (*paths)[3]) {
   if (!_driver || !_driver->supportsGray16Image()) return false;
   cancelGrayscalePass();

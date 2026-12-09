@@ -19,6 +19,10 @@ code=r'''
 #include <cstring>
 #include <string>
 struct EpdBus {};
+// The window planners and the gray16 window start slice below reference the
+// epdiy geometry types; mirror the real definitions (epdiy.h, PanelDriver.h).
+struct EpdRect { int x; int y; int width; int height; };
+struct PanelGeometry { uint16_t width; uint16_t height; uint16_t widthBytes; uint32_t bufferSize; };
 enum class RefreshMode {Full,Half,Fast};
 using EpdWaveform=int;
 static int MY_WAVEFORM,fastWave,shortDWave,tunedWave;
@@ -57,6 +61,7 @@ static constexpr int MODE_GC16=0,MODE_DU=1;
 static EpdDrawError epd_hl_update_screen(void*,int mode,int){calls+='D';lastMode=mode;return drawError;}
 static EpdDrawError epd_hl_update_screen_full(void*,int mode,int){calls+='F';lastMode=mode;return drawError;}
 static EpdDrawError epd_hl_update_screen_from_white(void*,int mode,int){assert(selected);calls+='R';lastMode=mode;return drawError;}
+static EpdDrawError epd_hl_update_window(void*,int mode,int,EpdRect){calls+='W';lastMode=mode;return drawError;}
 static EpdDrawError epd_clear_once_checked(){calls+='C';return EPD_DRAW_SUCCESS;}
 static int epd_last_leading_skip(){return 0;}
 static int epd_last_trailing_skip(){return 0;}
@@ -90,13 +95,15 @@ static BaseType_t xTaskCreatePinnedToCore(void(*)(void*),const char*,int,void*,U
 static SemaphoreHandle_t g_powerLock=(void*)1;  // mutex: take always succeeds on the host
 struct Geometry {uint32_t bufferSize;};
 struct EpdiyDriver {
- Geometry geometry() const {return {16};}
+ PanelGeometry geometry() const {return {16,8,8,16};}
  bool supportsAsyncDisplay() const;
  void display(EpdBus&,const uint8_t*,const uint8_t*,RefreshMode,bool);
  bool displayStart(EpdBus&,const uint8_t*,const uint8_t*,RefreshMode,bool);
  void displayFinish(EpdBus&,const uint8_t*);
  bool displayGray16Image(EpdBus&,const uint8_t*,bool,bool);
  bool displayGray16ImageStart(EpdBus&,const uint8_t*,bool,bool,bool*);
+ bool supportsGray16ImageWindow() const;
+ bool displayGray16ImageWindowStart(EpdBus&,const uint8_t*,bool,bool,uint16_t,uint16_t,uint16_t,uint16_t,bool*);
 };
 static EpdiyDriver& epdiyDriver(){static EpdiyDriver d;return d;}
 '''+ns+source[a:b]+gray+r'''
@@ -220,6 +227,69 @@ int main() {
  assert(driver.displayGray16ImageStart(bus,queued,true,true,&consumed));
  assert(consumed && calls=="" && g_passInFlight && g_queuedDraw==Draw::Tuned && !g_queuedGrayApprox);
  completeQueuedPass();g_tuned=false;
+ // Windowed gray16 start: a compact window queues a DU pass like the full
+ // gray start, consumed on queue, and drives only the window's rows (W).
+ taskCreateOk=1;g_passTask=0;g_passInFlight=false;
+ uint8_t window[64];memset(window,0x00,sizeof(window));memset(frontFb,0xFF,sizeof(frontFb));  // all-white glass
+ window[40]=0xFF;  // one black byte inside the window's rows (4..7)
+ calls.clear();consumed=false;
+ assert(driver.supportsGray16ImageWindow());
+ assert(driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && calls=="" && g_passInFlight && g_queuedDraw==Draw::Du && !g_queuedGrayApprox);
+ completeQueuedPass();
+ // A windowed gray clear whose diff carries grey targets must drive the
+ // exact calibration pass when tuned and the grey is a real part of the edit
+ // (a key's rings and labels): Du would snap that chrome to black/white and
+ // leave it there, since no whole-panel pass runs mid-typing to converge it.
+ // Pure black/white diffs keep the fast Du, and so does a mostly
+ // black/white edit with a handful of grey anti-aliasing bytes (a key flash
+ // clearing back to rest): the tuned window mostly exists to converge the
+ // big black/white part, which Du converges faster and better.
+ taskCreateOk=1;g_passTask=0;g_passInFlight=false;g_tuned=true;
+ memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
+ window[40]=0x21;  // a gray byte changes inside the window's rows (4..7)
+ calls.clear();consumed=false;
+ assert(driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && calls=="" && g_passInFlight && g_queuedDraw==Draw::Tuned && !g_queuedGrayApprox);
+ completeQueuedPass();
+ memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
+ window[40]=0xFF;  // pure black byte: no grey targets, keep Du
+ calls.clear();consumed=false;
+ assert(driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && g_queuedDraw==Draw::Du && !g_queuedGrayApprox);
+ completeQueuedPass();
+ // Light-grey window: one anti-aliasing byte inside a mostly black/white
+ // edit takes the Du pass (the key-flash expiry shape).
+ memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
+ for (int i=32;i<63;++i) window[i]=0xFF;  // 31 black bytes change
+ window[63]=0x21;  // one gray byte rides along
+ calls.clear();consumed=false;
+ assert(driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && g_queuedDraw==Draw::Du && g_queuedGrayApprox);
+ completeQueuedPass();
+ // Inline (no worker): the tuned window drives GC16 on just its rows.
+ taskCreateOk=0;g_passTask=0;g_passInFlight=false;
+ memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
+ window[40]=0x21;calls.clear();consumed=false;
+ assert(!driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && calls=="W" && lastMode==MODE_GC16 && selected==&tunedWave);
+ // Inline light-grey window: the Du pass that snaps the lone grey byte
+ // records the approximation panel-wide, so a later converged whole-panel
+ // request redraws the snapped rows instead of skipping.
+ memset(frontFb,0xFF,sizeof(frontFb));memset(window,0x00,sizeof(window));
+ for (int i=32;i<63;++i) window[i]=0xFF;  // 31 black bytes change
+ window[63]=0x21;  // one gray byte rides along, below the tuned ratio
+ calls.clear();consumed=false;g_grayApprox=false;
+ assert(!driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed));
+ assert(consumed && calls=="W" && lastMode==MODE_DU && selected==&shortDWave && g_grayApprox);
+ g_grayApprox=false;
+ g_tuned=false;
+ // A windowed pass that fails inline reports consumed=false so the facade can fall back.
+ taskCreateOk=0;g_passTask=0;g_passInFlight=false;
+ calls.clear();consumed=false;drawError=FAILED;window[41]=0xFF;g_resyncPending=false;
+ assert(!driver.displayGray16ImageWindowStart(bus,window,true,true,0,4,16,4,&consumed) && !consumed);
+ assert(g_resyncPending);  // half-driven rows force the next whole-panel request to redraw
+ drawError=EPD_DRAW_SUCCESS;g_resyncPending=false;
  puts("EPDiy refresh policy: DU small changes, deferred start/finish, gray16 snap convergence, thresholds and cleanup passed");
 }
 '''

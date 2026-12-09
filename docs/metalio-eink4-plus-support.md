@@ -114,9 +114,11 @@ libs/display/epdiy`.
 | 16-level image | `displayGray16Image()`: GC16 on every pixel, or on the changed pixels when `fast` |
 
 Windowed 16-level refreshes (`displayGray16ImageWindowAsync()`) scan only the
-window's rows and always run the short DU table; they never escalate to GC16
-by change fraction, so they suit small interactive edits (the keyboard's
-key-flash clear) rather than large regions.
+window's rows and never escalate to GC16 by change fraction. With a
+calibration table installed, grey-heavy diffs drive the exact Tuned table on
+the window's rows, while diffs that are mostly black/white (a few
+anti-aliasing grey bytes aside) keep the short DU table; they suit small
+interactive edits rather than large regions.
 
 `begin()` does not touch the glass. The first frame after it drives every pixel
 whatever the consumer requests: a differential first frame never drives pixels

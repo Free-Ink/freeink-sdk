@@ -241,6 +241,10 @@ class PanelDriver {
     (void)ctx;
   }
   virtual void skipInitialResync() {}
+  // One-shot hint consumed by begin(): skip the controller's initial white
+  // DTM1/DTM2 RAM fill when the caller is about to overwrite both planes with
+  // a verified Quick Resume baseline via cleanupGrayscaleBuffers().
+  virtual void setSkipInitPlaneFill(bool skip) { (void)skip; }
   // Content-polarity hint: true while the facade is rendering inverted (dark
   // background) frames. Differential drivers idle unchanged pixels, so on a
   // dark background the residue of every white->black transition parks in the

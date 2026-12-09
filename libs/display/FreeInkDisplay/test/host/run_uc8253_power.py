@@ -125,6 +125,22 @@ int main() {
  const auto before = bus.refreshes;
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
  assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
+ // Deferred grayscale base: polling finish (zero interrupt waits), falls back when unsynced.
+ assert(d.supportsDeferredGrayscaleBase());
+ d.cleanupGrayscaleBuffers(bus, fb.data());
+ const auto beforeDeferred = bus.refreshes;
+ assert(d.displayGrayscaleBaseStart(bus, fb.data(), freeink::RefreshMode::Fast, false));
+ assert(bus.refreshes == beforeDeferred + 1 && bus.interruptWaits == 0);
+ d.displayFinish(bus, fb.data());
+ assert(bus.interruptWaits == 0);
+ // One-shot skipInitPlaneFill skips the 104 KB white-fill in begin(), then resets.
+ bus.oldPlane.clear();
+ bus.newPlane.clear();
+ d.setSkipInitPlaneFill(true);
+ d.begin(bus);
+ assert(bus.oldPlane.empty() && bus.newPlane.empty());
+ d.begin(bus);
+ assert(bus.oldPlane.size() == fb.size() && bus.newPlane.size() == fb.size());
  std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
 }
 """)

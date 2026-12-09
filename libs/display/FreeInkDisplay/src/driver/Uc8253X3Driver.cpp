@@ -148,10 +148,14 @@ void Uc8253X3Driver::initController(EpdBus& bus) {
 
   // UC8253 has no auto-write RAM clear (unlike SSD1677); fill both planes white
   // so the first differential refresh diffs against white, not stale content.
-  bus.fillPlane(CMD_DTM1, 0xFF, _h, _wb);
-  bus.cmd(CMD_DATA_STOP);
-  bus.fillPlane(CMD_DTM2, 0xFF, _h, _wb);
-  bus.cmd(CMD_DATA_STOP);
+  // Skip this 104 KB SPI fill on verified Quick Resume wakes where the caller
+  // immediately overwrites both DTM2 and DTM1 via cleanupGrayscaleBuffers().
+  if (!_skipInitPlaneFill) {
+    bus.fillPlane(CMD_DTM1, 0xFF, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+    bus.fillPlane(CMD_DTM2, 0xFF, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+  }
 
   _isScreenOn = false;
 }
@@ -167,7 +171,10 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayOnPanel = false;
+  _pendingGrayBase = false;
+  _pendingGrayBaseBusySeen = false;
   initController(bus);
+  _skipInitPlaneFill = false;
 }
 
 void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
@@ -344,6 +351,47 @@ void Uc8253X3Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
   bus.sendPlaneFlipped(CMD_DTM1, fb, _h, _wb);
   bus.cmd(CMD_DATA_STOP);
   _redRamSynced = true;
+}
+
+bool Uc8253X3Driver::displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
+  if (turnOff || _inGrayscaleMode || !_redRamSynced || _grayState.lsbValid || _forceFullSyncNext ||
+      _initialFullSyncsRemaining > 0) {
+    displayGrayscaleBase(bus, fb, fallback, turnOff);
+    return false;
+  }
+  _absoluteInput = false;
+  _directGrayPass = false;
+  bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
+  loadBankCdi(bus, 0xA9, 0x07, _cfg.preBwMid);
+  if (!_isScreenOn) {
+    bus.cmd(CMD_POWER_ON);
+    bus.waitBusy(" X3_PON");
+    _isScreenOn = true;
+  }
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  const int8_t busyPin = bus.pins().busy;
+  const unsigned long t0 = millis();
+  while (digitalRead(busyPin) == HIGH && millis() - t0 < 100) delay(1);
+  _pendingGrayBase = true;
+  _pendingGrayBaseBusySeen = (digitalRead(busyPin) != HIGH);
+  _redRamSynced = false;
+  return true;
+}
+
+void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  (void)fb;
+  if (!_pendingGrayBase) return;
+  const bool seenLow = _pendingGrayBaseBusySeen;
+  _pendingGrayBase = false;
+  _pendingGrayBaseBusySeen = false;
+  if (seenLow) {
+    // Pure polling wait until BUSY_N returns HIGH (no GPIO ISR).
+    const int8_t busyPin = bus.pins().busy;
+    const unsigned long t0 = millis();
+    while (digitalRead(busyPin) != HIGH && millis() - t0 < 30000) delay(1);
+  } else {
+    bus.waitBusy(" X3_GRAY_BASE_DRF");
+  }
 }
 
 void Uc8253X3Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
@@ -561,6 +609,8 @@ void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _grayState = {};
   _absoluteInput = false;
   _directGrayPass = false;
+  _pendingGrayBase = false;
+  _pendingGrayBaseBusySeen = false;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3 power-down");

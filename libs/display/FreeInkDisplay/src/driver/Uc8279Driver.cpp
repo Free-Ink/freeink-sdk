@@ -112,6 +112,9 @@ void Uc8279Driver::initController(EpdBus& bus) {
 void Uc8279Driver::begin(EpdBus& bus) {
   _directGrayOnPanel = false;
   _directGrayPass = false;
+  _pendingRefresh = false;
+  _pendingGrayBase = false;
+  _pendingGrayBaseBusySeen = false;
   bus.reset(50);
   _forceFullSyncNext = false;
   initController(bus);
@@ -182,6 +185,8 @@ bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
     while (digitalRead(busyPin) == HIGH && millis() - t0 < 50) delay(1);
   }
   _pendingTurnOff = turnOff;
+  _pendingGrayBase = false;
+  _pendingGrayBaseBusySeen = false;
   _pendingRefresh = true;
   return true;
 }
@@ -189,6 +194,22 @@ bool Uc8279Driver::displayStart(EpdBus &bus, const uint8_t *fb,
 void Uc8279Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   if (!_pendingRefresh) return;
   _pendingRefresh = false;
+
+  if (_pendingGrayBase) {
+    const bool seenLow = _pendingGrayBaseBusySeen;
+    _pendingGrayBase = false;
+    _pendingGrayBaseBusySeen = false;
+    if (seenLow) {
+      // Pure polling wait until BUSY_N returns HIGH (no GPIO ISR).
+      const int8_t busyPin = bus.pins().busy;
+      const unsigned long t0 = millis();
+      while (digitalRead(busyPin) != HIGH && millis() - t0 < 30000) delay(1);
+    } else {
+      bus.waitBusy(" 8279_gray_DRF");
+    }
+    bus.cmd(CMD_PARTIAL_OUT);
+    return;
+  }
 
   bus.waitRefreshComplete(" 8279_DRF");
   bus.cmd(CMD_VCOM_DATA_INTERVAL);  // restore the later-refresh CDI (border hold)
@@ -234,6 +255,9 @@ void Uc8279Driver::deepSleep(EpdBus& bus) {
   _directGrayOnPanel = false;
   _directGrayPass = false;
   _lsbValid = false;
+  _pendingRefresh = false;
+  _pendingGrayBase = false;
+  _pendingGrayBaseBusySeen = false;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8279 power-down");
@@ -385,6 +409,38 @@ void Uc8279Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshM
   bus.cmd(CMD_DATA_STOP);
   bus.cmd(CMD_PARTIAL_OUT);
   _oldPlaneValid = true;
+}
+
+bool Uc8279Driver::displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
+  if (turnOff || _inGrayscaleMode || !_oldPlaneValid || _lsbValid || _forceFullSyncNext ||
+      _initialFullsRemaining > 0) {
+    displayGrayscaleBase(bus, fb, fallback, turnOff);
+    return false;
+  }
+  grayWindowIn(bus);
+  bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
+  bus.cmd(CMD_DATA_STOP);
+  bus.cmd(CMD_VCOM_DATA_INTERVAL);
+  bus.data(kUc8279X3_CdiLater);
+  bus.cmd(CMD_CCSET);
+  bus.data(kUc8279X3_AaPreE0);
+  bus.cmd(CMD_TSSET);
+  bus.data(kUc8279X3_AaPreE5);
+  loadBank(bus, kUc8279X3_XtfPreBwMid);
+  if (!_isScreenOn) {
+    bus.cmd(CMD_POWER_ON);
+    bus.waitBusy(" 8279_gray_PON");
+    _isScreenOn = true;
+  }
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  const int8_t busyPin = bus.pins().busy;
+  const unsigned long t0 = millis();
+  while (digitalRead(busyPin) == HIGH && millis() - t0 < 100) delay(1);
+  _oldPlaneValid = false;
+  _pendingGrayBase = true;
+  _pendingGrayBaseBusySeen = (digitalRead(busyPin) != HIGH);
+  _pendingRefresh = true;
+  return true;
 }
 
 void Uc8279Driver::preconditionGrayscale(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h) {

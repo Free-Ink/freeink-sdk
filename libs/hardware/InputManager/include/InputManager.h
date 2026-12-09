@@ -411,6 +411,13 @@ class InputManager {
   std::atomic<bool> touchQueueOverflow{false};
   std::atomic<uint32_t> touchGeneration{0};
   std::atomic<uint32_t> lastCapturedContactAt{0};
+  // The Plus's expander keys (pressed-bits mask, 0 = none), mirrored by the
+  // touch sampler task every PLUS_KEY_POLL_MS. update()/power-key queries read
+  // this instead of the I2C bus so a stalled transfer cannot block input
+  // routing; the direct read remains as the fallback when no sampler runs.
+  std::atomic<uint16_t> polledPlusKeys{0};
+  uint32_t plusKeysPolledAt = 0;
+  static constexpr uint32_t PLUS_KEY_POLL_MS = 50;
   uint32_t bufferedTouchAt = 0;
   bool bufferedTouchWaitRelease = false;
   uint32_t bufferedTouchWaitSince = 0;
@@ -418,6 +425,7 @@ class InputManager {
   uint8_t bufferedPageButtons = 0;
   static void bufferedTouchTask(void* self);
   void captureTouchSample();
+  void pollPlusExpanderKeys();
   uint8_t serviceBufferedTouch();
 #endif
   void processCst816s(unsigned long now, const uint8_t* data, bool ok);

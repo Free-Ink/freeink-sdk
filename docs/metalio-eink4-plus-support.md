@@ -282,6 +282,10 @@ for this board.
 After `begin()`, Metalio consumers can call `beginBufferedTouch()` and keep
 calling `update()` and the existing gesture queries on their main thread.
 The SDK task polls the controller every 10 ms through the shared I2C lock;
+on the Plus it also mirrors the expander keys every 50 ms
+(`PLUS_KEY_POLL_MS`), so `update()` and the power-key queries read the
+mirrored mask instead of touching the bus — a stalled transfer then delays
+the mirror instead of blocking input routing.
 only the main thread decodes gestures. Capture timestamps, rather than replay
 time, determine tap/hold/swipe duration. Downstream gesture timers (such as
 HOME double-tap classification) must use `touchFrameTime()` rather than

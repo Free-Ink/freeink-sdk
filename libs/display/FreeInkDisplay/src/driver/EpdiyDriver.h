@@ -37,6 +37,12 @@ class EpdiyDriver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  // Deferred split: the frame is expanded into EPDiy's own front buffer inline
+  // and the waveform pass runs on a pinned worker task, so the caller stays
+  // responsive; displayFinish() drains it. True when a pass is in flight.
+  bool supportsAsyncDisplay() const override;
+  bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
 
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode != GrayscaleMode::Overlay) return {};
@@ -57,6 +63,7 @@ class EpdiyDriver : public PanelDriver {
   // fast drives the changed pixels; otherwise every pixel (as Half).
   bool supportsGray16Image() const override { return true; }
   bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false) override;
+  bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, bool* consumed) override;
   // Calibration. paths[l] = {frames toward black from white, frames back
   // toward white after them, frames toward white that clear the level};
   // paths[0] (white) holds the top-up for unchanged pixels instead: its first

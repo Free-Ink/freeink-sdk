@@ -9,6 +9,66 @@
 
 namespace freeink {
 
+// Which pixels a one-pass text page holds (codes 10 = hold, no drive).
+//   Normal:    white that stays white, unless the charge map marks it hot.
+//   HoldBlack: as Normal, and black that stays black.
+//   Periodic:  white that stays white, hot or not; black is driven.
+//   Clean:     nothing holds.
+enum class TextPass : uint8_t { Normal, HoldBlack, Periodic, Clean };
+
+// Which one-pass waveform the next text page uses, as stock firmware
+// 26120701 picks it: the clean pass when a full refresh was asked for with
+// the page known, the first-page waveform after an OTP GC, the periodic one
+// every fourth page and after a clean pass, otherwise the normal one.
+class TextPagePolicy {
+ public:
+  enum class Page : uint8_t { Normal, First, Periodic, Clean };
+  Page next() const {
+    if (_cleanNext) return Page::Clean;
+    if (_afterGc) return Page::First;
+    if (_afterClean || _pages >= 3) return Page::Periodic;
+    return Page::Normal;
+  }
+  void requestClean() { _cleanNext = true; }
+  void gcDone() { _afterGc = true; }
+  void shown(Page page) {
+    _pages = page == Page::Normal ? static_cast<uint8_t>(_pages < 0xff ? _pages + 1 : 0xff) : 0;
+    _afterClean = page == Page::Clean;
+    _cleanNext = _afterGc = false;
+  }
+  void reset() { *this = TextPagePolicy(); }
+  static TextPass pass(Page page) {
+    return page == Page::Clean ? TextPass::Clean : page == Page::Periodic ? TextPass::Periodic : TextPass::HoldBlack;
+  }
+  // First and clean pages run at the default VCOM_DC, the others lower.
+  static bool defaultVcom(Page page) { return page == Page::First || page == Page::Clean; }
+  // The lower VCOM_DC for the other pages, from the default one, as stock
+  // firmware 26120701 derives it (0x14 gives 0x04).
+  static uint8_t textVcom(uint8_t vcom) {
+    return vcom >= 0x29 ? static_cast<uint8_t>(vcom - 0x20) : vcom > 0x10 ? static_cast<uint8_t>(vcom - 0x10) : 0;
+  }
+
+ private:
+  uint8_t _pages = 0;
+  bool _cleanNext = false, _afterClean = false, _afterGc = false;
+};
+
+// Charge-map doses (black, gray, hold, white) of a 245-byte one-pass profile,
+// computed as stock firmware 26120701 does: for each row, the first phase of
+// every group, frames x repeat x AB repeat, black positive.
+inline void textProfileDoses(const uint8_t* profile, int doses[4]) {
+  for (unsigned code = 0; code < 4; ++code) {
+    const uint8_t* row = profile + 49 * (4 - code);  // rows 0x21..0x24 = white, hold, gray, black
+    int dose = 0;
+    for (unsigned g = 0; g < 7; ++g, row += 7) {
+      const int frames = row[5] * (row[1] & 0x3f);
+      const unsigned level = row[1] >> 6;
+      dose += row[0] * (level == 1 ? frames : level == 2 ? -frames : 0);
+    }
+    doses[code] = dose;  // code 0 = black (row 0x24) ... 3 = white (row 0x21)
+  }
+}
+
 // Full-target text path: black, one AA gray, and charge-aware white.
 class X4ProTextAa {
 public:
@@ -18,8 +78,8 @@ public:
   X4ProTextAa &operator=(const X4ProTextAa &) = delete;
 
   // Sized to the panel: one 1bpp plane is widthBytes x height bytes; the
-  // helper holds 13 of them (three planes, an ink plane, a byte per pixel and
-  // the hot mask).
+  // helper holds 15 of them (three planes, an ink plane, a byte per pixel, the
+  // hot mask, and the shown page's white and black for non-Normal passes).
   void allocate(bool enabled, uint16_t widthBytes, uint16_t height) {
     const uint32_t size = static_cast<uint32_t>(widthBytes) * height;
     if (size != _size) {
@@ -33,7 +93,7 @@ public:
 #if defined(BOARD_HAS_PSRAM)
     if (_enabled && !_storage)
       _storage = static_cast<uint8_t *>(
-          heap_caps_malloc(size * 13, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+          heap_caps_malloc(size * PLANES, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
 #endif
     invalidate();
   }
@@ -56,7 +116,7 @@ public:
   // begin() and stage() keep it; beginWindow() changes it before its upload.
   const uint8_t *ink() const { return _storage + _size * 3; }
   void invalidate() {
-    _active = _onPanel = _history = _chargeValid = false;
+    _active = _onPanel = _history = _chargeValid = _paged = _pageValid = false;
     _window = {};
     _median = 0;
     _rows[0] = _rows[1] = 0;
@@ -127,10 +187,12 @@ public:
     for (uint32_t i = 0; i < _size; ++i) output[i] = low()[i] & ~high()[i];
   }
 
-  bool compose() {
+  bool compose(TextPass pass = TextPass::Normal) {
     if (_window.endRow != 0) return _active;
     if (!_active || _failed || _rows[0] != _h || _rows[1] != _h)
       return false;
+    _paged = false;
+    if (pass != TextPass::Normal && !_holdGray) return composePass(pass);
     auto *lo = _storage + _size;
     auto *hi = _storage + _size * 2;
     const auto *ink = _storage + _size * 3;
@@ -177,10 +239,16 @@ public:
     for (uint32_t i = 0; i < _size; ++i) {
       const auto lo = low()[i], hi = high()[i];
       if (_window.endRow == 0) {
-        ink[i] = ~hi;
-        // The B/W baseline treats gray as white, while ink includes gray.
-        // Together they distinguish gray from both solid colors in later windows.
-        _storage[i] = hi | lo;
+        if (_paged) {
+          // Held black is coded like held white: take the page from compose().
+          ink[i] = static_cast<uint8_t>(~_storage[_size * 13 + i]);
+          _storage[i] = static_cast<uint8_t>(~_storage[_size * 14 + i]);
+        } else {
+          ink[i] = ~hi;
+          // The B/W baseline treats gray as white, while ink includes gray.
+          // Together they distinguish gray from both solid colors in later windows.
+          _storage[i] = hi | lo;
+        }
       } else {
         whitePlane[i] = ~ink[i];  // B/W cleanup needs the whole shown baseline.
       }
@@ -237,9 +305,40 @@ public:
     }
     _active = false;
     _history = _chargeValid = _onPanel = true;
+    _pageValid = _paged;
   }
 
 private:
+  static constexpr uint32_t PLANES = 15;
+
+  // compose() for the non-Normal passes. Codes (high, low): 00 black,
+  // 01 gray, 10 hold, 11 white.
+  bool composePass(TextPass pass) {
+    auto* lo = _storage + _size;
+    auto* hi = _storage + _size * 2;
+    const auto* ink = _storage + _size * 3;
+    const auto* hot = _storage + _size * 12;
+    auto* pageWhite = _storage + _size * 13;
+    auto* pageBlack = _storage + _size * 14;
+    const bool holdWhite = _history && pass != TextPass::Clean;
+    const bool holdBlack = _history && _pageValid && pass == TextPass::HoldBlack;
+    const bool useHot = _chargeValid && pass == TextPass::HoldBlack;
+    for (uint32_t i = 0; i < _size; ++i) {
+      const uint8_t gray = lo[i] | hi[i];
+      const uint8_t white = static_cast<uint8_t>(_storage[i] & ~gray);
+      const uint8_t black = static_cast<uint8_t>(~(_storage[i] | gray));
+      uint8_t hold = holdWhite ? static_cast<uint8_t>(white & ~ink[i]) : 0;
+      if (useHot) hold &= static_cast<uint8_t>(~hot[i]);
+      const uint8_t blackHold = holdBlack ? static_cast<uint8_t>(black & pageBlack[i]) : 0;
+      lo[i] = static_cast<uint8_t>(gray | (white & ~hold));
+      hi[i] = static_cast<uint8_t>(white | blackHold);
+      pageWhite[i] = white;
+      pageBlack[i] = black;
+    }
+    _paged = true;
+    return true;
+  }
+
   // finish() for setHoldGray(true): record the page now on the panel; no charge.
   void finishHoldGray(uint8_t* ink, uint8_t* whitePlane) {
     auto* wasGray = _storage + _size * 4;
@@ -287,6 +386,7 @@ private:
   int _median = 0;
   bool _enabled = false;
   bool _active = false, _onPanel = false, _history = false,
-       _chargeValid = false, _failed = false, _holdGray = false;
+       _chargeValid = false, _failed = false, _holdGray = false,
+       _paged = false, _pageValid = false;
 };
 } // namespace freeink

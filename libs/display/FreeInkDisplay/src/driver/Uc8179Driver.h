@@ -108,6 +108,21 @@ class Uc8179Driver : public PanelDriver {
  private:
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
+  // X4 Pro / X4C: registers, VCOM and one-pass text policy of stock firmware
+  // 26120701. The C3 X4 keeps the older stock behaviour.
+  bool _s3Stock = false;
+  // VCOM_DC (0x82) holds the default 0x14 written at power-on; a text page
+  // that writes its own value clears this so the next refresh restores it.
+  bool _vcomDefault = false;
+  // The panel's VCOM_DC, measured at the first power-on (X4 Pro / X4C).
+  uint8_t _vcomDc = 0x14;
+  bool _vcomMeasured = false;
+  TextPagePolicy _textPolicy;
+  uint8_t psr1() const { return _s3Stock ? 0x48 : _cfg.psr1; }
+  uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }
+  // PON if the panel is off, then the default VCOM_DC if it was overridden.
+  void powerOn(EpdBus& bus, const char* tag);
+  void displayTextPage(EpdBus& bus, bool turnOff);
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
   void configureDirectGrayscale(EpdBus& bus);

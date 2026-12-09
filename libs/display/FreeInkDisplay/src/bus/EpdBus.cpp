@@ -152,6 +152,7 @@ void EpdBus::begin(const EpdPins& pins, uint32_t spiHz, BusyPolarity busy, int8_
   _spiHz = spiHz;
   _busy = busy;
   _coCs = coCs;
+  _spiMiso = spiMiso;
   _spi = SPISettings(spiHz, MSBFIRST, SPI_MODE0);
 
   // One-shot semaphore backing waitRefreshComplete()'s ISR wait (created once).
@@ -197,6 +198,42 @@ void EpdBus::begin(const EpdPins& pins, uint32_t spiHz, BusyPolarity busy, int8_
   }
   digitalWrite(pins.cs, HIGH);
   digitalWrite(pins.dc, HIGH);
+}
+
+void EpdBus::readHalfDuplex(uint8_t c, uint8_t* out, uint8_t len) {
+  NoLightSleepLockGuard noLightSleepLock(*this);
+  SPI.end();
+  pinMode(_pins.sclk, OUTPUT);
+  digitalWrite(_pins.sclk, LOW);
+  pinMode(_pins.mosi, OUTPUT);
+  const auto clock = [this](bool sample) {
+    delayMicroseconds(2);
+    digitalWrite(_pins.sclk, HIGH);
+    delayMicroseconds(2);
+    const bool bit = sample && digitalRead(_pins.mosi) == HIGH;
+    digitalWrite(_pins.sclk, LOW);
+    return bit;
+  };
+  digitalWrite(_pins.dc, LOW);
+  digitalWrite(_pins.cs, LOW);
+  for (uint8_t i = 0; i < 8; ++i, c <<= 1) {
+    digitalWrite(_pins.mosi, (c & 0x80) ? HIGH : LOW);
+    clock(false);
+  }
+  digitalWrite(_pins.dc, HIGH);
+  pinMode(_pins.mosi, INPUT_PULLUP);
+  for (uint8_t k = 0; k < len; ++k) {
+    uint8_t b = 0;
+    for (uint8_t i = 0; i < 8; ++i) b = static_cast<uint8_t>((b << 1) | (clock(true) ? 1 : 0));
+    out[k] = b;
+  }
+  digitalWrite(_pins.cs, HIGH);
+  {
+    SpiApbLockGuard spiPmLock(*this);
+    SPI.begin(_pins.sclk, _spiMiso, _pins.mosi, _pins.cs);
+  }
+  pinMode(_pins.cs, OUTPUT);
+  digitalWrite(_pins.cs, HIGH);
 }
 
 void EpdBus::reset(uint16_t extraSettleMs) {

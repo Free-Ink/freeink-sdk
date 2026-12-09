@@ -64,8 +64,7 @@ const It8951Config& it8951DefaultConfig() {
       0,                    // vcomMv: 0 -> keep the panel's factory OTP VCOM
       2,                    // fullMode  = GC16 (ghost-clearing; Full/Half/wake/periodic)
       1,                    // fastMode  = DU   (2-level B/W, fast)
-      6,                    // grayMode  = DU4  (4-level DIRECT update: differential,
-                            //                   only changed pixels move -> no flash)
+      7,                    // grayMode  = DU4  (4-level differential direct update; mode 6 is A2)
       8,                    // ghostClearInterval: GC16 clear every 8 differential refreshes
       0x001236E0,           // imgBufFallbackAddr (typical M5Paper IT8951 buffer base)
   };

@@ -16,7 +16,7 @@ int main(int argc, char** argv) {
   EpdBus bus;
   auto& driver = uc8279cA4Driver();
   driver.begin(bus);
-  assert(bus.vcom == 0x32 && "B/W initialization must retain stock VCOM for idle stability");
+  assert(bus.vcom == 0x3c && "B/W initialization must use the measured VCOM");
 
   // A real reader AA turn: base -> gray masks -> restore base -> different page.
   // The target differs from both the old base and the gray selector planes.
@@ -84,7 +84,7 @@ int main(int argc, char** argv) {
       if (cleanup) driver.cleanupGrayscaleBuffers(bus, bw.data());
       for (auto& b : bw) b = static_cast<uint8_t>(b ^ 0x33);
       driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, page == 2);
-      assert(bus.vcom == 0x32 && "returning from grayscale must retain stock B/W VCOM");
+      assert(bus.vcom == 0x3c && "returning from grayscale must keep the measured VCOM");
       assert(bus.interval == 0xd7 && bus.lutBytes == 49 && "post-AA FAST request was promoted to FULL");
       for (size_t i = 0; i < bytes; ++i) {
         const auto physical = (551 - i / 96) * 96 + i % 96;

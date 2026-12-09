@@ -3,6 +3,9 @@
 #include <BoardConfig.h>
 
 #if FREEINK_CAP_HAPTIC
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#include <MetalioEInk4PlusBoard.h>
+#endif
 #include <esp_timer.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -49,8 +52,35 @@ uint32_t duty(const State& s, uint8_t level) {
   return s.config.activeHigh ? scaled : 255 - scaled;
 }
 
+bool viaExpander(const State& s) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  return s.config.viaExpander;
+#else
+  (void)s;
+  return false;
+#endif
+}
+
+bool expanderWrite(bool on) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // The shared bus can NACK; a lost "off" would leave the motor running.
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    if (metalioplus::setOutput(metalioplus::PIN_MOTOR, on)) return true;
+    delayMicroseconds(300);  // runs in the esp_timer task: keep any wait short
+  }
+  return false;
+#else
+  (void)on;
+  return false;
+#endif
+}
+
 void off(State& s) {
   if (!s.begun) return;
+  if (viaExpander(s)) {
+    expanderWrite(false);
+    return;
+  }
   if (!ledcWrite(s.config.gpio, s.config.activeHigh ? 0 : 255)) {
     // If PWM ownership was lost, leave a plain inactive GPIO instead.
     ledcDetach(s.config.gpio);
@@ -84,8 +114,33 @@ bool serviceLocked(State& s) {
     if (position >= boundary) continue;
     s.stepIntensity = s.steps[i].intensity;
     esp_timer_stop(s.timer);
-    if (esp_timer_start_once(s.timer, boundary - position) != ESP_OK ||
-        !ledcWrite(s.config.gpio, duty(s, s.stepIntensity))) {
+    uint64_t remaining = boundary - position;
+    bool driven;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (viaExpander(s)) {
+      // Midpoints between CrossPoint's gains (153, 191, 224) select CloudZao's three drives.
+      const uint32_t level = duty(s, s.stepIntensity);  // Plus motor is active-high
+      bool on = level != 0;
+      if (on && level < 208) {
+        constexpr uint32_t periodUs = 20000;
+        const uint32_t onUs = level < 172 ? 14000 : 18000;
+        const uint64_t stepUs = uint64_t(s.steps[i].durationMs) * 1000;
+        const uint32_t phase = (stepUs - remaining) % periodUs;
+        on = phase < onUs;
+        const uint32_t untilEdge = (on ? onUs : periodUs) - phase;
+        if (untilEdge < remaining) remaining = untilEdge;
+      }
+      driven = expanderWrite(on);
+      // A contended I2C write can consume the whole phase. Keep the original deadline.
+      const int64_t deadline = s.startedAt + elapsed + remaining;
+      const int64_t wait = deadline - esp_timer_get_time();
+      remaining = wait > 0 ? wait : 1;
+    } else
+#endif
+    {
+      driven = ledcWrite(s.config.gpio, duty(s, s.stepIntensity));
+    }
+    if (!driven || esp_timer_start_once(s.timer, remaining) != ESP_OK) {
       stopLocked(s);
       return false;
     }
@@ -108,6 +163,9 @@ HapticManager& HapticManager::getInstance() {
 }
 
 bool HapticManager::supported() const {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::ACTIVE.haptic.viaExpander) return true;
+#endif
   return BoardConfig::ACTIVE.haptic.gpio >= 0 && BoardConfig::ACTIVE.haptic.pwmFrequency > 0;
 }
 
@@ -123,14 +181,24 @@ bool HapticManager::begin() {
   if (BoardConfig::isMetalioEInk4() && !metalio::ensureBooted()) return false;
 #endif
   s.config = BoardConfig::ACTIVE.haptic;
-  pinMode(s.config.gpio, OUTPUT);
-  digitalWrite(s.config.gpio, s.config.activeHigh ? LOW : HIGH);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (s.config.viaExpander && !metalioplus::ensureBooted()) return false;
+#endif
+  if (!viaExpander(s)) {
+    pinMode(s.config.gpio, OUTPUT);
+    digitalWrite(s.config.gpio, s.config.activeHigh ? LOW : HIGH);
+  }
   if (!s.timer) {
     esp_timer_create_args_t args{};
     args.callback = timerCallback;
     args.dispatch_method = ESP_TIMER_TASK;
     args.name = "freeink_haptic";
     if (esp_timer_create(&args, &s.timer) != ESP_OK) return false;
+  }
+  if (viaExpander(s)) {
+    s.begun = true;
+    off(s);
+    return true;
   }
   if (!ledcAttach(s.config.gpio, s.config.pwmFrequency, 8)) return false;
   s.begun = true;
@@ -148,6 +216,10 @@ void HapticManager::end() {
   if (!lock) return;
   stopLocked(s);
   if (!s.begun) return;
+  if (viaExpander(s)) {
+    s.begun = false;
+    return;
+  }
   ledcDetach(s.config.gpio);
   pinMode(s.config.gpio, OUTPUT);
   digitalWrite(s.config.gpio, s.config.activeHigh ? LOW : HIGH);

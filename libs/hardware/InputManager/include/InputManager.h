@@ -15,11 +15,24 @@
 #include <freertos/task.h>
 
 #include <cstdint>
+#if FREEINK_TOUCH_CST816S && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#include <atomic>
+#endif
 
 class InputManager {
  public:
   InputManager();
+  ~InputManager();
   void begin();
+  // Metalio only: capture touch every 10 ms while update()/queries stay on the main thread.
+  // Requires PSRAM. Returns false on unsupported boards or allocation failure; synchronous polling remains usable.
+  // Mutually exclusive with beginAsync(). Stop before destroying this object or changing boards.
+  bool beginBufferedTouch();
+  void endBufferedTouch();
+  // Screen transition: discard queued input and ignore an inherited contact until release.
+  void discardBufferedTouch();
+  // Capture clock of the delivered touch frame; use for downstream gesture timers.
+  uint32_t touchFrameTime() const;
   // A4: stop touch and release the shared I2C bus after all other bus users finish.
   bool prepareForDeepSleep();
   uint8_t getState();
@@ -201,6 +214,9 @@ class InputManager {
   // of wasAnyPressed/Released) for resetting idle/sleep timers and restoring
   // CPU frequency. False on non-touch boards.
   bool wasTouchActivity() const;
+  // True while Metalio touch needs sampling (IRQ, held contact or Plus confirmation).
+  // Idle loops should keep polling while this is set; it does not accept a tap.
+  bool touchContactPending() const;
   // True on the press edge of the GT911 capacitive home key (controllers
   // without one never report it). Cleared each #update().
   bool wasHomeKeyPressed() const;
@@ -379,6 +395,41 @@ class InputManager {
   void pollGt911(unsigned long now);    // GT911 polled read
   void beginCst816s();
   void pollCst816s(unsigned long now);
+#if FREEINK_TOUCH_CST816S && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
+  struct BufferedTouchSample {
+    uint32_t atMs;
+    uint32_t generation;
+    uint8_t data[11];
+    bool ok;
+  };
+  static constexpr unsigned TOUCH_QUEUE_LENGTH = 256;  // 2.56 s at 100 Hz; overflow cancels the contact.
+  QueueHandle_t touchQueue = nullptr;
+  StaticQueue_t* touchQueueControl = nullptr;
+  uint8_t* touchQueueStorage = nullptr;
+  std::atomic<bool> touchWorkerStop{false};
+  std::atomic<bool> touchWorkerRunning{false};
+  std::atomic<bool> touchQueueOverflow{false};
+  std::atomic<uint32_t> touchGeneration{0};
+  std::atomic<uint32_t> lastCapturedContactAt{0};
+  // The Plus's expander keys (pressed-bits mask, 0 = none), mirrored by the
+  // touch sampler task every PLUS_KEY_POLL_MS. update()/power-key queries read
+  // this instead of the I2C bus so a stalled transfer cannot block input
+  // routing; the direct read remains as the fallback when no sampler runs.
+  std::atomic<uint16_t> polledPlusKeys{0};
+  uint32_t plusKeysPolledAt = 0;
+  static constexpr uint32_t PLUS_KEY_POLL_MS = 50;
+  uint32_t bufferedTouchAt = 0;
+  bool bufferedTouchWaitRelease = false;
+  uint32_t bufferedTouchWaitSince = 0;
+  bool bufferedButtonsSettling = false;
+  uint8_t bufferedPageButtons = 0;
+  static void bufferedTouchTask(void* self);
+  void captureTouchSample();
+  void pollPlusExpanderKeys();
+  uint8_t serviceBufferedTouch();
+#endif
+  void processCst816s(unsigned long now, const uint8_t* data, bool ok);
+  void classifyTouchLongPress(unsigned long now);
   uint8_t cstVirtualButtons = 0;
   unsigned long cstLastSample = 0;
   void beginFt5x06();

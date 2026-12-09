@@ -8,6 +8,8 @@
 #if FREEINK_CAP_FRONTLIGHT
 #include <I2cBusLock.h>
 #include <M5Pm1.h>
+
+#include <algorithm>
 #include <Wire.h>
 #include <driver/gpio.h>  // gpio_hold_en/dis in prepareForDeepSleep()/begin()
 
@@ -652,6 +654,13 @@ void FrontlightManager::apply() {
   if (dual) {
     warmDuty = (totalDuty * _warmPercent + 50u) / 100u;
     coolDuty = totalDuty - warmDuty;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    if (BoardConfig::isMetalioEInk4Plus()) {
+      // The vendor mix holds the dominant string at the requested brightness.
+      warmDuty = (totalDuty * std::min(100u, 2u * _warmPercent) + 50u) / 100u;
+      coolDuty = (totalDuty * std::min(100u, 2u * (100u - _warmPercent)) + 50u) / 100u;
+    }
+#endif
   }
 #ifdef FREEINK_FRONTLIGHT_LS
   updateLsKeepAlive(totalDuty != 0);

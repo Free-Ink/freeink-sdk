@@ -25,6 +25,11 @@ mechanism now instead of two.
   ```cpp
   // fire the waveform; true = deferred (displayFinish() must run), false = completed inline
   virtual bool displayStart(EpdBus&, const uint8_t* fb, const uint8_t* prev, RefreshMode, bool turnOff);
+  // 16-level images: same contract through the gray path (facade:
+  // displayGray16ImageAsync(); blocking fallback is displayGray16Image()).
+  // *consumed reports whether the image is on the glass or queued; false
+  // marks an inline draw failure for the caller's fallback.
+  virtual bool displayGray16ImageStart(EpdBus&, const uint8_t* levels, bool turnOff, bool fast, bool* consumed = nullptr);
   // wait out the waveform + any post-waveform pipeline (X3: DTM1 sync + conditioning)
   virtual void displayFinish(EpdBus&, const uint8_t* fb);
   ```
@@ -35,8 +40,9 @@ mechanism now instead of two.
 - **`supportsAsyncDisplay()`** now means "displayStart() defers". It must agree
   with what `displayStart()` returns. It exists so the facade can skip shadow
   setup without a trial call, and so hosts can size overlap buffers up front.
-  Overrides: SSD1677 → true, UC8253-X3 → true (new — this is what lets hosts
-  run the same overlap flow on both panels).
+  Overrides: SSD1677 → true, UC8253-X3 → true, EPDiy → true (a pinned worker
+  task runs the pass, so the UI loop keeps polling input while the panel
+  scans).
 
 - **SSD1677** gains the split: `displayStart()` is the old `displayAsync` body
   (displayImpl async path, returns true), `displayFinish()` is

@@ -114,6 +114,8 @@ class PanelDriver {
   }
 
   // Replace this rectangle and keep all existing grayscale outside it.
+  // A software or controller window is insufficient if the waveform can
+  // still change ink outside the rectangle.
   // FreeInkDisplay validates the rectangle against the panel before calling.
   virtual bool canUpdateGrayscaleWindow() const { return false; }
   virtual bool displayGrayscaleWindow(EpdBus&, const uint8_t*, uint16_t, uint16_t, uint16_t, uint16_t) { return false; }

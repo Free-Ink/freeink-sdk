@@ -626,11 +626,13 @@ struct SdmmcPins {
 enum class GaugeType : uint8_t { Bq27220, Cw2017, Axp2101, Cw2015 };
 
 // The I2C charger IC at batteryGauge.chargerAddr. All report CHRG_STAT in bits
-// [4:3] of a status register (BQ25896 REG0B, SGM41562 REG08); SGM41562 also
-// reports input present in REG08 bit 1 and has a BATFET-off ship mode. The
-// CX25601N (Metalio E-Ink4-Plus) keeps CHG_STAT in REG1E [4:3]; its VBUS_STAT
+// [4:3] of a status register (BQ25896 REG0B, SGM41562 and AW32001 REG08); SGM41562
+// also reports input present in REG08 bit 1 and has a BATFET-off ship mode.
+// Aw32001 is never set in a profile: BatteryMonitor switches an Sgm41562 profile to
+// it at runtime when the AW32001 answers at 0x49 instead (some retail Picco units).
+// The CX25601N (Metalio E-Ink4-Plus) keeps CHG_STAT in REG1E [4:3]; its VBUS_STAT
 // reads 0 with USB in, so input presence comes from REG1F bit 7 (set while absent).
-enum class ChargerType : uint8_t { Bq25896, Sgm41562, Cx25601n };
+enum class ChargerType : uint8_t { Bq25896, Sgm41562, Aw32001, Cx25601n };
 
 // I2C fuel-gauge / charger wiring (e.g. BQ27220 + BQ25896 on LilyGo T5 S3). When
 // gaugeAddr != 0 (and FREEINK_BATTERY_I2C_GAUGE is set), BatteryMonitor reads the

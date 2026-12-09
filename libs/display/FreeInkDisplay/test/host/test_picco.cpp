@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <algorithm>
+
 #include "esp_heap_caps.h"
 #define private public
 #include "FreeInkDisplay.h"
@@ -484,8 +486,12 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
     assert(s.canUpdateGrayscaleWindow());
     assert(s.displayGrayscaleWindow(bus, update.data(), 6, 0, 2, 1));
     packed = nullptr;
-    for (const auto& w : bus.writes)
+    refreshes = 0;
+    for (const auto& w : bus.writes) {
       if (w.command == 0x10) packed = &w.bytes;
+      refreshes += w.command == 0x12;
+    }
+    assert(refreshes == 1);
     assert(packed && (*packed)[0] == 0xaa && (*packed)[1] == 0xa0 && (*packed)[2] == 0xaa);
     assert((s._lsb[0] & 0x18) == 0x18 && s._old[0] == 0x1c);
     assert(s.displayGrayscaleWindow(bus, base.data(), 6, 0, 2, 1));
@@ -539,6 +545,23 @@ static void expectOnePassTextAa(Ssd1677Driver& d, bool expected) {
   // The panel's own table, with its voltage tail, not the X4 Pro one.
   assert(*lastLut(bus) == Bytes(lut_picco_depg_text, lut_picco_depg_text + 105));
   assert(lastRegister(bus, 0x2C) == lut_picco_depg_text[109]);
+  auto update = base;
+  update[0] = 0x1c;
+  bus.clear();
+  assert(d.canUpdateGrayscaleWindow());
+  assert(d.displayGrayscaleWindow(bus, update.data(), 6, 0, 2, 1));
+  activations = 0;
+  for (const auto& write : bus.writes) {
+    activations += write.command == 0x22 && write.bytes == Bytes{0xcc};
+  }
+  assert(activations == 1);
+  // Pixels outside the window are coded hold, black included: the hold row drives nothing.
+  {
+    Bytes lut(lut_picco_depg_text, lut_picco_depg_text + 105);
+    for (unsigned i = 10; i < 20; ++i) lut[i] = 0;
+    assert(*lastLut(bus) == lut);
+  }
+  assert(d.displayGrayscaleWindow(bus, base.data(), 6, 0, 2, 1));
   d.cleanupGrayscaleBuffers(bus, base.data());
   // Leaving the reader: gray pixels are driven to the new page, black/white are differential.
   d.setReaderRefresh(false);
@@ -548,7 +571,7 @@ static void expectOnePassTextAa(Ssd1677Driver& d, bool expected) {
   for (const auto& w : bus.writes)
     if (w.command == 0x26) red = &w.bytes;
   assert(red && (*red)[0] == 0x07 && (*red)[1] == 0xFF);
-  assert(lastRegister(bus, 0x22) == 0x0C);  // stays a fast refresh
+  assert(lastRegister(bus, 0x22) == 0xCC);  // fast refresh also powers the panel back on
 }
 
 static void expectPackedPairs(Ssd2677Driver& driver) {

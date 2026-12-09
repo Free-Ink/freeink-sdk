@@ -37,6 +37,13 @@ constexpr uint8_t SGM41562_REG_STATUS = 0x08;      // CHRG_STAT [4:3]; bit 1 = i
 constexpr uint8_t SGM41562_REG_BATFET = 0x06;      // bit 5 = BATFET off (ship mode)
 constexpr uint8_t CX25601N_REG_STATUS = 0x1E;      // CHG_STAT [4:3] (vendor driver)
 constexpr uint8_t CX25601N_REG_FAULT = 0x1F;       // bit 7 set while VBUS is absent (measured)
+// Awinic AW32001 (some retail Picco units, in place of the SGM41562 at 0x03).
+// Datasheet AW32001A V1.0: 7-bit address 0x49; REG0A chip ID (reset value 0x49);
+// REG08 system status with CHG_STAT [4:3] and PG_STAT bit 1, the same layout the
+// SGM41562 decode reads. Only REG08 is read; nothing is written to this part.
+constexpr uint8_t AW32001_ADDR = 0x49;
+constexpr uint8_t AW32001_REG_CHIP_ID = 0x0A;
+constexpr uint8_t AW32001_CHIP_ID = 0x49;
 
 // The gauge's I2C controller (Wire or Wire1) per BoardConfig. On single-bus SoCs
 // (ESP32-C3, SOC_I2C_NUM == 1) Wire1 doesn't exist, so always use Wire there.
@@ -114,6 +121,34 @@ bool writeReg8(uint8_t addr, uint8_t reg, uint8_t val) {
   w.write(reg);
   w.write(val);
   return w.endTransmission(true) == 0;
+}
+
+// The charger actually on the bus. A profile's SGM41562 is checked once: when it
+// does not answer and an AW32001 does (chip ID 0x49 at 0x49), status reads go to
+// the AW32001 instead, so every poll stops failing against an empty address.
+struct ActiveCharger {
+  bool resolved = false;
+  uint8_t addr = 0;
+  BoardConfig::ChargerType type = BoardConfig::ChargerType::Bq25896;
+};
+ActiveCharger activeChargerState;
+
+const ActiveCharger& activeCharger() {
+  ActiveCharger& c = activeChargerState;
+  if (c.resolved) return c;
+  const auto& g = BoardConfig::ACTIVE.batteryGauge;
+  c.addr = g.chargerAddr;
+  c.type = g.chargerType;
+  if (g.chargerAddr != 0 && g.chargerType == BoardConfig::ChargerType::Sgm41562) {
+    uint8_t probe = 0;
+    if (!readReg8(g.chargerAddr, SGM41562_REG_STATUS, probe) &&
+        readReg8(AW32001_ADDR, AW32001_REG_CHIP_ID, probe) && probe == AW32001_CHIP_ID) {
+      c.addr = AW32001_ADDR;
+      c.type = BoardConfig::ChargerType::Aw32001;
+    }
+  }
+  c.resolved = true;
+  return c;
 }
 
 // One I2C write per word: the X3's BQ27220 ignores a Control() subcommand split in two.
@@ -530,13 +565,13 @@ bool readGaugeMillivolts(uint16_t& out) {
 }
 
 uint8_t chargerStatusReg() {
-  switch (BoardConfig::ACTIVE.batteryGauge.chargerType) {
-    case BoardConfig::ChargerType::Sgm41562:
-      return SGM41562_REG_STATUS;
+  switch (activeCharger().type) {
+    case BoardConfig::ChargerType::Bq25896:
+      return BQ25896_REG_STATUS;
     case BoardConfig::ChargerType::Cx25601n:
       return CX25601N_REG_STATUS;
-    default:
-      return BQ25896_REG_STATUS;
+    default:  // Sgm41562, Aw32001: REG08
+      return SGM41562_REG_STATUS;
   }
 }
 
@@ -544,12 +579,12 @@ uint8_t chargerStatusReg() {
 // charging (11 = charge done). The CX25601N counts 11 as top-off, still charging.
 // `known` is false with no charger or a failed read.
 bool readChargerCharging(bool& known) {
-  const auto& g = BoardConfig::ACTIVE.batteryGauge;
+  const auto& c = activeCharger();
   uint8_t status = 0;
-  known = g.chargerAddr != 0 && readReg8(g.chargerAddr, chargerStatusReg(), status);
+  known = c.addr != 0 && readReg8(c.addr, chargerStatusReg(), status);
   if (!known) return false;
   const uint8_t chrg = (status >> 3) & 0x03;
-  if (g.chargerType == BoardConfig::ChargerType::Cx25601n) return chrg != 0x00;
+  if (c.type == BoardConfig::ChargerType::Cx25601n) return chrg != 0x00;
   return chrg == 0x01 || chrg == 0x02;
 }
 
@@ -600,24 +635,24 @@ bool readGaugeCharging(bool& known) {
 // the input rail, so there is deliberately no gauge fallback here — reporting
 // "no external power" from a gauge that cannot see the input would be a lie.
 bool readChargerExternalPower(bool& known) {
-  const auto& g = BoardConfig::ACTIVE.batteryGauge;
-  if (g.chargerAddr == 0) {
+  const auto& c = activeCharger();
+  if (c.addr == 0) {
     known = false;
     return false;
   }
   uint8_t status = 0;
   // The CX25601N's VBUS_STAT reads 000 with USB in (the vendor init disables
   // D+/D- detection); 0x1F bit 7 is set exactly while the cable is out.
-  const uint8_t reg =
-      g.chargerType == BoardConfig::ChargerType::Cx25601n ? CX25601N_REG_FAULT : chargerStatusReg();
-  if (!readReg8(g.chargerAddr, reg, status)) {
+  const uint8_t reg = c.type == BoardConfig::ChargerType::Cx25601n ? CX25601N_REG_FAULT : chargerStatusReg();
+  if (!readReg8(c.addr, reg, status)) {
     known = false;
     return false;
   }
   known = true;
-  // Stock (FUN_4200a124 -> FUN_42011620) treats REG08 bit 1 as "USB present".
-  if (g.chargerType == BoardConfig::ChargerType::Sgm41562) return (status & 0x02) != 0;
-  if (g.chargerType == BoardConfig::ChargerType::Cx25601n) return (status & 0x80) == 0;
+  if (c.type == BoardConfig::ChargerType::Cx25601n) return (status & 0x80) == 0;
+  // Stock (FUN_4200a124 -> FUN_42011620) treats REG08 bit 1 as "USB present"
+  // (AW32001: PG_STAT, the same bit).
+  if (c.type != BoardConfig::ChargerType::Bq25896) return (status & 0x02) != 0;
   const uint8_t vbus = (status >> 5) & 0x07;
   const bool powerGood = (status & 0x04) != 0;
   return (vbus != 0x00 && vbus != 0x07) || powerGood;
@@ -772,11 +807,12 @@ bool BatteryMonitor::readPercentageChecked(uint16_t& out) const {
 
 bool BatteryMonitor::enterShipMode() {
 #if FREEINK_BATTERY_I2C_GAUGE
-  const auto& g = BoardConfig::ACTIVE.batteryGauge;
-  if (g.chargerAddr == 0 || g.chargerType != BoardConfig::ChargerType::Sgm41562) return false;
+  // SGM41562 only: the AW32001's ship-mode bits are not confirmed, so it is left alone.
+  const auto& c = activeCharger();
+  if (c.addr == 0 || c.type != BoardConfig::ChargerType::Sgm41562) return false;
   uint8_t v = 0;
-  if (!readReg8(g.chargerAddr, SGM41562_REG_BATFET, v)) return false;
-  return writeReg8(g.chargerAddr, SGM41562_REG_BATFET, v | 0x20);
+  if (!readReg8(c.addr, SGM41562_REG_BATFET, v)) return false;
+  return writeReg8(c.addr, SGM41562_REG_BATFET, v | 0x20);
 #else
   return false;
 #endif
@@ -784,10 +820,12 @@ bool BatteryMonitor::enterShipMode() {
 
 bool BatteryMonitor::configureCharger() {
 #if FREEINK_BATTERY_I2C_GAUGE
-  const auto& g = BoardConfig::ACTIVE.batteryGauge;
-  if (g.chargerAddr == 0 || g.chargerType != BoardConfig::ChargerType::Sgm41562) return false;
+  // SGM41562 only: the stock steps are its register values, not the AW32001's,
+  // so an AW32001 keeps its own power-on charge settings.
+  const auto& c = activeCharger();
+  if (c.addr == 0 || c.type != BoardConfig::ChargerType::Sgm41562) return false;
   uint8_t gate = 0xFF;
-  if (!readReg8(g.chargerAddr, 0x0B, gate) || gate != 0) return false;
+  if (!readReg8(c.addr, 0x0B, gate) || gate != 0) return false;
   // {register, mask, value}, in stock order (FUN_4200a2d0, build 2912).
   static const uint8_t steps[][3] = {
       {0x05, 0x60, 0x00},  // FUN_4200a1dc(0)
@@ -801,9 +839,9 @@ bool BatteryMonitor::configureCharger() {
   };
   for (const auto& s : steps) {
     uint8_t old = 0;
-    if (!readReg8(g.chargerAddr, s[0], old)) return false;
+    if (!readReg8(c.addr, s[0], old)) return false;
     const uint8_t next = static_cast<uint8_t>((old & ~s[1]) | (s[2] & s[1]));
-    if (next != old && !writeReg8(g.chargerAddr, s[0], next)) return false;
+    if (next != old && !writeReg8(c.addr, s[0], next)) return false;
   }
   return true;
 #else
@@ -832,7 +870,7 @@ BatteryMonitor::Status BatteryMonitor::readStatus() const {
     // Decode the whole charger state from ONE transaction. Do not sample charge
     // and USB presence separately across a cable transition.
     uint8_t charger = 0;
-    if (readReg8(BoardConfig::ACTIVE.batteryGauge.chargerAddr, SGM41562_REG_STATUS, charger)) {
+    if (readReg8(activeCharger().addr, SGM41562_REG_STATUS, charger)) {
       status.chargerStatus = charger;
       status.chargingKnown = status.externalPowerKnown = status.chargeCompleteKnown = true;
       status.externalPower = (charger & 0x02) != 0;

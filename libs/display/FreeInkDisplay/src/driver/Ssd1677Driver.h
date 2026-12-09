@@ -120,6 +120,7 @@ class Ssd1677Driver : public PanelDriver {
 
   void requestResync(uint8_t) override {
     _textAa.invalidate();
+    _textAaRestoreOwed = false;
     if (_absoluteInput) _piccoAbsoluteRetained = false;
     _needsGrayClear = true;
     _absoluteInput = false;
@@ -156,6 +157,9 @@ class Ssd1677Driver : public PanelDriver {
   void setCustomLut(EpdBus& bus, bool enabled, const unsigned char* data) override;
 
  private:
+  // Uploads a 110-byte LUT; silentRow (0..4) has its ten phase-level bytes sent
+  // as zero, so that code drives nothing.
+  void loadLut(EpdBus& bus, const unsigned char* data, int silentRow);
   X4ProTextAa _textAa;
   const unsigned char* _textLut = nullptr;
   uint8_t* _piccoOld = nullptr;
@@ -168,6 +172,13 @@ class Ssd1677Driver : public PanelDriver {
   bool _afterReader = false;  // last refresh presented a book page
   bool _needsGrayClear = false;
   bool _absoluteInput = false;
+  // Cleanup after a text page leaves its selectors in RED; restore on demand.
+  bool _textAaRestoreOwed = false;
+  // True when a B/W refresh with these arguments diffs against RED as it is.
+  bool refreshReadsRed(const uint8_t* prev, RefreshMode mode) const;
+  // Writes the shown text page into RED if owed and needed. Call before
+  // _textAa.invalidate().
+  void restoreTextAaBaseline(EpdBus& bus, bool needOldPlane);
   void writeGrayRam(EpdBus& bus, uint8_t command, const uint8_t* data, uint16_t len);
   void initController(EpdBus& bus);
   void setRamArea(EpdBus& bus, uint16_t x, uint16_t y, uint16_t w, uint16_t h);

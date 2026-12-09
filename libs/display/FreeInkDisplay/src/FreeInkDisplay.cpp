@@ -680,6 +680,18 @@ bool FreeInkDisplay::supportsAsyncRefresh() const {
   return !_inverted && !_inversionDirty && _driver != nullptr && _driver->supportsAsyncDisplay();
 }
 
+#if !defined(EINK_DISPLAY_SINGLE_BUFFER_MODE) || FREEINK_FB_PSRAM
+bool FreeInkDisplay::supportsAsyncShadowRefresh() const {
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  // X3's shadow contract cannot be honored (displayFinish re-reads the frame),
+  // so it takes the blocking path there.
+  return _panelSel != PanelSel::X3 && supportsAsyncRefresh();
+#else
+  return frameBufferActive && supportsAsyncRefresh();
+#endif
+}
+#endif
+
 bool FreeInkDisplay::grayAllowed() const {
   return !_inverted || (_driver && _driver->grayscaleWhileInverted());
 }

@@ -53,7 +53,9 @@ class EpdBus {
   }
   void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); data(a); data(b); }
   void cmdData(uint8_t c, const uint8_t* p, uint16_t n) { cmd(c); data(p,n); }
-  void reset(uint16_t=0) {}
+  // reset() calls, each with its extra settle in ms.
+  std::vector<uint16_t> resetSettles;
+  void reset(uint16_t extraSettleMs=0) { resetSettles.push_back(extraSettleMs); }
   void waitBusy(const char* =nullptr) { assert(!transaction); ++waits; busyWaitWriteCounts.push_back(writes.size()); }
   void waitRefreshComplete(const char* =nullptr) { assert(!transaction); ++waits; }
   bool isBusy() const { return false; }

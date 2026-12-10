@@ -38,6 +38,11 @@ constexpr uint16_t CTRL_W = 240;
 constexpr uint16_t CTRL_H = 416;
 constexpr uint16_t CTRL_WB = CTRL_W / 8;  // 30
 
+// The extra settle after the reset before each refresh. The UC8253c asks for a 50 us low pulse (p. 6) and more than
+// 1 ms before the first command (p. 44), and EpdBus::reset() holds 10 ms of each. begin() keeps its 200 ms; before
+// each refresh the same 200 ms came on top of the reset's own 30.
+constexpr uint16_t kRefreshResetSettleMs = 0;
+
 // What a pixel's bit in the old plane should say. A gray pixel is told it held the opposite of its
 // new value, so it counts as changed and takes the full drive to the new rail. Told the truth, a
 // pixel that stays white or black would rest and keep its gray.
@@ -172,7 +177,7 @@ void Uc8253MurphyDriver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* 
   // every refresh. The UC8253 retains LUT/RAM state between refreshes, and reusing
   // it leaves pixels half-latched (the previous frame bleeds through / flashes
   // without settling). A fresh reset+init each time clears that residue.
-  bus.reset(200);
+  bus.reset(kRefreshResetSettleMs);
   _isScreenOn = false;
   initController(bus);
 
@@ -243,7 +248,7 @@ void Uc8253MurphyDriver::displayGray(EpdBus& bus, const uint8_t*, bool turnOff, 
   const bool warm = _rolesTraded;
   _rolesTraded = false;
   if (!warm) {
-    bus.reset(200);  // see display()
+    bus.reset(kRefreshResetSettleMs);  // see display()
     _isScreenOn = false;
     initController(bus);
   }

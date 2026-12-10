@@ -47,6 +47,8 @@ class Opds2Parser final : public Print {
 
   bool error() const;
   bool truncated() const { return feedTruncated; }
+  bool entriesTruncated() const { return feedEntriesTruncated; }
+  size_t entryCount() const { return sawGroups ? 0 : parsedEntryCount; }
 
   const std::vector<OpdsEntry>& getEntries() const& { return entries; }
   std::vector<OpdsEntry> getEntries() && { return std::move(entries); }
@@ -146,6 +148,8 @@ class Opds2Parser final : public Print {
   bool sawRoot = false;
   bool errorOccured = false;
   bool feedTruncated = false;
+  bool feedEntriesTruncated = false;
+  size_t parsedEntryCount = 0;
 
   char pendingKey[24] = {0};
 
@@ -180,7 +184,7 @@ class Opds2Parser final : public Print {
     bool typeEpub = false;
     bool typeIndirect = false;  // application/opds-publication+json acquisition
     bool typePubDoc = false;    // application/opds-publication+json (any rel)
-    bool typeLcp = false;  // application/vnd.readium.lcp.license.v1.0+json
+    bool typeLcp = false;       // application/vnd.readium.lcp.license.v1.0+json
     bool templated = false;
     int32_t numberOfItems = -1;
     std::string priceValue;     // raw decimal from the price object

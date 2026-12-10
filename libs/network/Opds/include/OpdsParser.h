@@ -63,6 +63,8 @@ class OpdsParser final : public Print {
 
   bool error() const;
   bool truncated() const { return feedTruncated; }
+  bool entriesTruncated() const { return feedEntriesTruncated; }
+  size_t entryCount() const { return parsedEntryCount; }
 
   operator bool() { return !error(); }
 
@@ -126,6 +128,8 @@ class OpdsParser final : public Print {
   bool inAuthorName = false;
   bool inId = false;
   bool collectCurrentEntry = false;
+  bool discardedEntryHasTitle = false;
+  bool discardedEntryHasHref = false;
   // Best acquisition rank committed for the current entry, and whether that
   // href points at a plain EPUB (see opdsAcquisitionRank()).
   int entryAcqRank = -1;
@@ -153,4 +157,6 @@ class OpdsParser final : public Print {
 
   bool errorOccured = false;
   bool feedTruncated = false;
+  bool feedEntriesTruncated = false;
+  size_t parsedEntryCount = 0;
 };

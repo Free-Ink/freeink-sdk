@@ -1,15 +1,16 @@
-#include "OpdsClient.h"
-
 #include <cassert>
 #include <cstdio>
 #include <deque>
+
+#include "OpdsClient.h"
 
 using namespace freeink::opds;
 
 const std::string ROOT = "https://catalog.test";
 const std::string FEED = R"(<feed xmlns="http://www.w3.org/2005/Atom"><title>Books</title></feed>)";
 const std::string BASIC_DOC = R"({"authentication":[{"type":"http://opds-spec.org/auth/basic"}]})";
-const std::string OAUTH_DOC = R"({"authentication":[{"type":"http://opds-spec.org/auth/oauth/password","links":[{"rel":"authenticate","href":"/token"}]}]})";
+const std::string OAUTH_DOC =
+    R"({"authentication":[{"type":"http://opds-spec.org/auth/oauth/password","links":[{"rel":"authenticate","href":"/token"}]}]})";
 
 struct Reply {
   int status;
@@ -50,7 +51,47 @@ struct Transport : OpdsTransport {
 
 void configure(OpdsClient& client) { client.setServer(ROOT, "reader", "secret", {{"X-Proxy", "value"}}); }
 
+void parseFeed(OpdsFeedParser& parser, const std::string& feed) {
+  const auto* data = reinterpret_cast<const uint8_t*>(feed.data());
+  assert(parser.write(data, feed.size()) == feed.size());
+  parser.flush();
+  assert(!parser.error());
+}
+
+void testFeedEntryLimitMetadata() {
+  std::string xml = R"(<feed xmlns="http://www.w3.org/2005/Atom"><title>Authors</title>)";
+  xml += "<entry><title>Not listable</title></entry>";
+  for (int i = 0; i < 77; ++i) {
+    xml += "<entry><title>Author " + std::to_string(i) +
+           "</title><link rel=\"subsection\" type=\"application/atom+xml\" href=\"/author/" + std::to_string(i) +
+           "\"/></entry>";
+  }
+  xml += "</feed>";
+  OpdsFeedParser xmlParser;
+  parseFeed(xmlParser, xml);
+  assert(xmlParser.truncated());
+  assert(xmlParser.entriesTruncated());
+  assert(xmlParser.entryCount() == 77);
+  assert(xmlParser.takeEntries().size() == OpdsLimits::MAX_ENTRIES);
+
+  std::string json = R"({"metadata":{"title":"Authors"},"navigation":[)";
+  for (int i = 0; i < 77; ++i) {
+    if (i) json += ',';
+    json += R"({"title":"Author )" + std::to_string(i) + R"(","href":"/author/)" + std::to_string(i) +
+            R"(","type":"application/atom+xml"})";
+  }
+  json += "]}";
+  OpdsFeedParser jsonParser;
+  parseFeed(jsonParser, json);
+  assert(jsonParser.truncated());
+  assert(jsonParser.entriesTruncated());
+  assert(jsonParser.entryCount() == 77);
+  assert(jsonParser.takeEntries().size() == OpdsLimits::MAX_ENTRIES);
+}
+
 int main() {
+  testFeedEntryLimitMetadata();
+
   // A guest-view catalog answers 200 without credentials (#4566): send the
   // configured login on the first feed request.
   {
@@ -135,8 +176,8 @@ int main() {
     assert(http.requests.back().username.empty());
   }
   // Challenge matching must ignore quoted commas and auth-params named Basic.
-  for (const auto& challenge : {"Basic realm=books", "bAsIc realm=books",
-                               "Digest realm=books, Basic realm=books", "Bearer realm=\"a,b\", Basic realm=books"}) {
+  for (const auto& challenge : {"Basic realm=books", "bAsIc realm=books", "Digest realm=books, Basic realm=books",
+                                "Bearer realm=\"a,b\", Basic realm=books"}) {
     Transport http;
     OpdsClient client(http);
     configure(client);
@@ -144,7 +185,7 @@ int main() {
     assert(client.authenticateDownload(ROOT));
   }
   for (const auto& challenge : {"", "Bearer realm=books", "Digest realm=\"x, Basic realm=y\"",
-                               "Bearer realm=books, Basic =value", "BasicOther realm=books"}) {
+                                "Bearer realm=books, Basic =value", "BasicOther realm=books"}) {
     Transport http;
     OpdsClient client(http);
     configure(client);

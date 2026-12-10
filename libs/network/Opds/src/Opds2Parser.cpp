@@ -225,12 +225,17 @@ void Opds2Parser::beginGroup() {
 void Opds2Parser::endGroup() {
   // Field order in the group object is not guaranteed, so the heading and the
   // "see all" entry are applied only once the whole group has been read.
-  if (!groupSelfHref.empty() && entries.size() < entryLimit) {
-    OpdsEntry seeAll;
-    seeAll.type = OpdsEntryType::NAVIGATION;
-    seeAll.id = OPDS_SEE_ALL_ID;
-    seeAll.href = std::move(groupSelfHref);
-    entries.push_back(std::move(seeAll));
+  if (!groupSelfHref.empty()) {
+    if (entries.size() < entryLimit) {
+      OpdsEntry seeAll;
+      seeAll.type = OpdsEntryType::NAVIGATION;
+      seeAll.id = OPDS_SEE_ALL_ID;
+      seeAll.href = std::move(groupSelfHref);
+      entries.push_back(std::move(seeAll));
+    } else {
+      feedEntriesTruncated = true;
+      feedTruncated = true;
+    }
   }
   if (!groupTitle.empty() && entries.size() > groupStartIndex) {
     entries[groupStartIndex].heading = std::move(groupTitle);
@@ -452,7 +457,9 @@ void Opds2Parser::commitFeedLink() {
 
 void Opds2Parser::commitNavLink() {
   if (link.href.empty() || link.title.empty()) return;
+  ++parsedEntryCount;
   if (entries.size() >= entryLimit) {
+    feedEntriesTruncated = true;
     feedTruncated = true;
     return;
   }
@@ -561,7 +568,9 @@ void Opds2Parser::commitPublication() {
   // preview: keep only the first MAX_GROUP_PREVIEW so a large group doesn't
   // starve the rest. Top-level (flat-feed) publications are not capped.
   if (depth >= 2 && stack[depth - 2] == Scope::GROUP && ++groupPubCount > MAX_GROUP_PREVIEW) return;
+  ++parsedEntryCount;
   if (entries.size() >= entryLimit) {
+    feedEntriesTruncated = true;
     feedTruncated = true;
     return;
   }

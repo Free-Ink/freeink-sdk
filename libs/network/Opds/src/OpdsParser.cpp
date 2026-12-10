@@ -131,13 +131,13 @@ void OpdsParser::clear() {
   osTotalResults = osItemsPerPage = osStartIndex = -1;
   currentEntry = OpdsEntry{};
   currentText.clear();
-  inEntry = inTitle = inAuthor = inAuthorName = inId = false;
+  inEntry = inAuthor = inAuthorName = inId = false;
+  titleDepth = 0;
   inSummary = summaryIsContent = descInMarkup = false;
   collectCurrentEntry = false;
-  discardedEntryHasTitle = discardedEntryHasHref = false;
-  feedTruncated = false;
-  feedEntriesTruncated = false;
-  parsedEntryCount = 0;
+  entryHasTitle = entryHasHref = false;
+  facetsTruncated = false;
+  omittedEntryCount = 0;
 }
 
 std::vector<OpdsEntry> OpdsParser::getBooks() const {
@@ -182,13 +182,18 @@ void OpdsParser::appendBounded(std::string& target, const char* value, const siz
 void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, const XML_Char** atts) {
   auto* self = static_cast<OpdsParser*>(userData);
 
+  if (self->titleDepth != 0) {
+    ++self->titleDepth;
+    return;
+  }
+
   if (strcmp(name, "entry") == 0 || strstr(name, ":entry") != nullptr) {
     self->inEntry = true;
     self->collectCurrentEntry = self->entries.size() < self->entryLimit;
-    self->discardedEntryHasTitle = self->discardedEntryHasHref = false;
+    self->entryHasTitle = self->entryHasHref = false;
     self->currentEntry = OpdsEntry{};
     self->currentText.clear();
-    self->inTitle = self->inAuthor = self->inAuthorName = self->inId = false;
+    self->inAuthor = self->inAuthorName = self->inId = false;
     self->inSummary = self->summaryIsContent = self->descInMarkup = false;
     self->entryAcqRank = -1;
     self->entryHasPlainEpub = false;
@@ -238,9 +243,11 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
         assignBounded(self->historyUrl, href, MAX_PAGE_URL_CHARS);
       } else if (rel && strstr(rel, "opds-spec.org/facet") != nullptr && !self->inEntry) {
         const char* title = findAttribute(atts, "title");
+        if (!title || title[0] == '\0') return;
         if (self->facetEntries.capacity() == 0) reserveFacetEntries(self->facetEntries);
-        if (self->facetEntries.size() >= self->facetEntries.capacity()) self->feedTruncated = true;
-        if (title && title[0] != '\0' && self->facetEntries.size() < self->facetEntries.capacity()) {
+        if (self->facetEntries.size() >= self->facetEntries.capacity()) {
+          self->facetsTruncated = true;
+        } else {
           OpdsEntry facet;
           facet.type = OpdsEntryType::NAVIGATION;
           assignBounded(facet.title, title, MAX_TITLE_CHARS);
@@ -256,7 +263,7 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
         }
       }
 
-      if (self->inEntry && self->collectCurrentEntry) {
+      if (self->inEntry) {
         self->inEntryLink = true;
         self->chosenLinkIsPurchase = false;
         const int rank = rel ? opdsAcquisitionRank(rel) : -1;
@@ -273,7 +280,8 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
                                                               (isPlainEpub && !self->entryHasPlainEpub)));
           if (better) {
             self->currentEntry.type = OpdsEntryType::BOOK;
-            assignBounded(self->currentEntry.href, href, MAX_HREF_CHARS);
+            self->entryHasHref = href[0] != '\0';
+            if (self->collectCurrentEntry) assignBounded(self->currentEntry.href, href, MAX_HREF_CHARS);
             self->entryAcqRank = rank;
             self->entryHasPlainEpub = isPlainEpub;
             self->currentEntry.lcpLicense = isLcpType;
@@ -284,21 +292,14 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
         } else if (type && strstr(type, "application/atom+xml") != nullptr) {
           if (self->currentEntry.type != OpdsEntryType::BOOK) {
             self->currentEntry.type = OpdsEntryType::NAVIGATION;
-            assignBounded(self->currentEntry.href, href, MAX_HREF_CHARS);
+            self->entryHasHref = href[0] != '\0';
+            if (self->collectCurrentEntry) assignBounded(self->currentEntry.href, href, MAX_HREF_CHARS);
           }
-        } else if (rel && strstr(rel, "opds-spec.org/image") != nullptr) {
+        } else if (self->collectCurrentEntry && rel && strstr(rel, "opds-spec.org/image") != nullptr) {
           // Cover art: prefer the full image; a thumbnail only fills a gap.
           if (strstr(rel, "/thumbnail") == nullptr || self->currentEntry.coverHref.empty()) {
             assignBounded(self->currentEntry.coverHref, href, MAX_HREF_CHARS);
           }
-        }
-      } else if (self->inEntry) {
-        const int rank = rel ? opdsAcquisitionRank(rel) : -1;
-        const bool isAcquisition = rank >= 0 && type &&
-                                   (strcmp(type, "application/epub+zip") == 0 ||
-                                    strcmp(type, "application/vnd.readium.lcp.license.v1.0+json") == 0);
-        if (isAcquisition || (type && strstr(type, "application/atom+xml") != nullptr)) {
-          self->discardedEntryHasHref = true;
         }
       }
     }
@@ -330,16 +331,18 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
     }
     return;
   }
-  if (!self->collectCurrentEntry) {
-    if (strcmp(name, "title") == 0 || strstr(name, ":title") != nullptr) {
-      self->inTitle = true;
-    }
-    return;
-  }
-
   if (strcmp(name, "title") == 0 || strstr(name, ":title") != nullptr) {
-    self->inTitle = true;
+    self->titleDepth = 1;
+    self->entryHasTitle = false;
     self->currentText.clear();
+  } else if (strcmp(name, "summary") == 0 || strstr(name, ":summary") != nullptr || strcmp(name, "content") == 0 ||
+             strstr(name, ":content") != nullptr) {
+    self->inSummary = true;
+    self->summaryIsContent = strcmp(name, "content") == 0 || strstr(name, ":content") != nullptr;
+    self->descInMarkup = false;
+    self->currentText.clear();
+  } else if (!self->collectCurrentEntry) {
+    return;
   } else if (strcmp(name, "author") == 0 || strstr(name, ":author") != nullptr) {
     self->inAuthor = true;
   } else if (self->inAuthor && (strcmp(name, "name") == 0 || strstr(name, ":name") != nullptr)) {
@@ -348,26 +351,24 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
   } else if (strcmp(name, "id") == 0 || strstr(name, ":id") != nullptr) {
     self->inId = true;
     self->currentText.clear();
-  } else if (strcmp(name, "summary") == 0 || strstr(name, ":summary") != nullptr || strcmp(name, "content") == 0 ||
-             strstr(name, ":content") != nullptr) {
-    self->inSummary = true;
-    self->summaryIsContent = strcmp(name, "content") == 0 || strstr(name, ":content") != nullptr;
-    self->descInMarkup = false;
-    self->currentText.clear();
   }
 }
 
 void XMLCALL OpdsParser::endElement(void* userData, const XML_Char* name) {
   auto* self = static_cast<OpdsParser*>(userData);
 
+  if (self->titleDepth != 0) {
+    if (--self->titleDepth == 0 && self->collectCurrentEntry) self->currentEntry.title = self->currentText;
+    return;
+  }
+
   if (strcmp(name, "entry") == 0 || strstr(name, ":entry") != nullptr) {
-    if (self->collectCurrentEntry && !self->currentEntry.title.empty() && !self->currentEntry.href.empty()) {
-      self->entries.push_back(self->currentEntry);
-      ++self->parsedEntryCount;
-    } else if (!self->collectCurrentEntry && self->discardedEntryHasTitle && self->discardedEntryHasHref) {
-      ++self->parsedEntryCount;
-      self->feedEntriesTruncated = true;
-      self->feedTruncated = true;
+    if (self->inEntry && self->entryHasTitle && self->entryHasHref) {
+      if (self->collectCurrentEntry) {
+        self->entries.push_back(self->currentEntry);
+      } else {
+        ++self->omittedEntryCount;
+      }
     }
     self->inEntry = false;
     self->collectCurrentEntry = false;
@@ -407,10 +408,7 @@ void XMLCALL OpdsParser::endElement(void* userData, const XML_Char* name) {
       self->chosenLinkIsPurchase = false;
       return;
     }
-    if (strcmp(name, "title") == 0 || strstr(name, ":title") != nullptr) {
-      if (self->collectCurrentEntry && self->inTitle) self->currentEntry.title = self->currentText;
-      self->inTitle = false;
-    } else if (strcmp(name, "author") == 0 || strstr(name, ":author") != nullptr) {
+    if (strcmp(name, "author") == 0 || strstr(name, ":author") != nullptr) {
       self->inAuthor = false;
     } else if (self->inAuthorName && (strcmp(name, "name") == 0 || strstr(name, ":name") != nullptr)) {
       self->currentEntry.author = self->currentText;
@@ -432,17 +430,12 @@ void XMLCALL OpdsParser::characterData(void* userData, const XML_Char* s, const 
     }
     return;
   }
-  if (!self->collectCurrentEntry) {
-    if (self->inTitle) {
-      for (int i = 0; i < len; ++i) {
-        if (s[i] != ' ' && s[i] != '\n' && s[i] != '\r' && s[i] != '\t') {
-          self->discardedEntryHasTitle = true;
-          break;
-        }
-      }
-    }
+  if (self->titleDepth != 0) {
+    if (len > 0) self->entryHasTitle = true;
+    if (self->collectCurrentEntry) appendBounded(self->currentText, s, len, MAX_TITLE_CHARS);
     return;
   }
+  if (!self->collectCurrentEntry) return;
   if (self->inSummary) {
     for (int i = 0; i < len && self->currentText.size() < MAX_DESCRIPTION_CHARS; ++i) {
       const char c = s[i];
@@ -466,9 +459,7 @@ void XMLCALL OpdsParser::characterData(void* userData, const XML_Char* s, const 
     appendBounded(self->currentText, s, len, 16);
     return;
   }
-  if (self->inTitle) {
-    appendBounded(self->currentText, s, len, MAX_TITLE_CHARS);
-  } else if (self->inAuthorName) {
+  if (self->inAuthorName) {
     appendBounded(self->currentText, s, len, MAX_AUTHOR_CHARS);
   } else if (self->inId) {
     appendBounded(self->currentText, s, len, MAX_ID_CHARS);

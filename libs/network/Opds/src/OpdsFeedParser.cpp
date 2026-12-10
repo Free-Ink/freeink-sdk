@@ -100,15 +100,9 @@ bool OpdsFeedParser::truncated() const {
   return false;
 }
 
-bool OpdsFeedParser::entriesTruncated() const {
-  if (jsonParser) return jsonParser->entriesTruncated();
-  if (xmlParser) return xmlParser->entriesTruncated();
-  return false;
-}
-
-size_t OpdsFeedParser::entryCount() const {
-  if (jsonParser) return jsonParser->entryCount();
-  if (xmlParser) return xmlParser->entryCount();
+size_t OpdsFeedParser::truncatedEntryTotal() const {
+  if (jsonParser) return jsonParser->truncatedEntryTotal();
+  if (xmlParser) return xmlParser->truncatedEntryTotal();
   return 0;
 }
 

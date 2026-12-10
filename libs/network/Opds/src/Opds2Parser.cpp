@@ -81,15 +81,7 @@ void Opds2Parser::flush() {
   keptNav.reserve(topNavIndices.size());
   for (const uint16_t index : topNavIndices) {
     const OpdsEntry& nav = entries[index];
-    bool duplicate = false;
-    for (const auto& entry : entries) {
-      if ((!entry.heading.empty() && entry.heading == nav.title) ||
-          (entry.id == OPDS_SEE_ALL_ID && entry.href == nav.href)) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (!duplicate) keptNav.push_back(entries[index]);
+    if (!groupCoversNav(nav.title, nav.href)) keptNav.push_back(nav);
   }
   for (auto it = topNavIndices.rbegin(); it != topNavIndices.rend(); ++it) {
     entries.erase(entries.begin() + *it);
@@ -233,8 +225,7 @@ void Opds2Parser::endGroup() {
       seeAll.href = std::move(groupSelfHref);
       entries.push_back(std::move(seeAll));
     } else {
-      feedEntriesTruncated = true;
-      feedTruncated = true;
+      ++omittedEntryCount;
     }
   }
   if (!groupTitle.empty() && entries.size() > groupStartIndex) {
@@ -455,17 +446,27 @@ void Opds2Parser::commitFeedLink() {
   if (link.relHistory && historyUrl.empty()) historyUrl = link.href;
 }
 
+bool Opds2Parser::groupCoversNav(const std::string& title, const std::string& href) const {
+  for (const auto& entry : entries) {
+    if ((!entry.heading.empty() && entry.heading == title) || (entry.id == OPDS_SEE_ALL_ID && entry.href == href)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 void Opds2Parser::commitNavLink() {
   if (link.href.empty() || link.title.empty()) return;
-  ++parsedEntryCount;
+  // A dropped top-level link could have been deduplicated against a group.
+  const bool topLevel = depth >= 2 && stack[depth - 2] == Scope::FEED;
+  if (topLevel) sawTopNav = true;
   if (entries.size() >= entryLimit) {
-    feedEntriesTruncated = true;
-    feedTruncated = true;
+    if (!(topLevel && sawGroups && groupCoversNav(link.title, link.href))) ++omittedEntryCount;
     return;
   }
   // The stack still holds ... FEED/GROUP > NAV at this point (NAV_LINK was
   // just popped); only top-level navigation participates in group dedup.
-  if (depth >= 2 && stack[depth - 2] == Scope::FEED) {
+  if (topLevel) {
     topNavIndices.push_back(static_cast<uint16_t>(entries.size()));
   }
   OpdsEntry entry;
@@ -483,7 +484,7 @@ void Opds2Parser::commitFacetLink() {
   if (link.href.empty() || link.title.empty()) return;
   if (facetEntries.capacity() == 0) reserveFacetEntries(facetEntries);
   if (facetEntries.size() >= facetEntries.capacity()) {
-    feedTruncated = true;
+    facetsTruncated = true;
     return;
   }
   OpdsEntry entry;
@@ -568,10 +569,8 @@ void Opds2Parser::commitPublication() {
   // preview: keep only the first MAX_GROUP_PREVIEW so a large group doesn't
   // starve the rest. Top-level (flat-feed) publications are not capped.
   if (depth >= 2 && stack[depth - 2] == Scope::GROUP && ++groupPubCount > MAX_GROUP_PREVIEW) return;
-  ++parsedEntryCount;
   if (entries.size() >= entryLimit) {
-    feedEntriesTruncated = true;
-    feedTruncated = true;
+    ++omittedEntryCount;
     return;
   }
   currentEntry.type = OpdsEntryType::BOOK;

@@ -61,32 +61,85 @@ void parseFeed(OpdsFeedParser& parser, const std::string& feed) {
 void testFeedEntryLimitMetadata() {
   std::string xml = R"(<feed xmlns="http://www.w3.org/2005/Atom"><title>Authors</title>)";
   xml += "<entry><title>Not listable</title></entry>";
-  for (int i = 0; i < 77; ++i) {
+  const std::string xhtmlTitle = R"(<entry><title type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
+    <details><summary>Books</summary></details></div></title><link type="application/atom+xml" href="/books"/></entry>)";
+  xml += xhtmlTitle;
+  for (size_t i = 1; i < OpdsLimits::MAX_ENTRIES; ++i) {
     xml += "<entry><title>Author " + std::to_string(i) +
            "</title><link rel=\"subsection\" type=\"application/atom+xml\" href=\"/author/" + std::to_string(i) +
            "\"/></entry>";
   }
-  xml += "</feed>";
+  xml += R"(
+    <entry><title>Empty link</title><link type="application/atom+xml" href=""/></entry>
+    <entry><title>Overwritten link</title>
+      <link type="application/atom+xml" href="/author/extra"/><link type="application/atom+xml" href=""/>
+    </entry>
+    <entry><content type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml">
+      <title>Not the entry title</title><link type="application/atom+xml" href="/author/extra"/>
+    </div></content></entry>)";
+  {
+    OpdsFeedParser parser;
+    parseFeed(parser, xml + "</feed>");
+    assert(!parser.truncated());
+    auto entries = parser.takeEntries();
+    assert(entries.size() == OpdsLimits::MAX_ENTRIES && entries.front().href == "/books");
+  }
+  xml += R"(<entry><title>   </title><link type="application/atom+xml" href="/author/extra"/></entry>)";
   OpdsFeedParser xmlParser;
-  parseFeed(xmlParser, xml);
+  parseFeed(xmlParser, xml + xhtmlTitle + "</feed>");
   assert(xmlParser.truncated());
-  assert(xmlParser.entriesTruncated());
-  assert(xmlParser.entryCount() == 77);
+  assert(xmlParser.truncatedEntryTotal() == OpdsLimits::MAX_ENTRIES + 2);
   assert(xmlParser.takeEntries().size() == OpdsLimits::MAX_ENTRIES);
 
-  std::string json = R"({"metadata":{"title":"Authors"},"navigation":[)";
-  for (int i = 0; i < 77; ++i) {
-    if (i) json += ',';
-    json += R"({"title":"Author )" + std::to_string(i) + R"(","href":"/author/)" + std::to_string(i) +
-            R"(","type":"application/atom+xml"})";
+  OpdsFeedParser nestedParser;
+  parseFeed(nestedParser,
+            R"(<feed><entry><content type="application/atom+xml">)" + xhtmlTitle + "</content></entry></feed>");
+  assert(!nestedParser.truncated());
+
+  std::string facets = "<feed>";
+  for (size_t i = 0; i < OpdsLimits::MAX_FACET_ENTRIES; ++i) {
+    facets += R"(<link rel="http://opds-spec.org/facet" title="Facet" href="/facet"/>)";
   }
-  json += "]}";
+  facets += R"(<link rel="http://opds-spec.org/facet" title="" href="/facet"/>)";
+  OpdsFeedParser facetsParser;
+  parseFeed(facetsParser, facets + "</feed>");
+  assert(!facetsParser.truncated());
+  OpdsFeedParser extraFacetParser;
+  parseFeed(extraFacetParser,
+            facets + R"(<link rel="http://opds-spec.org/facet" title="Extra" href="/extra"/></feed>)");
+  assert(extraFacetParser.truncated() && extraFacetParser.truncatedEntryTotal() == 0);
+
+  std::string navigation = R"("navigation":[)";
+  for (size_t i = 0; i < 77; ++i) {
+    if (i) navigation += ',';
+    navigation += R"({"title":"Author )" + std::to_string(i) + R"(","href":"/author/)" + std::to_string(i) +
+                  R"(","type":"application/atom+xml"})";
+    if (i + 1 == OpdsLimits::MAX_ENTRIES - 1) {
+      OpdsFeedParser duplicateParser;
+      parseFeed(duplicateParser, R"({"groups":[{"links":[{"rel":"self","href":"/authors"}],)" + navigation +
+                                     R"(]}],"navigation":[{"title":"Authors","href":"/authors"}]})");
+      assert(!duplicateParser.truncated());
+      assert(duplicateParser.takeEntries().size() == OpdsLimits::MAX_ENTRIES);
+    }
+  }
+  navigation += ']';
   OpdsFeedParser jsonParser;
-  parseFeed(jsonParser, json);
+  parseFeed(jsonParser, "{" + navigation + "}");
   assert(jsonParser.truncated());
-  assert(jsonParser.entriesTruncated());
-  assert(jsonParser.entryCount() == 77);
+  assert(jsonParser.truncatedEntryTotal() == 77);
   assert(jsonParser.takeEntries().size() == OpdsLimits::MAX_ENTRIES);
+
+  const std::string groups = R"("groups":[{"links":[{"rel":"self","href":"/authors"}],)" + navigation + "}]";
+  OpdsFeedParser groupedParser;
+  parseFeed(groupedParser, "{" + groups + "}");
+  assert(groupedParser.truncated());
+  assert(groupedParser.truncatedEntryTotal() == 78);  // Navigation links plus the group's "see all" row.
+  assert(groupedParser.takeEntries().size() == OpdsLimits::MAX_ENTRIES);
+
+  OpdsFeedParser mixedParser;
+  parseFeed(mixedParser, "{" + groups + R"(,"navigation":[{"title":"Authors","href":"/authors"}]})");
+  assert(mixedParser.truncated());
+  assert(mixedParser.truncatedEntryTotal() == 0);
 }
 
 int main() {

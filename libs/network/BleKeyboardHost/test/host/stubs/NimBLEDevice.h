@@ -21,6 +21,7 @@
 #define BLE_HS_EREJECT 16
 #define BLE_HS_IO_DISPLAY_ONLY 0
 #define BLE_SM_PAIR_KEY_DIST_ENC 0x01
+#define BLE_SM_PAIR_KEY_DIST_ID 0x02
 
 struct ble_gap_upd_params {
   uint16_t itvl_min;
@@ -55,6 +56,7 @@ class NimBLEAddress {
   NimBLEAddress(const std::string& addr, uint8_t type) : addr_(addr), type_(type) {}
   const std::string& toString() const { return addr_; }
   uint8_t getType() const { return type_; }
+  bool isNull() const { return addr_.empty(); }
 
  private:
   std::string addr_;
@@ -90,6 +92,7 @@ class NimBLERemoteCharacteristic {
   NimBLEUUID getUUID() const { return uuid_; }
   bool canRead() const { return canRead_; }
   bool canWrite() const { return canWrite_; }
+  bool canWriteNoResponse() const { return canWrite_; }
   bool canNotify() const { return canNotify_; }
   bool writeValue(const uint8_t* data, size_t length, bool response = false);
   NimBLEAttValue readValue() const { return NimBLEAttValue(value_.data(), value_.size()); }
@@ -120,7 +123,10 @@ class NimBLERemoteService {
   friend struct fakeble::FakeState;
 };
 
-struct NimBLEConnInfo {};
+struct NimBLEConnInfo {
+  NimBLEAddress idAddr;
+  NimBLEAddress getIdAddress() const { return idAddr; }
+};
 
 class NimBLEClientCallbacks;
 
@@ -132,6 +138,7 @@ class NimBLEClient {
   bool secureConnection();
   bool cancelConnect();
   int getLastError() const;
+  NimBLEConnInfo getConnInfo() const { return NimBLEConnInfo{}; }
   NimBLERemoteService* getService(const NimBLEUUID& uuid);
   const std::vector<NimBLERemoteService*>& getServices(bool refresh = false);
   void setConnectTimeout(uint32_t timeoutMs);

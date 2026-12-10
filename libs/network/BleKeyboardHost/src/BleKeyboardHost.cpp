@@ -24,6 +24,9 @@ BleKeyboardHost& BleKeyboardHost::getInstance() {
 
 #include <NimBLEDevice.h>
 #include <Preferences.h>
+#ifdef ESP_PLATFORM
+#include <esp_random.h>
+#endif
 
 #include <atomic>
 #include <cstring>
@@ -43,7 +46,7 @@ constexpr uint16_t kCharBootKbdInput = 0x2A22;
 constexpr uint16_t kCharReportMap = 0x2A4B;
 constexpr uint16_t kDescReportReference = 0x2908;
 // Input report characteristics whose Report Reference id is kept for raw edges.
-constexpr uint8_t kMaxInputReportChars = 4;
+constexpr uint8_t kMaxInputReportChars = 8;
 
 // Page-turner remotes often stream a held key (or omit a clean release frame). If no
 // report arrives within this window, treat the key as released so one physical press
@@ -179,7 +182,123 @@ struct InputReportChar {
 };
 InputReportChar g_inputChars[kMaxInputReportChars];
 uint8_t g_inputCharCount = 0;
+const NimBLERemoteCharacteristic* g_bootChar = nullptr;
 uint8_t g_notifyReportId = 0;  // report id of the characteristic that just notified
+bool g_notifyIsBoot = false;   // true when notification came from Boot Keyboard Input (0x2A22)
+
+struct KbdBitmapLayout {
+  uint8_t reportId = 0;
+  uint8_t modByte = 0xFF;
+  uint8_t bitmapByte = 0;
+  uint16_t bitmapBits = 0;
+  uint8_t usageMin = 0;
+  uint8_t totalBytes = 0;
+};
+struct KbdArrayLayout {
+  uint8_t reportId = 0;
+  uint8_t modByte = 0xFF;
+  uint8_t keysByte = 0;
+  uint8_t keysCount = 0;
+  uint8_t totalBytes = 0;
+};
+KbdBitmapLayout g_kbdBitmap{};
+KbdArrayLayout g_kbdArray{};
+uint8_t g_activeMods = 0;  // tracks latest keyboard modifier byte for split-report NKRO keyboards
+
+void parseKeyboardLayouts(const uint8_t* map, size_t len) {
+  g_kbdBitmap = {};
+  g_kbdArray = {};
+  g_activeMods = 0;
+  if (!map || len < 2) return;
+
+  struct RepBits {
+    uint8_t id;
+    uint16_t bits;
+    uint8_t modByte;
+  };
+  RepBits reps[16]{};
+  uint8_t repCount = 0;
+  auto getRep = [&](uint8_t id) -> RepBits* {
+    for (uint8_t i = 0; i < repCount; ++i) {
+      if (reps[i].id == id) return &reps[i];
+    }
+    if (repCount >= 16) return nullptr;
+    reps[repCount] = {id, 0, 0xFF};
+    return &reps[repCount++];
+  };
+
+  uint32_t page = 0, repSize = 0, repCnt = 0, repId = 0;
+  uint32_t usageMin = 0, usageMax = 0;
+  for (size_t i = 0; i < len;) {
+    const uint8_t prefix = map[i];
+    if (prefix == 0xFE) {
+      if (i + 1 >= len) break;
+      i += 3 + map[i + 1];
+      continue;
+    }
+    const size_t n = (prefix & 3) == 3 ? 4 : (prefix & 3);
+    if (i + n >= len) break;
+    uint32_t value = 0;
+    for (size_t b = 0; b < n; ++b) value |= static_cast<uint32_t>(map[i + 1 + b]) << (8 * b);
+    const uint8_t tag = prefix & 0xFC;
+    switch (tag) {
+      case 0x04: page = value; break;      // Usage Page
+      case 0x74: repSize = value; break;   // Report Size
+      case 0x94: repCnt = value; break;    // Report Count
+      case 0x84: repId = value; break;     // Report ID
+      case 0x18: usageMin = value; break;  // Usage Minimum
+      case 0x28: usageMax = value; break;  // Usage Maximum
+      case 0x80: {                         // Input
+        RepBits* r = getRep(static_cast<uint8_t>(repId));
+        if (r) {
+          const uint16_t bitOff = r->bits;
+          const bool isData = (value & 0x01) == 0;
+          const bool isVar = (value & 0x02) != 0;
+          if (page == 0x07 && isData && (bitOff % 8) == 0) {
+            if (isVar && repSize == 1 && repCnt == 8 && usageMin == 0xE0) {
+              r->modByte = static_cast<uint8_t>(bitOff / 8);
+            } else if (isVar && repSize == 1 && repCnt >= 48 && g_kbdBitmap.bitmapBits == 0) {
+              g_kbdBitmap.reportId = static_cast<uint8_t>(repId);
+              g_kbdBitmap.modByte = r->modByte;
+              g_kbdBitmap.bitmapByte = static_cast<uint8_t>(bitOff / 8);
+              g_kbdBitmap.bitmapBits = static_cast<uint16_t>(repCnt);
+              g_kbdBitmap.usageMin = static_cast<uint8_t>(usageMin);
+            } else if (!isVar && repSize == 8 && repCnt >= 6 && g_kbdArray.keysCount == 0) {
+              g_kbdArray.reportId = static_cast<uint8_t>(repId);
+              g_kbdArray.modByte = r->modByte;
+              g_kbdArray.keysByte = static_cast<uint8_t>(bitOff / 8);
+              g_kbdArray.keysCount = static_cast<uint8_t>(repCnt > 32 ? 32 : repCnt);
+            }
+          }
+          r->bits = static_cast<uint16_t>(r->bits + repSize * repCnt);
+        }
+        usageMin = 0;
+        usageMax = 0;
+        break;
+      }
+      case 0x90:  // Output
+      case 0xB0:  // Feature
+      case 0xA0:  // Collection
+      case 0xC0:  // End Collection
+        usageMin = 0;
+        usageMax = 0;
+        break;
+    }
+    i += 1 + n;
+  }
+  (void)usageMax;
+  for (uint8_t i = 0; i < repCount; ++i) {
+    const uint8_t bytes = static_cast<uint8_t>((reps[i].bits + 7) / 8);
+    if (g_kbdBitmap.bitmapBits > 0 && reps[i].id == g_kbdBitmap.reportId) {
+      g_kbdBitmap.totalBytes = bytes;
+      if (g_kbdBitmap.modByte == 0xFF) g_kbdBitmap.modByte = reps[i].modByte;
+    }
+    if (g_kbdArray.keysCount > 0 && reps[i].id == g_kbdArray.reportId) {
+      g_kbdArray.totalBytes = bytes;
+      if (g_kbdArray.modByte == 0xFF) g_kbdArray.modByte = reps[i].modByte;
+    }
+  }
+}
 
 // The part of a report raw edges read: its id and up to 8 payload bytes, with the
 // modifier byte of a keyboard-shaped report cleared (a held Shift is not a button).
@@ -336,6 +455,7 @@ void printPayloadHex(const NimBLEAdvertisedDevice* dev) {
 #endif
 
 void onHidNotify(NimBLERemoteCharacteristic* chr, uint8_t* data, size_t len, bool) {
+  g_notifyIsBoot = (chr != nullptr && chr == g_bootChar);
   g_notifyReportId = 0;
   for (uint8_t i = 0; i < g_inputCharCount; ++i) {
     if (g_inputChars[i].chr == chr) g_notifyReportId = g_inputChars[i].reportId;
@@ -347,36 +467,64 @@ bool setupHid(NimBLEClient* client) {
   NimBLERemoteService* hid = client->getService(NimBLEUUID(kHidService));
   if (!hid) return false;
 
-  // Prefer Report Protocol so we get full reports (and report ids) like a host.
-  NimBLERemoteCharacteristic* proto = hid->getCharacteristic(NimBLEUUID(kCharProtocolMode));
-  if (proto && proto->canWrite()) {
-    uint8_t mode = 1;  // 1 = Report Protocol, 0 = Boot Protocol
-    proto->writeValue(&mode, 1, false);
+  // Discover all HID characteristics once up front so pointers remain valid for callbacks.
+  const std::vector<NimBLERemoteCharacteristic*>& chars = hid->getCharacteristics(true);
+  NimBLERemoteCharacteristic* proto = nullptr;
+  NimBLERemoteCharacteristic* rmap = nullptr;
+  NimBLERemoteCharacteristic* boot = nullptr;
+  for (NimBLERemoteCharacteristic* c : chars) {
+    if (!c) continue;
+    const NimBLEUUID u = c->getUUID();
+    if (u == NimBLEUUID(kCharProtocolMode)) proto = c;
+    else if (u == NimBLEUUID(kCharReportMap)) rmap = c;
+    else if (u == NimBLEUUID(kCharBootKbdInput)) boot = c;
   }
 
-  // Parse the HID Report Map for usage-page / byte-offset hints, so non-keyboard
-  // page-turner remotes can be decoded by the generic fallback in onReportIngest.
   g_hasKeyboardPage = false;
   g_hasConsumerPage = false;
   g_preferredByteIndex = 0xFF;
   g_bareKeys = {};
+  g_kbdBitmap = {};
+  g_kbdArray = {};
+  g_activeMods = 0;
   g_lastGenericCode = 0;
-  if (NimBLERemoteCharacteristic* rmap = hid->getCharacteristic(NimBLEUUID(kCharReportMap))) {
-    if (rmap->canRead()) {
-      NimBLEAttValue v = rmap->readValue();
-      parseReportMapHints(v.data(), v.size());
-      g_bareKeys = bareKeysOf(v.data(), v.size());
+  g_bootChar = nullptr;
+  g_notifyIsBoot = false;
+  if (rmap && rmap->canRead()) {
+    NimBLEAttValue v = rmap->readValue();
+    parseReportMapHints(v.data(), v.size());
+    g_bareKeys = bareKeysOf(v.data(), v.size());
+    parseKeyboardLayouts(v.data(), v.size());
 #if FREEINK_BLE_HID_REPORT_DEBUG
-      Serial.printf("[BleHid] report map: kbd=%d consumer=%d preferredByte=%d bareKeysLen=%u len=%u\n",
-                    g_hasKeyboardPage, g_hasConsumerPage, (int)g_preferredByteIndex, (unsigned)g_bareKeys.len,
-                    (unsigned)v.size());
+    Serial.printf("[BleHid] report map: len=%u kbd=%d cons=%d bmp(id=%u,mod=%u,off=%u,bits=%u,tot=%u) arr(id=%u,mod=%u,off=%u,cnt=%u,tot=%u)\n",
+                  (unsigned)v.size(), g_hasKeyboardPage, g_hasConsumerPage,
+                  (unsigned)g_kbdBitmap.reportId, (unsigned)g_kbdBitmap.modByte, (unsigned)g_kbdBitmap.bitmapByte,
+                  (unsigned)g_kbdBitmap.bitmapBits, (unsigned)g_kbdBitmap.totalBytes,
+                  (unsigned)g_kbdArray.reportId, (unsigned)g_kbdArray.modByte, (unsigned)g_kbdArray.keysByte,
+                  (unsigned)g_kbdArray.keysCount, (unsigned)g_kbdArray.totalBytes);
 #endif
-    }
+  }
+
+  // Prefer Boot Protocol (0x2A22) for full keyboards (e.g. Logitech MX Keys S) so
+  // keypresses arrive in the guaranteed 8-byte boot format; keep Report Protocol for
+  // remotes without Boot Keyboard Input. Subscribe to Input 0x2A4D reports too as
+  // fallback in case a keyboard ignores Protocol Mode writes.
+  const bool hasBootKbd = (boot != nullptr && boot->canNotify());
+  if (proto && (proto->canWrite() || proto->canWriteNoResponse())) {
+    uint8_t mode = hasBootKbd ? 0 : 1;  // 0 = Boot Protocol, 1 = Report Protocol
+    proto->writeValue(&mode, 1, false);
   }
 
   bool subscribed = false;
+  if (hasBootKbd && boot->subscribe(true, onHidNotify)) {
+    g_bootChar = boot;
+    subscribed = true;
+#if FREEINK_BLE_HID_REPORT_DEBUG
+    Serial.println("[BleHid] subscribed Boot Keyboard Input (0x2A22)");
+#endif
+  }
+
   g_inputCharCount = 0;
-  const std::vector<NimBLERemoteCharacteristic*>& chars = hid->getCharacteristics(true);
   for (NimBLERemoteCharacteristic* c : chars) {
     if (!c) continue;
     if (c->getUUID() != NimBLEUUID(kCharReport) || !c->canNotify()) continue;
@@ -393,15 +541,10 @@ bool setupHid(NimBLEClient* client) {
     if (isInput && c->subscribe(true, onHidNotify)) {
       subscribed = true;
       if (g_inputCharCount < kMaxInputReportChars) g_inputChars[g_inputCharCount++] = {c, reportId};
+#if FREEINK_BLE_HID_REPORT_DEBUG
+      Serial.printf("[BleHid] subscribed Report (0x2A4D) id=%u\n", (unsigned)reportId);
+#endif
     }
-  }
-
-  if (!subscribed) {  // fallback: boot keyboard input report
-    // Boot reports always lead with the modifier byte. One byte store: a report
-    // already notifying must never see a half-cleared layout.
-    g_bareKeys.len = 0;
-    NimBLERemoteCharacteristic* boot = hid->getCharacteristic(NimBLEUUID(kCharBootKbdInput));
-    if (boot && boot->canNotify() && boot->subscribe(true, onHidNotify)) subscribed = true;
   }
   return subscribed;
 }
@@ -484,13 +627,36 @@ void doConnect(const char* addrStr, uint8_t type) {
     self().onConnectFailed("Not a HID device");
     return;
   }
+  NimBLEDevice::setSecurityAuth(/*bonding=*/true, /*mitm=*/true, /*sc=*/true);
   if (!g_client->secureConnection()) {
+    const int err = g_client->getLastError();
+    const bool hadPasskey = self().activePairingPasskey() != 0;
 #if FREEINK_BLE_HID_SCAN_DEBUG
-    Serial.printf("[BleHid] security failed: %s err=%d\n", addrStr, g_client->getLastError());
+    Serial.printf("[BleHid] security failed (mitm=1): %s err=%d passkey=%d\n", addrStr, err, hadPasskey ? 1 : 0);
 #endif
-    g_client->disconnect();
-    self().onConnectFailed("Pairing failed");
-    return;
+    // Fallback for Just-Works remotes (e.g. NoInputNoOutput page turners) that reject MITM.
+    bool secured = false;
+    if (!hadPasskey && !g_teardownPending.load() && g_autoReconnect) {
+      NimBLEDevice::setSecurityAuth(/*bonding=*/true, /*mitm=*/false, /*sc=*/true);
+      if (g_client->isConnected()) {
+        secured = g_client->secureConnection();
+      } else {
+        g_disconnectObserved.store(false);
+        if (g_client->connect(addr)) {
+          secured = g_client->secureConnection();
+        } else {
+          g_disconnectObserved.store(true);
+        }
+      }
+    }
+    if (!secured) {
+      const int finalErr = g_client->getLastError();
+      char reason[48];
+      snprintf(reason, sizeof(reason), "Pairing failed (%d)", finalErr ? finalErr : err);
+      if (g_client->isConnected()) g_client->disconnect();
+      self().onConnectFailed(reason);
+      return;
+    }
   }
   if (!setupHid(g_client)) {
 #if FREEINK_BLE_HID_SCAN_DEBUG
@@ -500,7 +666,19 @@ void doConnect(const char* addrStr, uint8_t type) {
     self().onConnectFailed("No HID input report");
     return;
   }
-  self().onLinkUp(addrStr, nullptr, type);  // name resolved from scan/bond lists
+  const NimBLEConnInfo info = g_client->getConnInfo();
+  const NimBLEAddress idAddr = info.getIdAddress();
+  const std::string resolvedAddr = idAddr.isNull() ? std::string(addrStr) : idAddr.toString();
+  const uint8_t resolvedType = idAddr.isNull() ? type : idAddr.getType();
+  char scannedName[32] = {0};
+  for (uint8_t i = 0; i < self().deviceCount(); ++i) {
+    const auto& d = self().device(i);
+    if (strncmp(d.addr, addrStr, sizeof(d.addr)) == 0 && d.hasName && d.name[0]) {
+      strncpy(scannedName, d.name, sizeof(scannedName) - 1);
+      break;
+    }
+  }
+  self().onLinkUp(resolvedAddr.c_str(), scannedName[0] ? scannedName : nullptr, resolvedType);
   // A drop during HID setup ran onLinkDown() before onLinkUp() marked the link up.
   if (g_disconnectObserved.load()) self().onLinkDown();
 }
@@ -563,7 +741,11 @@ class ClientCB : public NimBLEClientCallbacks {
   }
   void onPassKeyEntry(NimBLEConnInfo& connInfo) override { NimBLEDevice::injectPassKey(connInfo, 123456); }
   uint32_t onPassKeyDisplay(NimBLEConnInfo&) override {
+#ifdef ESP_PLATFORM
+    const uint32_t passkey = 100000u + (esp_random() % 900000u);
+#else
     const uint32_t passkey = NimBLEDevice::getSecurityPasskey();
+#endif
     self().onPairingPasskey(passkey);
 #if FREEINK_BLE_HID_SCAN_DEBUG
     Serial.printf("[BleHid] pairing passkey: %06lu\n", static_cast<unsigned long>(passkey));
@@ -638,15 +820,16 @@ bool BleKeyboardHost::begin(const char* hostName) {
   // back to the heap matters for the app (e.g. EPUB inflate windows).
   NimBLEDevice::setMTU(23);
 
-  // Bonding for HID remotes. Default to Just Works because page-turners commonly
-  // have no input/display capability; mandatory MITM makes those devices reject
-  // pairing. Firmware that specifically needs host-display keyboard pairing can
-  // opt in with FREEINK_BLE_HID_REQUIRE_MITM=1.
-  NimBLEDevice::setSecurityAuth(/*bonding=*/true, /*mitm=*/FREEINK_BLE_HID_REQUIRE_MITM, /*sc=*/false);
+  // Bonding for HID keyboards and remotes: enable LE Secure Connections (sc=true)
+  // and IRK exchange (BLE_SM_PAIR_KEY_DIST_ID) required by modern BLE 5.x keyboards
+  // such as Logitech MX Keys S. Keep sentinel passkey 123456 so NimBLE invokes
+  // onPassKeyDisplay() to generate and surface a live 6-digit PIN; Just-Works
+  // remotes fall back to mitm=false in doConnect().
+  NimBLEDevice::setSecurityAuth(/*bonding=*/true, /*mitm=*/true, /*sc=*/true);
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);
   NimBLEDevice::setSecurityPasskey(123456);
-  NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC);
-  NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC);
+  NimBLEDevice::setSecurityInitKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
+  NimBLEDevice::setSecurityRespKey(BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID);
 
   NimBLEScan* scan = NimBLEDevice::getScan();
   // wantDuplicates = true: DON'T filter duplicates. A device's name/HID often
@@ -768,6 +951,8 @@ bool BleKeyboardHost::end(uint32_t timeoutMs) {
   portENTER_CRITICAL(&g_mux);
   connected_ = false;
   connecting_ = false;
+  pairingPasskeyReady_ = false;
+  pairingPasskey_ = 0;
   scanning_ = false;
   deviceCount_ = 0;
   ringHead_ = 0;
@@ -1171,40 +1356,105 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
     for (size_t i = 0; i < dump && off + 3 < sizeof(buf); ++i) {
       off += snprintf(buf + off, sizeof(buf) - off, "%02X ", data[i]);
     }
-    Serial.printf("[BleHid] report len=%u %s\n", (unsigned)len, buf);
+    Serial.printf("[BleHid] report boot=%d id=%u len=%u %s\n", g_notifyIsBoot ? 1 : 0, (unsigned)g_notifyReportId,
+                  (unsigned)len, buf);
   }
 #endif
-
-  // Normalize: strip a leading report id (len 9). Boot/report-protocol keyboard
-  // reports are [mod][reserved][k0..k5] (8 bytes) or a compact [mod][k0..k5] (7).
-  const uint8_t* p = data;
-  size_t n = len;
-  if (n == 9) {
-    p += 1;
-    n -= 1;
-  }
 
   // --- Standard keyboard report path -----------------------------------------
   uint8_t mod = 0;
   uint8_t keys[6] = {0};
   bool keyboardShaped = false;
-  if (isBareKeys(g_notifyReportId, n)) {
-    // Every slot from byte 0; the first six keys are kept. Keyboard usages end at
-    // 0xFF, so a 16-bit slot whose high byte is set holds no key.
-    const size_t w = g_bareKeys.slotBytes;
-    size_t k = 0;
-    for (size_t i = 0; i + w <= n && k < 6; i += w) {
-      if (p[i] && (w == 1 || !p[i + 1])) keys[k++] = p[i];
+  const uint8_t* p = data;
+  size_t n = len;
+
+  if (g_notifyIsBoot && len >= 8) {
+    mod = data[0];
+    g_activeMods = mod;
+    for (int i = 0; i < 6; ++i) keys[i] = data[2 + i];
+    keyboardShaped = true;
+  } else if (g_kbdBitmap.bitmapBits > 0 &&
+             (g_notifyReportId == g_kbdBitmap.reportId ||
+              (g_kbdBitmap.reportId != 0 && len == static_cast<size_t>(g_kbdBitmap.totalBytes) + 1 &&
+               data[0] == g_kbdBitmap.reportId))) {
+    const uint8_t* bp = data;
+    size_t bn = len;
+    if (g_kbdBitmap.reportId != 0 && bn == static_cast<size_t>(g_kbdBitmap.totalBytes) + 1 &&
+        bp[0] == g_kbdBitmap.reportId) {
+      bp += 1;
+      bn -= 1;
     }
-    keyboardShaped = true;
-  } else if (n >= 8) {
-    mod = p[0];
-    for (int i = 0; i < 6; ++i) keys[i] = p[2 + i];
-    keyboardShaped = true;
-  } else if (n == 7) {
-    mod = p[0];
-    for (int i = 0; i < 6; ++i) keys[i] = p[1 + i];
-    keyboardShaped = true;
+    const size_t bmpBytes = (g_kbdBitmap.bitmapBits + 7) / 8;
+    if (bn >= static_cast<size_t>(g_kbdBitmap.bitmapByte) + bmpBytes) {
+      if (g_kbdBitmap.modByte < bn) {
+        mod = bp[g_kbdBitmap.modByte];
+        g_activeMods = mod;
+      } else {
+        mod = g_activeMods;
+      }
+      size_t k = 0;
+      for (uint16_t bit = 0; bit < g_kbdBitmap.bitmapBits && k < 6; ++bit) {
+        if (bp[g_kbdBitmap.bitmapByte + (bit / 8)] & (1u << (bit % 8))) {
+          const uint16_t u = g_kbdBitmap.usageMin + bit;
+          if (u >= 4 && u <= 0xFF) keys[k++] = static_cast<uint8_t>(u);
+        }
+      }
+      keyboardShaped = true;
+    }
+  } else if (g_kbdArray.keysCount > 0 &&
+             (g_notifyReportId == g_kbdArray.reportId ||
+              (g_kbdArray.reportId != 0 && len == static_cast<size_t>(g_kbdArray.totalBytes) + 1 &&
+               data[0] == g_kbdArray.reportId))) {
+    const uint8_t* ap = data;
+    size_t an = len;
+    if (g_kbdArray.reportId != 0 && an == static_cast<size_t>(g_kbdArray.totalBytes) + 1 &&
+        ap[0] == g_kbdArray.reportId) {
+      ap += 1;
+      an -= 1;
+    }
+    if (an >= static_cast<size_t>(g_kbdArray.keysByte) + g_kbdArray.keysCount) {
+      if (g_kbdArray.modByte < an) {
+        mod = ap[g_kbdArray.modByte];
+        g_activeMods = mod;
+      } else {
+        mod = g_activeMods;
+      }
+      size_t k = 0;
+      for (uint8_t i = 0; i < g_kbdArray.keysCount && k < 6; ++i) {
+        const uint8_t u = ap[g_kbdArray.keysByte + i];
+        if (u != 0 && u != 0x01) keys[k++] = u;
+      }
+      keyboardShaped = true;
+    }
+  }
+
+  if (!keyboardShaped) {
+    // Normalize: strip a leading report id (len 9). Boot/report-protocol keyboard
+    // reports are [mod][reserved][k0..k5] (8 bytes) or a compact [mod][k0..k5] (7).
+    if (n == 9) {
+      p += 1;
+      n -= 1;
+    }
+    if (isBareKeys(g_notifyReportId, n)) {
+      // Every slot from byte 0; the first six keys are kept. Keyboard usages end at
+      // 0xFF, so a 16-bit slot whose high byte is set holds no key.
+      const size_t w = g_bareKeys.slotBytes;
+      size_t k = 0;
+      for (size_t i = 0; i + w <= n && k < 6; i += w) {
+        if (p[i] && (w == 1 || !p[i + 1])) keys[k++] = p[i];
+      }
+      keyboardShaped = true;
+    } else if (n == 8 && g_notifyReportId != 0x10 && g_notifyReportId != 0x11 && g_notifyReportId != 0x12) {
+      mod = p[0];
+      g_activeMods = mod;
+      for (int i = 0; i < 6; ++i) keys[i] = p[2 + i];
+      keyboardShaped = true;
+    } else if (n == 7 && g_notifyReportId != 0x10 && g_notifyReportId != 0x11 && g_notifyReportId != 0x12) {
+      mod = p[0];
+      g_activeMods = mod;
+      for (int i = 0; i < 6; ++i) keys[i] = p[1 + i];
+      keyboardShaped = true;
+    }
   }
 
   bool emittedKb = false;
@@ -1255,7 +1505,9 @@ void BleKeyboardHost::onReportIngest(const uint8_t* data, size_t len) {
   // A report whose key slots still hold a key belongs to the keyboard path: a
   // remote that streams a held key repeats it, and each repeat would read here
   // as a new press.
-  const bool tryGeneric = !emittedKb && !keyHeld && (g_hasConsumerPage || !g_hasKeyboardPage || n < 7);
+  const bool modifierOnly = keyboardShaped && mod != 0 && !keyHeld;
+  const bool tryGeneric =
+      !emittedKb && !keyHeld && !modifierOnly && n <= 8 && (g_hasConsumerPage || !g_hasKeyboardPage || n < 7);
   if (tryGeneric) {
     size_t codeIdx = 0;
     const uint8_t code = extractPrimaryCode(p, n, &codeIdx);
@@ -1553,6 +1805,10 @@ void BleKeyboardHost::onLinkUp(const char* addr, const char* name, uint8_t type)
   }
 
   g_reconnectIdx = 0;
+  portENTER_CRITICAL(&g_mux);
+  pairingPasskeyReady_ = false;
+  pairingPasskey_ = 0;
+  portEXIT_CRITICAL(&g_mux);
   connecting_ = false;
   connected_ = true;
 }
@@ -1572,6 +1828,8 @@ void BleKeyboardHost::onLinkDown() {
   }
   connected_ = false;
   connecting_ = false;
+  pairingPasskeyReady_ = false;
+  pairingPasskey_ = 0;
   connAddr_[0] = '\0';
   heldUsage_ = 0;
   // No button is held across a link drop, and the next remote may rest on other bytes.
@@ -1583,6 +1841,7 @@ void BleKeyboardHost::onLinkDown() {
   // A link that drops while a key is down never delivers its release. Forget the
   // key, so its first press on the next link reads as a press.
   memset(prevKeys_, 0, sizeof(prevKeys_));
+  g_activeMods = 0;
   g_lastGenericCode = 0;
 }
 
@@ -1590,6 +1849,8 @@ void BleKeyboardHost::onConnectFailed(const char* reason) {
   connected_ = false;
   connecting_ = false;
   portENTER_CRITICAL(&g_mux);
+  pairingPasskeyReady_ = false;
+  pairingPasskey_ = 0;
   strncpy(connectFailure_, reason && reason[0] ? reason : "Connection failed", sizeof(connectFailure_) - 1);
   connectFailure_[sizeof(connectFailure_) - 1] = '\0';
   connectFailed_ = true;
@@ -1638,6 +1899,14 @@ bool BleKeyboardHost::takePairingPasskey(uint32_t& out) {
   }
   portEXIT_CRITICAL(&g_mux);
   return ready;
+}
+
+uint32_t BleKeyboardHost::activePairingPasskey() const {
+  uint32_t key = 0;
+  portENTER_CRITICAL(&g_mux);
+  if (pairingPasskeyReady_) key = pairingPasskey_;
+  portEXIT_CRITICAL(&g_mux);
+  return key;
 }
 
 // --- NVS persistence ---------------------------------------------------------
@@ -1709,6 +1978,7 @@ void BleKeyboardHost::onConnectFailed(const char*) {}
 bool BleKeyboardHost::takeConnectFailure(char*, size_t) { return false; }
 void BleKeyboardHost::onPairingPasskey(uint32_t) {}
 bool BleKeyboardHost::takePairingPasskey(uint32_t&) { return false; }
+uint32_t BleKeyboardHost::activePairingPasskey() const { return 0; }
 void BleKeyboardHost::enqueue(const KeyEvent&) {}
 void BleKeyboardHost::emitUsage(uint8_t, uint8_t) {}
 void BleKeyboardHost::persistBonds() {}

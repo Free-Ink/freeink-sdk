@@ -1337,6 +1337,17 @@ void FreeInkDisplay::skipInitialResync() {
   if (_driver) _driver->skipInitialResync();
 }
 
+void FreeInkDisplay::setGlassFrame(const uint8_t* bwBuffer) {
+  if (!_driver || !bwBuffer) return;
+  if (!_inverted) {
+    _driver->setGlassFrame(_bus, bwBuffer);
+    return;
+  }
+  invertBytes(const_cast<uint8_t*>(bwBuffer), bufferSize);
+  _driver->setGlassFrame(_bus, bwBuffer);
+  invertBytes(const_cast<uint8_t*>(bwBuffer), bufferSize);
+}
+
 void FreeInkDisplay::beginDisplayWork() {
   if (_driver) _driver->beginDisplayWork();
 }

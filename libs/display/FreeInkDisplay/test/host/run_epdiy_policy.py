@@ -18,6 +18,10 @@ code=r'''
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <cstdlib>
+#define MALLOC_CAP_SPIRAM 0
+static void* heap_caps_malloc(size_t n,int){return malloc(n);}
+static void heap_caps_free(void* p){free(p);}
 struct EpdBus {};
 // The window planners and the gray16 window start slice below reference the
 // epdiy geometry types; mirror the real definitions (epdiy.h, PanelDriver.h).
@@ -70,7 +74,7 @@ static int epd_height(){return 8;}
 static uint8_t frontFb[64];
 static uint8_t backFb[64];  // EPDiy's second plane: the clean-from-front rewrite targets it
 static uint8_t* epd_hl_get_framebuffer(void*) {return frontFb;}
-struct Hl {const uint8_t* front_fb; uint8_t* back_fb;};
+struct Hl {uint8_t* front_fb; uint8_t* back_fb;};
 static Hl g_hl{frontFb,backFb};
 // FreeRTOS stubs: the pass task never runs on the host, so the tests drive
 // the worker's half of the protocol by hand through completeQueuedPass(),
@@ -123,7 +127,9 @@ int main() {
  // Half and Full drive every pixel through the built-in wave.
  run(RefreshMode::Half);assert(calls=="F" && selected==&MY_WAVEFORM);
  run(RefreshMode::Full);assert(calls=="F" && selected==&MY_WAVEFORM);
- g_firstFrameAllPixels=true;changed=1;run(RefreshMode::Fast);assert(calls=="F" && selected==&MY_WAVEFORM && !g_firstFrameAllPixels);
+ // The first frame after boot drives the glass to white, then draws from
+ // white: the glass may still show the image from before the boot.
+ g_firstFrameAllPixels=true;changed=1;run(RefreshMode::Fast);assert(calls=="RR" && selected==&MY_WAVEFORM && !g_firstFrameAllPixels);
  g_resyncPending=true;changed=1;run(RefreshMode::Fast);assert(calls=="F" && selected==&MY_WAVEFORM && !g_resyncPending);
  g_basePending=true;changed=1;run(RefreshMode::Fast);assert(!g_basePending);
  g_started=false;changed=1;run(RefreshMode::Fast);assert(calls=="");

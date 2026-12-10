@@ -310,6 +310,13 @@ class PanelDriver {
     (void)ctx;
   }
   virtual void skipInitialResync() {}
+  // The glass shows this B/W frame (for example an image left on the panel
+  // before a reboot). Drivers that track the glass level of each pixel draw
+  // the next frame from it. Default: ignored.
+  virtual void setGlassFrame(EpdBus& bus, const uint8_t* bw) {
+    (void)bus;
+    (void)bw;
+  }
   // Content-polarity hint: true while the facade is rendering inverted (dark
   // background) frames. Differential drivers idle unchanged pixels, so on a
   // dark background the residue of every white->black transition parks in the

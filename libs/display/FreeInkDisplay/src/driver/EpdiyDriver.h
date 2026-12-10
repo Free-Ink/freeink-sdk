@@ -84,6 +84,8 @@ class EpdiyDriver : public PanelDriver {
   // The next frame drives every pixel with GC16 (as Half).
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  // The next frame drives every pixel with GC16 from this frame's levels.
+  void setGlassFrame(EpdBus& bus, const uint8_t* bw) override;
 };
 
 PanelDriver& epdiyDriver();

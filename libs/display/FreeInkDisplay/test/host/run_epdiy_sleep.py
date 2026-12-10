@@ -12,7 +12,12 @@ code=r"""
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <cstdlib>
+#define MALLOC_CAP_SPIRAM 0
+static void* heap_caps_malloc(size_t n,int){return malloc(n);}
+static void heap_caps_free(void* p){free(p);}
 using EpdWaveform=int;
 // The sliced namespace block references the epdiy geometry rect.
 struct EpdRect { int x; int y; int width; int height; };

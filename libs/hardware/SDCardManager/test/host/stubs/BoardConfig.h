@@ -16,12 +16,13 @@
 namespace BoardConfig {
 struct SdmmcPins {
   int clk = 1, cmd = 2, d0 = 3, d1 = 4, d2 = 5, d3 = 6;
+  uint8_t busWidth = 1;
 };
 struct Profile {
   SdmmcPins sdmmc;
   struct {
     int cs = 1, sclk = 2, mosi = 3, miso = 4, powerEnable = -1;
-    bool separateSpi = false, powerActiveHigh = true;
+    bool separateSpi = false, powerActiveHigh = true, powerCycleOnMount = false;
     uint32_t spiHz = 0;
   } sd;
   struct {

@@ -118,9 +118,10 @@ bundled font: exact-value assertions for the five standard Latin ligatures,
 the codepoint-vs-glyph-ID contract boundary, deinit()/re-init cache
 invalidation, and a null-pointer safety check on `Gsub::LigatureGlyphId`.
 
-The GPOS suite covers pair formats and extension lookups, GDEF-based LookupFlag
-filtering (glyph classes, mark attachment classes, and mark filtering sets), and
-truncated/corrupt tables under ASan/UBSan. It checks resident and streamed kerning,
+The GPOS suite covers pair formats and extension lookups, kern lookups adding up
+in LookupList order, GDEF-based LookupFlag filtering (glyph classes, mark
+attachment classes, and mark filtering sets), and truncated/corrupt tables under
+ASan/UBSan. It checks resident and streamed kerning,
 the combined GPOS/GDEF stream budget, and cache release/reinitialization.
 
 ## BLE HID host

@@ -282,6 +282,34 @@ const EpdBoardDefinition BOARD = {
 
 const EpdBoardDefinition& epdBoard() { return BOARD; }
 
+namespace {
+constexpr uint8_t TPS_INT1 = 0x07;
+constexpr uint8_t TPS_INT1_ACQC = 0x02;
+constexpr uint8_t TPS_VCOM2_ACQ = 0x80;
+constexpr uint8_t TPS_VCOM2_HIZ = 0x20;
+constexpr uint8_t TPS_VCOM2_AVG8 = 0x18;  // average eight acquisitions
+}  // namespace
+
+bool vcomKickbackStart() {
+  uint8_t int1 = 0;
+  if (!tpsOk || !tpsWrite(TPS_VCOM2, TPS_VCOM2_HIZ | TPS_VCOM2_AVG8)) return false;
+  tpsRead(TPS_INT1, int1);  // reading clears a stale ACQC
+  return tpsWrite(TPS_VCOM2, TPS_VCOM2_ACQ | TPS_VCOM2_HIZ | TPS_VCOM2_AVG8);
+}
+
+int vcomKickbackRead() {
+  uint8_t int1 = 0, v1 = 0, v2 = 0;
+  if (!tpsRead(TPS_INT1, int1) || !(int1 & TPS_INT1_ACQC)) return 0;
+  if (!tpsRead(TPS_VCOM1, v1) || !tpsRead(TPS_VCOM2, v2)) return 0;
+  return static_cast<int>(((v2 & 0x01u) << 8) | v1) * 10;
+}
+
+void vcomKickbackStop() {
+  const unsigned code = static_cast<unsigned>(vcomMv) / 10;
+  tpsWrite(TPS_VCOM2, (code >> 8) & 0x01);
+  tpsWrite(TPS_VCOM1, code & 0xFF);
+}
+
 bool panelPowerGood() { return tpsOk; }
 
 }  // namespace metalioplus

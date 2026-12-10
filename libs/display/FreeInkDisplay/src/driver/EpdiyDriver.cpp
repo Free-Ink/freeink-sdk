@@ -26,6 +26,8 @@ extern "C" {
 #include <epd_highlevel.h>
 #include <epdiy.h>
 #include <waveforms/my_waveform.h>
+// EPDiy's built-in waveform that drives no pixel (epd_internals.h).
+extern const EpdWaveform epdiy_NULL;
 }
 #endif
 
@@ -550,6 +552,32 @@ PanelGeometry EpdiyDriver::geometry() const {
   return {w, h, wb, static_cast<uint32_t>(wb) * h};
 }
 
+// TPS65185 kick-back measurement: frames with EPDiy's NULL waveform scan the
+// gates without driving any pixel while the chip samples the VCOM pin. Readings
+// outside the range count as failures (0).
+int measureVcomMv() {
+  constexpr int kMinMv = 500;
+  constexpr int kMaxMv = 3500;
+  constexpr int kMaxFrames = 60;
+  int mv = 0;
+  epd_hl_waveform(&g_hl, &epdiy_NULL);
+  epd_poweron();
+  if (metalioplus::panelPowerGood() && metalioplus::vcomKickbackStart()) {
+    uint8_t* fb = epd_hl_get_framebuffer(&g_hl);
+    const size_t n = static_cast<size_t>(epd_width()) * epd_height() / 2;
+    for (int i = 0; i < kMaxFrames && mv == 0; ++i) {
+      memset(fb, (i & 1) ? 0xFF : 0x00, n);
+      epd_hl_update_screen(&g_hl, MODE_DU, 25);
+      mv = metalioplus::vcomKickbackRead();
+    }
+    metalioplus::vcomKickbackStop();
+  }
+  epd_poweroff();
+  epd_hl_waveform(&g_hl, &MY_WAVEFORM);
+  LOG_INF(TAG, "VCOM kick-back read %d mV", mv);
+  return mv >= kMinMv && mv <= kMaxMv ? mv : 0;
+}
+
 void EpdiyDriver::begin(EpdBus& bus) {
   (void)bus;
   if (g_started) return;
@@ -565,6 +593,11 @@ void EpdiyDriver::begin(EpdBus& bus) {
   epd_set_rotation(EPD_ROT_LANDSCAPE);
   my_waveform_init();
   g_hl = epd_hl_init(&MY_WAVEFORM);
+  // Measured on every boot, before phase skipping is on: the
+  // measurement needs every (empty) phase clocked through the panel.
+  const int vcomMv = measureVcomMv();
+  if (vcomMv > 0) epd_set_vcom(vcomMv);
+  LOG_INF(TAG, "VCOM -%d mV%s", vcomMv > 0 ? vcomMv : metalioplus::DEFAULT_VCOM_MV, vcomMv > 0 ? " (measured)" : "");
   // Skip leading phases only when none of the selected transitions drive a pixel.
   epd_set_leading_skip(true);
   // The glass is not cleared here: the first frame starts with a clear cycle

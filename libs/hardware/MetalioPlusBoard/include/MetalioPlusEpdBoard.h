@@ -27,5 +27,12 @@ const EpdBoardDefinition& epdBoard();
 // True after the last epd_poweron() brought the TPS65185 rails up.
 bool panelPowerGood();
 
+// Kick-back measurement, with the rails up: start() floats the VCOM pin and
+// starts an acquisition; the caller clocks frames that drive no pixel until
+// read() returns the voltage in mV (0 while it runs); stop() drives VCOM again.
+bool vcomKickbackStart();
+int vcomKickbackRead();
+void vcomKickbackStop();
+
 }  // namespace metalioplus
 }  // namespace freeink

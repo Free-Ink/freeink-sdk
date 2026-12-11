@@ -2284,13 +2284,29 @@ constexpr uint8_t PICCO_REPORT_TOUCH = 0x01;
 constexpr uint8_t PICCO_MODE_APP = 0xF7;
 constexpr uint8_t PICCO_MODE_BOOTLOADER = 0xFF;
 constexpr unsigned long PICCO_TOUCH_STALE_MS = 3000;
+// Stock (build 3882, FUN_42014398) drains up to 16 queued reports per INT and
+// confirms a lift with two more reads 1 ms apart.
+constexpr uint8_t PICCO_DRAIN_REPORTS = 16;
+constexpr uint8_t PICCO_LIFT_CONFIRM_READS = 2;
+// Stock's two-contact ghost filter: a pair on one row (|dy| < 30, |dx| > 150)
+// with one contact within 32 px of an edge is a single touch at the inner one.
+constexpr int PICCO_GHOST_ROW_PX = 30;
+constexpr int PICCO_GHOST_SPAN_PX = 150;
+constexpr int PICCO_GHOST_EDGE_PX = 32;
 
 // One PIP report into buf (at most cap bytes); returns its length, 0 if none.
 uint16_t piccoReadReport(uint8_t addr, uint8_t* buf, uint16_t cap) {
   if (Wire.requestFrom(addr, static_cast<uint8_t>(2), static_cast<uint8_t>(true)) != 2) return 0;
   const uint8_t low = Wire.read();
   const uint16_t len = low | (static_cast<uint16_t>(Wire.read()) << 8);
-  if (len < 2 || len > cap) return 0;
+  if (len < 2) return 0;
+  if (len > cap) {
+    // Read (and drop) what fits: a report left unread keeps INT asserted and
+    // every later poll would stall on it. Stock reads up to 0x108 bytes.
+    const uint8_t got = Wire.requestFrom(addr, static_cast<uint8_t>(cap), static_cast<uint8_t>(true));
+    for (uint8_t i = 0; i < got; ++i) Wire.read();
+    return 0;
+  }
   const uint8_t got = Wire.requestFrom(addr, static_cast<uint8_t>(len), static_cast<uint8_t>(true));
   for (uint8_t i = 0; i < got; ++i) buf[i] = Wire.read();
   return got == len ? len : 0;
@@ -2448,9 +2464,35 @@ void InputManager::pollTma525c(const unsigned long now) {
     return;
   }
 
+  // Drain the queue like stock: one report per loop pass made taps and
+  // lift-offs arrive late. A lift is only accepted once two more reads 1 ms
+  // apart bring no contact back, so a one-report dropout is not a release.
+  bool lifted = false;
+  uint8_t confirmReads = 0;
+  for (uint8_t n = 0; n < PICCO_DRAIN_REPORTS; ++n) {
+    if (n > 0 && (t.irq < 0 || digitalRead(t.irq) != LOW)) {
+      if (!lifted || confirmReads >= PICCO_LIFT_CONFIRM_READS) break;
+      delay(1);
+      ++confirmReads;
+      continue;
+    }
+    const auto report = readTma525cReport(now);
+    if (report == Tma525cReport::None) continue;  // not a touch report; the cap bounds a stuck INT
+    if (report == Tma525cReport::Contacts) {
+      lifted = false;
+    } else if (!lifted) {
+      lifted = true;
+      confirmReads = 0;
+    }
+  }
+  if (lifted) releaseTma525c(now);
+}
+
+InputManager::Tma525cReport InputManager::readTma525cReport(const unsigned long now) {
+  const auto& t = BoardConfig::ACTIVE.touch;
   uint8_t buf[128];
   const uint16_t len = piccoReadReport(t.i2cAddress, buf, sizeof(buf));
-  if (len < 7 || buf[2] != PICCO_REPORT_TOUCH) return;
+  if (len < 7 || buf[2] != PICCO_REPORT_TOUCH) return Tma525cReport::None;
   const uint8_t count = buf[5] & 0x1F;
   constexpr uint8_t headerBytes = 7;
   constexpr uint8_t recordBytes = 10;
@@ -2462,12 +2504,14 @@ void InputManager::pollTma525c(const unsigned long now) {
     touchSnapshot.idsStable = true;
     touchSnapshot.reportedCount = count;
     LOG_ERR("INPUT", "Invalid Picco touch report: contacts=%u bytes=%u", count, len);
-    return;
+    return Tma525cReport::None;
   }
 
   // Bounded alongside the existing 128-byte report buffer; no heap allocation.
   TouchSnapshot next{};
   next.idsStable = true;
+  uint16_t stockX[MAX_TOUCH_CONTACTS] = {};
+  uint16_t stockY[MAX_TOUCH_CONTACTS] = {};
   for (uint8_t i = 0; i < count; ++i) {
     const uint8_t* rec = &buf[headerBytes + i * recordBytes];
     if (((rec[1] >> 5) & 0x03) == 3) continue;  // explicit lift-off record
@@ -2482,10 +2526,12 @@ void InputManager::pollTma525c(const unsigned long now) {
       touchSnapshot.idsStable = true;
       touchSnapshot.reportedCount = count;
       LOG_ERR("INPUT", "Invalid Picco contact: id=%u x=%u y=%u", id, x, y);
-      return;
+      return Tma525cReport::None;
     }
     const uint16_t px = PICCO_TOUCH_W - x;  // stock orientation
     const uint16_t py = PICCO_TOUCH_H - y;
+    stockX[next.count] = px;
+    stockY[next.count] = py;
     const uint16_t sx = t.swapXY ? py : px;
     const uint16_t sy = t.swapXY ? px : py;
     auto& contact = next.points[next.count++];
@@ -2497,7 +2543,18 @@ void InputManager::pollTma525c(const unsigned long now) {
     if (t.flipY) contact.point.y = static_cast<uint16_t>((t.rawMaxY - t.rawMinY) - contact.point.y);
     contact.point.timestamp = now;
   }
+  if (next.count == 2) {
+    const auto atEdge = [](uint16_t x) { return x < PICCO_GHOST_EDGE_PX || x > PICCO_TOUCH_W - PICCO_GHOST_EDGE_PX; };
+    const int dx = absInt(static_cast<int>(stockX[0]) - static_cast<int>(stockX[1]));
+    const int dy = absInt(static_cast<int>(stockY[0]) - static_cast<int>(stockY[1]));
+    if (dy < PICCO_GHOST_ROW_PX && dx > PICCO_GHOST_SPAN_PX && atEdge(stockX[0]) != atEdge(stockX[1])) {
+      if (atEdge(stockX[0])) next.points[0] = next.points[1];
+      next.count = 1;
+    }
+  }
   next.reportedCount = next.count;
+  // No live contact: the caller confirms the lift before releasing.
+  if (next.count == 0 && touchPressed) return Tma525cReport::Lifted;
   // A lift and another finger's down can share a report with only one live
   // contact. Do not let that new ID inherit the old finger's tap/swipe origin.
   if (touchPressed && touchSnapshot.count == 1 && next.count == 1 && touchSnapshot.points[0].id != next.points[0].id) {
@@ -2510,14 +2567,9 @@ void InputManager::pollTma525c(const unsigned long now) {
     blockMultiTouchGesture();
 
   if (next.count == 0) {
-    if (touchPressed) {
-      touchReleasedEvent = true;
-      lastTouchHeldDurationMs = now - touchDownPoint.timestamp;
-      touchUpPoint = touchPoint;
-    }
     touchPressed = false;
     touchPoint.valid = false;
-    return;
+    return Tma525cReport::Contacts;
   }
 
   touchPoint = next.points[0].point;
@@ -2539,6 +2591,22 @@ void InputManager::pollTma525c(const unsigned long now) {
   }
   touchPressed = true;
   touchReleaseAt = now + PICCO_TOUCH_STALE_MS;
+  return Tma525cReport::Contacts;
+}
+
+// Confirmed lift: the all-up snapshot reaches the gesture recognizer and the
+// single-touch release fires.
+void InputManager::releaseTma525c(const unsigned long now) {
+  touchSnapshot = {};
+  touchSnapshot.idsStable = true;
+  if (piccoMaxContacts >= 2) updateMultiTouchGesture(touchSnapshot, now);
+  if (touchPressed) {
+    touchReleasedEvent = true;
+    lastTouchHeldDurationMs = now - touchDownPoint.timestamp;
+    touchUpPoint = touchPoint;
+  }
+  touchPressed = false;
+  touchPoint.valid = false;
 }
 #endif  // FREEINK_TOUCH_TMA525C
 

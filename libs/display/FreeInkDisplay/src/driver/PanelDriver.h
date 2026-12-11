@@ -99,6 +99,10 @@ class PanelDriver {
     (void)fb;
   }
 
+  // Opt-in shortened single-phase UI waveform for fast menus/scrolling (only used
+  // while readerRefresh is false; followed by idle ghost-scrub maintenance).
+  virtual void setFastUiMode(bool enabled) { (void)enabled; }
+
   // Re-seed the controller's host-managed previous-frame plane (SSD1677 RED RAM)
   // with `buf`, WITHOUT triggering a refresh. A dual-buffer fast refresh only
   // writes RED from `prev` at its start, so between refreshes RED holds the frame

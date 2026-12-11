@@ -35,6 +35,7 @@ struct Uc8253X3Config {
   Uc8253LutBank full;      // OEM full / factory (CDI 0x29)
   Uc8253LutBank gc;        // OEM 4-level grayscale nudge (CDI 0x29)
   Uc8253LutBank preBwMid;  // OEM grayscale preconditioning settle (CDI 0xA9)
+  Uc8253LutBank ultra;     // Opt-in 6-frame single-phase UI differential (CDI 0x29)
   uint8_t lutLen;          // bytes per LUT sent to the controller (42)
   const Uc8253LutBank *directGray =
       nullptr; // optional direct grayscale waveform
@@ -55,6 +56,10 @@ class Uc8253X3Driver : public PanelDriver {
   void deepSleep(EpdBus& bus) override;
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+  void setFastUiMode(bool enabled) override { _fastUiMode = enabled; }
+  bool hasPendingMaintenance() const override;
+  void runMaintenance(EpdBus& bus) override;
   void beginGrayscale(EpdBus &bus, const uint8_t *fb, GrayscaleMode mode,
                             RefreshMode fallback, bool turnOff) override;
   void displayGrayscaleBase(EpdBus &bus, const uint8_t *fb,
@@ -104,6 +109,10 @@ private:
   bool _absoluteInput = false;
   bool _directGrayPass = false;
   bool _directGrayOnPanel = false;
+  bool _readerRefresh = false;
+  bool _fastUiMode = false;
+  bool _needsTurboClean = false;
+  unsigned long _lastUltraMs = 0;
   uint8_t _initialFullSyncsRemaining = 0;
   bool _forceFullSyncNext = false;
   uint8_t _forcedConditionPassesNext = 0;

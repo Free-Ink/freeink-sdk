@@ -382,6 +382,8 @@ int main(int argc, char** argv) {
       driver.setRefreshIdleHook(hook, &calls);
       driver.displayGray(bus, bw.data(), false, nullptr, true);
       assert(calls.count == 2 && "the hook must not run during a four-gray refresh");
+      // Tuned four-gray: light gray's first white pulse is 3 frames (stock 2).
+      assert(bus.lut23.size() == 42 && bus.lut23[9] == 0x83);
       gray3Page(page.data(), RefreshMode::Fast);
       assert(calls.count == 2 && "a hook set before a four-gray refresh must not survive it");
     }

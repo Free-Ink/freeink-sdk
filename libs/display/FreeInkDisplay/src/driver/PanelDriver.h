@@ -56,6 +56,15 @@ class PanelDriver {
   // takes several seconds and disturbs the image, so the caller redraws the
   // screen afterwards (the sleep image is drawn after it).
   virtual void refreshVcom(EpdBus& bus) { (void)bus; }
+  // How light the four image gray levels (black, dark, light, white) look on
+  // the panel, 0 = black to 255 = white, as measured with a gray chart. Image
+  // dithering quantizes to these. Unmeasured panels report even spacing.
+  virtual void imageGrayLevels(uint8_t levels[4]) const {
+    levels[0] = 0;
+    levels[1] = 85;
+    levels[2] = 170;
+    levels[3] = 255;
+  }
   // Called only after the host's complete frame (including grayscale) finishes.
   // Retain controller RAM and the partial-refresh baseline; never reset/sleep.
   virtual void powerOffBetweenFrames(EpdBus& bus) { (void)bus; }

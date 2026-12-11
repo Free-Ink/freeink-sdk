@@ -153,8 +153,8 @@ class InputManager {
   // Press edge with the touch-down position normalized in the panel's native
   // frame.
   bool wasTouchPressedAt(float& nx, float& ny) const;
-  // Off-screen capacitive page keys only; excludes physical buttons sharing
-  // BTN_UP/BTN_DOWN. Bit positions match the button indices.
+  // Off-screen capacitive page keys only; excludes physical volume buttons.
+  // Bit positions match the configured logical button indices.
   uint8_t capacitivePageButtonMask() const {
 #if FREEINK_CAP_TOUCH
     return cstVirtualButtons;
@@ -432,6 +432,11 @@ class InputManager {
   void classifyTouchLongPress(unsigned long now);
   uint8_t cstVirtualButtons = 0;
   unsigned long cstLastSample = 0;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  bool plusContactConfirmed = false;
+  bool plusSwipeAwaitingLift = false;
+  uint8_t plusContactId = 0;
+#endif
   void beginFt5x06();
   void pollFt5x06(unsigned long now);
   bool ft5x06WriteReg(uint8_t reg, uint8_t value);
@@ -553,7 +558,11 @@ class InputManager {
   MultiTouchGestureState multiTouchGestureState = MultiTouchGestureState::Idle;
   TrackedTouchContact multiTouchContacts[MAX_TOUCH_CONTACTS] = {};
   uint8_t trackedTouchContactCount = 0;
-  bool multiTouchRotationEligible = false;  // latched false if any frame leaves the allowed scale band
+  bool multiTouchRotationEligible = false;  // a confirmed scale change vetoes rotation
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  bool multiTouchRotationScaleLike = false;
+  uint32_t multiTouchRotationScaleLikeAt = 0;
+#endif
   bool touchMultiContactSequence = false;   // suppresses single-contact classifiers until full release
   bool multiTouchSwipeEvent = false;
   uint8_t multiTouchSwipeContactCount = 0;

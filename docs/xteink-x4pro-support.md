@@ -105,7 +105,7 @@ hardware, and independently corroborated by an **app1** driver-usage RE:
 | RST | 14 |
 | BUSY | 6 (input, busy = HIGH) |
 
-SDK display SPI defaults to 10 MHz across all controller batches. The older
+SDK display SPI defaults to 16 MHz across all controller batches. The older
 OEM image described here used 5 MHz. Native landscape scan (`NO_FLIP`). GPIO7 is
 *not* a display enable — it is the Right nav button (see
 [Input](#input--digital-buttons--capacitive-home)).

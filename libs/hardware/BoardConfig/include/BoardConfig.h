@@ -1670,7 +1670,8 @@ constexpr BoardProfile STICKY = {
     // vendor demo's pin_config.h confirms these as the EPD bus pins), SD_CS8,
     // SD_PWR_EN10. SD bus-sharing is inferred (the demo doesn't exercise SD) —
     // verify CS/transactions don't collide with the panel on hardware.
-    {13, 12, 14, 8, 10, false, 0},
+    // spiHz 20 MHz: the SD clock Seeed's stock firmware uses.
+    {13, 12, 14, 8, 10, false, 20000000},
     // up5 down6; OK/confirm == power button GPIO4 (vendor demo: PIN_BTN_OK = PIN_POWER_BTN).
     // back/left/right come from touch. Active-low (10K pull-ups to VDD_3V3, button to GND).
     {PIN_UNASSIGNED, 4, PIN_UNASSIGNED, PIN_UNASSIGNED, 5, 6, 4, false},
@@ -1714,7 +1715,18 @@ constexpr BoardProfile STICKY = {
     // Seeed's firmware team; native firmware drives it). Without it the pin's
     // JTAG reset-default pull-up disables charging the whole time we're awake
     // (~0.06 A USB input awake vs ~0.5 A once sleep isolates the pad).
-    {45, 46, 39, false}};
+    {45, 46, 39, false},
+    0,                   // displayControllerVariant
+    {},                  // viewableInsets
+    false,               // batteryChargeStatusActiveHigh
+    NO_I2C_FRONTLIGHT,   // i2cFrontlight
+    {},                  // haptic
+    0,                   // headerOffsetY
+    0,                   // cornerRadius
+    0,                   // tabBarOffsetY
+    100,                 // tabBarHeightPct
+    100,                 // tabBarWidthPct
+    68};                 // wifiMaxTxPower: 17 dBm, the cap Seeed's stock firmware applies
 
 // --- Waveshare ESP32-S3-ePaper-3.97 — ESP32-S3-WROOM-1-N16R8, SSD1677 800x480 --
 // Pins come from the vendor demo sources (waveshareteam/ESP32-S3-ePaper-3.97):

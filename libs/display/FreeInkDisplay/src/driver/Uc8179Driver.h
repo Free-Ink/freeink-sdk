@@ -70,6 +70,14 @@ class Uc8179Driver : public PanelDriver {
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  // Measured on an X4 Pro with a gray chart through the sleep image path: dark
+  // and light gray at 0.24 and 0.70 of the way from black to white.
+  void imageGrayLevels(uint8_t levels[4]) const override {
+    levels[0] = 0;
+    levels[1] = 60;
+    levels[2] = 179;
+    levels[3] = 255;
+  }
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;

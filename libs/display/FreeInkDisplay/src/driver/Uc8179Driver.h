@@ -181,7 +181,6 @@ class Uc8179Driver : public PanelDriver {
   bool _absoluteGrayPlanes = false;
   bool _absoluteInput = false;
   bool _directGrayPass = false;
-  bool _directGrayOnPanel = false;
   bool _directGrayConfigured = false;
   uint8_t _directGrayPlanes = 0;
 
@@ -198,8 +197,7 @@ class Uc8179Driver : public PanelDriver {
   // Set when cleanup skipped restoring the shown text-AA page into RAM.
   bool _textAaRestoreOwed = false;
   // Set after every grayscale refresh. The next ordinary Fast B/W paint uses
-  // stock's non-flashing XTF_PRE_BW_MID transition instead of DU. Explicit Half
-  // remains the complement-driven GC scrub for periodic and sleep cleanup.
+  // stock's non-flashing XTF_PRE_BW_MID transition instead of DU.
   bool _redriveAfterGray = false;
   // Tracks whether the first AA page has completed; Factory.bin skips the
   // XTF_PRE_BW_MID pre-pass only for that first page. AA activation itself uses

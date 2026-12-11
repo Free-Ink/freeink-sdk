@@ -264,7 +264,6 @@ void Uc8179Driver::begin(EpdBus& bus) {
   _s3Stock = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
   _textAa.allocate(_s3Stock, _wb, _h);
   _textPolicy.reset();
-  _directGrayOnPanel = false;
   _directGrayConfigured = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
@@ -437,8 +436,6 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh) mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   _textAa.invalidate();
-  const bool paintDestination = _directGrayOnPanel;
-  _directGrayOnPanel = false;
   restoreBwConfiguration(bus);
   _absoluteInput = false;
   _directGrayPass = false;
@@ -456,45 +453,19 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     memcpy(_grayBase, fb, _bufferSize);
     _grayBaseValid = true;
   }
-  // Full and Half use the clearing OTP GC waveform; only an explicit Fast
-  // request may use the differential DU partial (PTIN/PTOUT). Half additionally
-  // forces every pixel into a transition cell by loading DTM1 with the target's
-  // complement. This matters for AA cleanup: a white target paired with a white
-  // OLD plane selects WW and can look clean while leaving old text charge parked
-  // underneath; gray exposes that latent charge later.
-  //
-  // GHOSTING FIX: the OLD plane (0x10) MUST hold the PREVIOUS displayed frame for
-  // a partial, not a flat 0xFF. In KW mode the (old,new) pair selects the per-
-  // pixel LUT; with old=0xFF only WW/WK fire (white-stays and white->black), so
-  // KW (black->white) NEVER runs and last page's text is never erased = heavy
-  // ghosting. Feeding the previous frame lets KW clear it. (0x10 is synced to the
-  // just-displayed frame in displayFinish; a full refresh reseeds it to white.)
-  // Half is the explicit strong scrub. Post-AA Fast paints are intercepted by
-  // display() and use stock's non-flashing XTF_PRE_BW_MID transition instead.
-  const bool scrub = (mode == RefreshMode::Half);
-  const bool fast = (mode == RefreshMode::Fast) && !scrub && !_needFullClear && _oldPlaneValid;
-
-  if (paintDestination) {
-    streamPlane(bus, CMD_DTM1, fb, true);
-    streamPlane(bus, CMD_DTM2, fb);
-    startBwRefresh(bus, true);
-    bus.waitRefreshComplete(" 8179_BW_TARGET_DRF");
-    bus.cmd(CMD_PARTIAL_OUT);
-  }
+  // As on stock firmware 26120902, the old plane (DTM1) always matches what
+  // the panel shows: the previous frame for a Fast partial (synced in
+  // displayFinish), white for a Half or Full. In KW mode the (old, new) pair
+  // selects the waveform per pixel, so an old plane that claims a transition
+  // the pixel does not make drives it again in the same direction. On the
+  // UC8279 sibling that left black pixels lighter in the grays of the next
+  // four-gray image. Post-AA Fast paints are intercepted by display() and use
+  // stock's non-flashing XTF_PRE_BW_MID transition instead.
+  const bool fast = (mode == RefreshMode::Fast) && !_needFullClear && _oldPlaneValid;
 
   // NEW plane (0x13) = new frame.
   streamPlane(bus, CMD_DTM2, fb);
-  if (!fast) {
-    if (scrub) {
-      // Charge scrub: target white is driven through BW and target black through
-      // WB. No WW/BB pixel is allowed to idle with charge from an older AA page.
-      streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
-    } else {
-      // Full/forced-first flash retains the known absolute-from-white behavior.
-      bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
-    }
-  }
-  // (Ordinary Fast: OLD still holds the previous frame from displayFinish.)
+  if (!fast) bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
   // A completed ordinary refresh supersedes any pending post-AA transition.
   _redriveAfterGray = false;
 
@@ -514,8 +485,12 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
   bus.data(_cfg.ccset);  // 0x02
   bus.cmd(CMD_TSSET);
   bus.data(fast ? _cfg.tssetFast : _cfg.tsset);  // fast 0x5A (frame lever) / full 0x1E
+  // Stock's reader page turn runs its transition tables with a no-drive table
+  // for held black pixels (firmware 26120902, 0x3c47d3c3), not the OTP DU.
+  const bool turnTables = fast && _readerRefresh && _s3Stock;
   bus.cmd(CMD_PANEL_SETTING);
-  bus.data(static_cast<uint8_t>(_cfg.psr0 & 0xDF));  // 0x1F: REG cleared -> OTP + SHL
+  // REG set runs the uploaded tables, REG cleared the OTP waveform.
+  bus.data(turnTables ? _cfg.psr0 : static_cast<uint8_t>(_cfg.psr0 & 0xDF));
   bus.data(psr1());
   if (fast) {
     // Fast-only: PFS/gate-scan re-assert. Full omits these; without them the OTP
@@ -524,6 +499,15 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
     bus.data(pfs());
     bus.cmd(CMD_GATE_SCAN);
     bus.data(_cfg.gateScan);  // 0xE1 <- 0x02
+  }
+  if (turnTables) {
+    for (uint8_t t = 0; t < 4; ++t) {
+      bus.cmd(kGrayPreBwMid[t][0]);
+      bus.data(&kGrayPreBwMid[t][1], 42);
+    }
+    uint8_t held[42] = {0x00, 0x0A, 0x00, 0x00, 0x00, 0x01};
+    bus.cmd(0x24);
+    bus.data(held, sizeof(held));
   }
 
   powerOn(bus, " 8179_PON");
@@ -587,7 +571,6 @@ void Uc8179Driver::skipInitialResync() { _needFullClear = false; }
 void Uc8179Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _textAaRestoreOwed = false;
-  _directGrayOnPanel = false;
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
@@ -894,7 +877,6 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     }
     bus.cmd(CMD_DISPLAY_REFRESH);
     bus.waitBusy(" 8179_DIRECT_GRAY_DRF");
-    _directGrayOnPanel = true;
     _directGrayPass = false;
     _directGrayPlanes = 0;
     _absoluteInput = false;

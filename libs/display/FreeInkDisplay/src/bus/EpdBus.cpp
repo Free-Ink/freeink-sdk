@@ -512,10 +512,28 @@ void EpdBus::waitRefreshComplete(const char* tag) {
 }
 
 void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes) {
-  cmd(ramCmd);  // own CS pulse
+  cmd(ramCmd);            // own CS pulse
   auto txn = beginTxn();  // single CS-low burst for the whole plane
+  digitalWrite(_pins.dc, HIGH);
+  // Batch reversed rows into a 512-byte stack buffer so ESP32-C3 SPI streams
+  // full 64-byte hardware FIFO bursts instead of per-row HAL calls.
+  constexpr uint16_t BATCH_BYTES = 512;
+  if (widthBytes > 0 && widthBytes <= BATCH_BYTES) {
+    uint8_t batch[BATCH_BYTES];
+    const uint16_t rowsPerBatch = BATCH_BYTES / widthBytes;
+    int y = static_cast<int>(height) - 1;
+    while (y >= 0) {
+      uint16_t filled = 0;
+      for (uint16_t n = 0; n < rowsPerBatch && y >= 0; ++n, --y) {
+        memcpy(batch + filled, plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
+        filled = static_cast<uint16_t>(filled + widthBytes);
+      }
+      SPI.writeBytes(batch, filled);
+    }
+    return;
+  }
   for (int y = static_cast<int>(height) - 1; y >= 0; y--) {
-    txn.writeBytes(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
+    SPI.writeBytes(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
   }
 }
 
@@ -542,19 +560,17 @@ void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint
 }
 
 void EpdBus::fillPlane(uint8_t ramCmd, uint8_t fillByte, uint16_t height, uint16_t widthBytes) {
-  // Reusable constant-fill chunk; wide rows are written in multiple bursts so a
-  // widthBytes larger than the chunk is streamed in full (no silent truncation).
-  uint8_t chunk[128];
+  // Stream full 512-byte (8 x 64-byte FIFO) bursts across the plane.
+  uint8_t chunk[512];
   memset(chunk, fillByte, sizeof(chunk));
   cmd(ramCmd);
   auto txn = beginTxn();
-  for (uint16_t y = 0; y < height; y++) {
-    uint16_t remaining = widthBytes;
-    while (remaining) {
-      const uint16_t n = remaining < sizeof(chunk) ? remaining : static_cast<uint16_t>(sizeof(chunk));
-      txn.writeBytes(chunk, n);
-      remaining = static_cast<uint16_t>(remaining - n);
-    }
+  digitalWrite(_pins.dc, HIGH);
+  uint32_t remaining = static_cast<uint32_t>(height) * widthBytes;
+  while (remaining > 0) {
+    const uint16_t n = remaining < sizeof(chunk) ? static_cast<uint16_t>(remaining) : static_cast<uint16_t>(sizeof(chunk));
+    SPI.writeBytes(chunk, n);
+    remaining -= n;
   }
 }
 

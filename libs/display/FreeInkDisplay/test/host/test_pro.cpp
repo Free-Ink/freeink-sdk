@@ -1092,6 +1092,10 @@ static void testOnePassText() {
       } else if (w.command == 0x12) ++activations;
     }
     assert(activations == 1 && d._isScreenOn == !off);
+    if constexpr (std::is_same_v<Driver, Uc8179Driver> || std::is_same_v<Driver, Uc8279X4Driver>) {
+      // Like stock, the page returns while its waveform runs; a power-off page blocks.
+      assert(d.grayRefreshInFlight() == !off);
+    }
     if constexpr (std::is_same_v<Driver, Ssd1677Driver>) {
       Bytes sentHigh(d._textAa.high(), d._textAa.high() + 48000);
       if (held) sentHigh[0] = 0x7f;  // the held page's codes, before high() became its white mask
@@ -1152,6 +1156,16 @@ static void testOnePassText() {
     bus.clear();
     d.cleanupGrayscaleBuffers(bus, base.data());
     for (const auto& w : bus.writes) assert(w.command != 0x12 && w.command != 0x20);
+    if constexpr (std::is_same_v<Driver, Uc8179Driver>) {
+      // UC8179 cleanup only flags the restore, so the waveform stays in flight.
+      assert(d.grayRefreshInFlight() == !off && bus.writes.empty());
+    } else if constexpr (std::is_same_v<Driver, Uc8279X4Driver>) {
+      assert(!d.grayRefreshInFlight());  // its cleanup writes RAM, so it waited first
+    }
+    const unsigned waitsBefore = bus.waits;
+    d.displayFinish(bus, base.data());
+    assert(!d.grayRefreshInFlight());
+    if constexpr (std::is_same_v<Driver, Uc8179Driver>) assert(bus.waits == waitsBefore + (off ? 0 : 1));
   }
   d.setReaderRefresh(false);
   bus.clear();

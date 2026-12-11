@@ -201,6 +201,9 @@ class PanelDriver {
     (void)factoryMode;
     display(bus, fb, nullptr, RefreshMode::Fast, turnOff);
   }
+  // True after displayGray() returned with its waveform still running; the
+  // facade then completes it through displayFinish() before the next bus op.
+  virtual bool grayRefreshInFlight() const { return false; }
   // Diagnostic four-gray comparison. The full frame is first rendered with
   // the controller's flashing OTP waveform; `custom*` is then rebuilt with the
   // driver's non-flashing grayscale path. Default drivers keep the OTP frame.

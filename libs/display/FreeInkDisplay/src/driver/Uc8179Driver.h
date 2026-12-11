@@ -75,6 +75,7 @@ class Uc8179Driver : public PanelDriver {
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
   bool supportsAsyncDisplay() const override { return true; }
+  bool grayRefreshInFlight() const override { return _pendingText; }
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
@@ -123,6 +124,7 @@ class Uc8179Driver : public PanelDriver {
   // PON if the panel is off, then the default VCOM_DC if it was overridden.
   void powerOn(EpdBus& bus, const char* tag);
   void displayTextPage(EpdBus& bus, bool turnOff);
+  void finishTextPage(EpdBus& bus);
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
   void configureDirectGrayscale(EpdBus& bus);
@@ -198,6 +200,7 @@ class Uc8179Driver : public PanelDriver {
 
   // Async split state (see Uc8279Driver for the contract).
   bool _pendingRefresh = false;
+  bool _pendingText = false;  // one-pass text waveform started, not yet waited out
   bool _pendingTurnOff = false;
   bool _pendingPartial = false;  // this refresh used the PTIN/PTOUT partial path
 };

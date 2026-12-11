@@ -87,6 +87,7 @@ class Uc8279X4Driver : public PanelDriver {
   void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
                      uint16_t h, bool turnOff) override;
   bool supportsAsyncDisplay() const override { return true; }
+  bool grayRefreshInFlight() const override { return _pendingText; }
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
@@ -140,6 +141,7 @@ class Uc8279X4Driver : public PanelDriver {
   uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }
   uint8_t pll() const { return _s3Stock ? 0x09 : _cfg.pll; }
   void displayTextPage(EpdBus& bus, bool turnOff);
+  void finishTextPage(EpdBus& bus);
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
   // Stream a framebuffer into a RAM plane: 0xFF padding for gates before the
@@ -195,6 +197,7 @@ class Uc8279X4Driver : public PanelDriver {
   bool _redriveAfterGray = false;
   // Async split state (see Uc8179Driver for the contract).
   bool _pendingRefresh = false;
+  bool _pendingText = false;  // one-pass text waveform started, not yet waited out
   bool _pendingTurnOff = false;
   bool _pendingPartial = false;
   // Set by displayWindow() for the duration of one refresh; consumed by

@@ -542,6 +542,7 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
 }
 
 void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  finishTextPage(bus);
   if (!_pendingRefresh) return;
   _pendingRefresh = false;
   if (_pendingGrayBase) {
@@ -846,18 +847,30 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   int doses[4];
   textProfileDoses(profile, doses);
   _textAa.finish(doses[0], doses[1], doses[2], doses[3]);
-  bus.waitRefreshComplete("UC8179 one-pass text AA");
-  if (bus.isBusy()) { _textAa.invalidate(); _needFullClear = true; return; }
   _textPolicy.shown(page);
   _grayRefreshedOnce = true;
   _needFullClear = false;
   _oldPlaneValid = false;
   _bwPlanesSynced = false;
   _redriveAfterGray = true;
+  // Like stock, return while the waveform runs; displayFinish() waits it out.
+  // A page that powers the panel off stays blocking.
+  _pendingText = true;
   if (turnOff) {
+    finishTextPage(bus);
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy("text AA power off");
     _isScreenOn = false;
+  }
+}
+
+void Uc8179Driver::finishTextPage(EpdBus& bus) {
+  if (!_pendingText) return;
+  _pendingText = false;
+  bus.waitRefreshComplete("UC8179 one-pass text AA");
+  if (bus.isBusy()) {
+    _textAa.invalidate();
+    _needFullClear = true;
   }
 }
 
@@ -969,6 +982,9 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
 }
 
 void Uc8179Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
+  // The text-page branch below only sets a flag, so it may run while that
+  // page's waveform is still in flight; every other branch writes the bus.
+  if (!_textAa.onPanel()) finishTextPage(bus);
   if (_textAa.active()) {
     // A skipped AA pass still owes the caller its deferred B/W page.
     display(bus, bw ? bw : _textAa.base(), nullptr, RefreshMode::Fast, true);

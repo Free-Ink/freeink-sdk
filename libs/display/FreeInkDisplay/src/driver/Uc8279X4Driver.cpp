@@ -578,6 +578,7 @@ void Uc8279X4Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t
 }
 
 void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  finishTextPage(bus);
   if (!_pendingRefresh) return;
   _pendingRefresh = false;
 
@@ -783,8 +784,8 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   bus.data(_cfg.psr0);
   bus.data(psr1());
   bus.cmd(CMD_DISPLAY_REFRESH);
-  bus.waitRefreshComplete("UC8279 one-pass text AA");
-  if (bus.isBusy()) { _textAa.invalidate(); _needFullClear = true; return; }
+  // Like stock, update the charge history while the waveform runs and return;
+  // displayFinish() waits it out. A failed refresh discards the history.
   _grayRefreshedOnce = true;
   int doses[4];
   textProfileDoses(profile, doses);
@@ -793,10 +794,23 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   _needFullClear = false;
   _oldPlaneValid = false;
   _redriveAfterGray = true;
+  _pendingText = true;
+  // A page that powers the panel off stays blocking.
   if (turnOff) {
+    finishTextPage(bus);
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy("text AA power off");
     _isScreenOn = false;
+  }
+}
+
+void Uc8279X4Driver::finishTextPage(EpdBus& bus) {
+  if (!_pendingText) return;
+  _pendingText = false;
+  bus.waitRefreshComplete("UC8279 one-pass text AA");
+  if (bus.isBusy()) {
+    _textAa.invalidate();
+    _needFullClear = true;
   }
 }
 
@@ -996,6 +1010,7 @@ void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
 }
 
 void Uc8279X4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
+  finishTextPage(bus);  // every branch writes the bus
   if (_textAa.active()) {
     // A skipped AA pass still owes the caller its deferred B/W page.
     display(bus, bw ? bw : _textAa.base(), nullptr, RefreshMode::Fast, true);

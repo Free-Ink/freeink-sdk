@@ -52,6 +52,10 @@ class PanelDriver {
   // --- lifecycle ---
   virtual void begin(EpdBus& bus) = 0;
   virtual void deepSleep(EpdBus& bus) = 0;
+  // Measures and records the panel's VCOM_DC where the driver supports it. It
+  // takes several seconds and disturbs the image, so the caller redraws the
+  // screen afterwards (the sleep image is drawn after it).
+  virtual void refreshVcom(EpdBus& bus) { (void)bus; }
   // Called only after the host's complete frame (including grayscale) finishes.
   // Retain controller RAM and the partial-refresh baseline; never reset/sleep.
   virtual void powerOffBetweenFrames(EpdBus& bus) { (void)bus; }

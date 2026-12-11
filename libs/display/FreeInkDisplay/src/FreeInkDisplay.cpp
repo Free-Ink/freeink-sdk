@@ -1291,6 +1291,13 @@ void FreeInkDisplay::setCustomLUT(bool enabled, const unsigned char* lutData) {
   _driver->setCustomLut(_bus, enabled, lutData);
 }
 
+void FreeInkDisplay::refreshVcom() {
+  if (!_driver) return;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  _driver->refreshVcom(_bus);
+}
+
 void FreeInkDisplay::deepSleep() {
   cancelGrayscalePass();
   DisplayPmLock pmLock;

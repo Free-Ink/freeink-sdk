@@ -225,8 +225,24 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
   hardwareReset(bus);
   initController(bus, Session::Bw);
   // Stock writes a fixed 0x32, which left static pages fuzzing on later panel
-  // batches. The controller's auto-measure read 0x39-0x3C on one such unit.
-  _vcom = ucMeasuredVcomDc(bus, DEFAULT_VCOM_DC);
+  // batches (the controller's auto-measure read 0x39-0x3C on one such unit).
+  // Wake never measures: it would delay the first paint by about 9 s.
+  _vcom = ucVcomFromHistory(STOCK_VCOM_DC);
+  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
+  _firstRefreshPending = true;
+}
+
+void Uc8279cA4Driver::refreshVcom(EpdBus& bus) {
+  // The measurement needs a freshly initialized controller (after a gray paint
+  // it reads 0x00), and leaves it in the state begin() does.
+  _redriveAfterGray = false;
+  _gray3HistoryValid = false;
+  _gray3Session = false;
+  _basePending = false;
+  hardwareReset(bus);
+  initController(bus, Session::Bw);
+  ucRecordVcomReading(bus);
+  _vcom = ucVcomFromHistory(STOCK_VCOM_DC);
   bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
   _firstRefreshPending = true;
 }

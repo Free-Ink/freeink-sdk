@@ -18,6 +18,7 @@ class Uc8279cA4Driver : public PanelDriver {
   PanelGeometry geometry() const override;
 
   void begin(EpdBus& bus) override;
+  void refreshVcom(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void controllerIdle(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
@@ -100,10 +101,10 @@ class Uc8279cA4Driver : public PanelDriver {
   // paint. The first frame is driven to its inverse, then to the target with
   // DTM1 = inverse, so every pixel swings both ways under the full LUT.
   bool _firstRefreshPending = false;
-  // VCOM_DC for every session, set in begin(). The default is used when
-  // auto-measure fails.
-  static constexpr uint8_t DEFAULT_VCOM_DC = 0x3b;
-  uint8_t _vcom = DEFAULT_VCOM_DC;
+  // VCOM_DC for every session: the median of the recorded readings
+  // (refreshVcom), stock 0x32 until three exist.
+  static constexpr uint8_t STOCK_VCOM_DC = 0x32;
+  uint8_t _vcom = STOCK_VCOM_DC;
   uint8_t* _grayLsb = nullptr;
   uint8_t* _grayMsb = nullptr;
   // The overlay base (bit 1 = white): stashed undisplayed by beginGrayscale(),

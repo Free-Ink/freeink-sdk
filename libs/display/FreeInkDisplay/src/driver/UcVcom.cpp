@@ -40,4 +40,51 @@ uint8_t ucMeasuredVcomDc(EpdBus& bus, const uint8_t fallback) {
   return vcom == MEASURE_FAILED ? fallback : vcom;
 }
 
+namespace {
+constexpr char HISTORY_KEY[] = "vcom_hist";
+struct VcomHistory {
+  uint8_t count = 0;
+  uint8_t readings[3] = {};
+};
+
+VcomHistory loadHistory(nvs_handle_t nvs) {
+  VcomHistory history;
+  size_t size = sizeof(history);
+  if (nvs_get_blob(nvs, HISTORY_KEY, &history, &size) != ESP_OK || size != sizeof(history) || history.count > 3)
+    history = {};
+  return history;
+}
+}  // namespace
+
+uint8_t ucVcomFromHistory(const uint8_t fallback) {
+  nvs_handle_t nvs;
+  if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return fallback;
+  const VcomHistory history = loadHistory(nvs);
+  nvs_close(nvs);
+  if (history.count < 3) return fallback;
+  return ucvcom::median3(history.readings[0], history.readings[1], history.readings[2]);
+}
+
+bool ucRecordVcomReading(EpdBus& bus) {
+  const unsigned long start = millis();
+  bus.cmdData(CMD_AUTO_MEASURE_VCOM, &AUTO_MEASURE_START, 1);
+  while (!bus.isBusy() && millis() - start < 50) delay(1);
+  bus.waitBusy(" VCOM auto-measure");
+  const unsigned long runMs = millis() - start;
+  uint8_t value = 0;
+  bus.readHalfDuplex(CMD_VCOM_VALUE, &value, 1);
+  if (!ucvcom::validReading(value, runMs)) return false;
+  nvs_handle_t nvs;
+  if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return false;
+  VcomHistory history = loadHistory(nvs);
+  // Newest first; the oldest reading drops out.
+  history.readings[2] = history.readings[1];
+  history.readings[1] = history.readings[0];
+  history.readings[0] = value;
+  if (history.count < 3) ++history.count;
+  const bool stored = nvs_set_blob(nvs, HISTORY_KEY, &history, sizeof(history)) == ESP_OK && nvs_commit(nvs) == ESP_OK;
+  nvs_close(nvs);
+  return stored;
+}
+
 }  // namespace freeink

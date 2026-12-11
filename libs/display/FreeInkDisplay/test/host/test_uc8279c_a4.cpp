@@ -6,6 +6,11 @@
 #include <vector>
 
 #include "driver/Uc8279cA4Driver.h"
+#include "driver/UcVcom.h"
+
+namespace freeink {
+extern unsigned vcomRecords;
+}
 #include "esp_heap_caps.h"
 
 int main(int argc, char** argv) {
@@ -15,8 +20,17 @@ int main(int argc, char** argv) {
   std::vector<uint8_t> bw(bytes, 0xff), gray(bytes, 0xaa);
   EpdBus bus;
   auto& driver = uc8279cA4Driver();
+  // Reading checks: a window around stock 0x32, a normal-length run, median of three.
+  static_assert(ucvcom::validReading(0x3c, 9281) && ucvcom::validReading(0x32, 9310));
+  static_assert(!ucvcom::validReading(0x00, 9281) && !ucvcom::validReading(0x01, 9201));
+  static_assert(!ucvcom::validReading(0x10, 9281) && !ucvcom::validReading(0x50, 9281));
+  static_assert(!ucvcom::validReading(0x3c, 40) && !ucvcom::validReading(0x3c, 30000));
+  static_assert(ucvcom::median3(0x3c, 0x3d, 0x3c) == 0x3c && ucvcom::median3(0x30, 0x46, 0x3a) == 0x3a);
+  static_assert(ucvcom::median3(0x28, 0x3c, 0x3d) == 0x3c && ucvcom::median3(0x3d, 0x28, 0x3c) == 0x3c);
+
   driver.begin(bus);
-  assert(bus.vcom == 0x3c && "B/W initialization must use the measured VCOM");
+  assert(bus.vcom == 0x3c && "B/W initialization must use the recorded VCOM");
+  assert(vcomRecords == 0 && "wake must not measure");
 
   // A real reader AA turn: base -> gray masks -> restore base -> different page.
   // The target differs from both the old base and the gray selector planes.
@@ -506,7 +520,19 @@ int main(int argc, char** argv) {
       history = true;
     }
   }
+  // Sleep-time VCOM refresh: one recorded reading, the recorded VCOM written,
+  // and the next paint behaves as after wake (Gray3 history dropped).
+  {
+    const unsigned recordsBefore = vcomRecords;
+    bus.vcom = 0;
+    driver.refreshVcom(bus);
+    assert(vcomRecords == recordsBefore + 1 && bus.vcom == 0x3c);
+    const unsigned refreshesBefore = bus.refreshes;
+    std::vector<uint8_t> page(bytes, 0xff);
+    driver.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.refreshes > refreshesBefore);
+  }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
-               "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, Gray3 codes against "
+               "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
                "a reference\n";
 }

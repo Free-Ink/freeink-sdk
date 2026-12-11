@@ -46,8 +46,8 @@ class EpdBus {
   uint8_t command=0;
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters;
-  unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0;
-  void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; }
+  unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0, partialIns=0, partialOuts=0;
+  void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; if(c == 0x91) ++partialIns; if(c == 0x92) ++partialOuts; }
   void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); data(a); data(b); }
   void data(uint8_t) {}
   void data(const uint8_t* p, size_t n) {
@@ -125,6 +125,27 @@ int main() {
  const auto before = bus.refreshes;
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
  assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
+ // Deferred grayscale base and async precondition: polling finish (zero interrupt waits) and paired PARTIAL_IN/OUT.
+ assert(d.supportsDeferredGrayscaleBase());
+ d.cleanupGrayscaleBuffers(bus, fb.data());
+ const auto preIn = bus.partialIns, preOut = bus.partialOuts, preRef = bus.refreshes;
+ assert(d.preconditionGrayscaleStart(bus, 0, 0, 792, 528));
+ assert(bus.partialIns == preIn + 1 && bus.partialOuts == preOut && bus.refreshes == preRef + 1);
+ d.displayFinish(bus, fb.data());
+ assert(bus.partialOuts == preOut + 1 && bus.interruptWaits == 0);
+ const auto beforeDeferred = bus.refreshes;
+ assert(d.displayGrayscaleBaseStart(bus, fb.data(), freeink::RefreshMode::Fast, false));
+ assert(bus.refreshes == beforeDeferred + 1 && bus.interruptWaits == 0);
+ d.displayFinish(bus, fb.data());
+ assert(bus.partialOuts == preOut + 1 && bus.interruptWaits == 0);
+ // One-shot skipInitPlaneFill skips the 104 KB white-fill in begin(), then resets.
+ bus.oldPlane.clear();
+ bus.newPlane.clear();
+ d.setSkipInitPlaneFill(true);
+ d.begin(bus);
+ assert(bus.oldPlane.empty() && bus.newPlane.empty());
+ d.begin(bus);
+ assert(bus.oldPlane.size() == fb.size() && bus.newPlane.size() == fb.size());
  std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
 }
 """)

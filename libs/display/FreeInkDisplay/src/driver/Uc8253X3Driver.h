@@ -55,12 +55,18 @@ class Uc8253X3Driver : public PanelDriver {
   void deepSleep(EpdBus& bus) override;
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayFinish(EpdBus& bus, const uint8_t* fb) override;
   void beginGrayscale(EpdBus &bus, const uint8_t *fb, GrayscaleMode mode,
                             RefreshMode fallback, bool turnOff) override;
   void displayGrayscaleBase(EpdBus &bus, const uint8_t *fb,
                                   RefreshMode fallback, bool turnOff) override;
+  bool supportsDeferredGrayscaleBase() const override { return true; }
+  bool displayGrayscaleBaseStart(EpdBus &bus, const uint8_t *fb,
+                                 RefreshMode fallback, bool turnOff) override;
   void preconditionGrayscale(EpdBus &bus, uint16_t x, uint16_t y, uint16_t w,
                              uint16_t h) override;
+  bool preconditionGrayscaleStart(EpdBus &bus, uint16_t x, uint16_t y, uint16_t w,
+                                  uint16_t h) override;
   GrayscaleCapabilities grayscaleCapabilities(
       GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode == GrayscaleMode::Direct && !_cfg.directGray) return {};
@@ -82,6 +88,7 @@ class Uc8253X3Driver : public PanelDriver {
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  void setSkipInitPlaneFill(bool skip) override { _skipInitPlaneFill = skip; }
 
 private:
   void initController(EpdBus &bus);
@@ -111,6 +118,10 @@ private:
     bool lastBaseWasPartial = false;
     bool lsbValid = false;
   } _grayState;
+  bool _pendingGrayBase = false;
+  bool _pendingGrayBaseBusySeen = false;
+  bool _pendingPartialOut = false;
+  bool _skipInitPlaneFill = false;
 };
 
 PanelDriver& uc8253X3Driver();

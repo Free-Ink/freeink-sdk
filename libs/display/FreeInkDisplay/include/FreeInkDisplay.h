@@ -73,7 +73,7 @@ class FreeInkDisplay {
   // periodic-full cadence (currently the EEGO A4's UC8279C driver).
   void setHoldPeriodicFullRefresh(bool hold);
 
-  void begin();
+  void begin(bool skipInitPlaneFill = false);
 
   // Legacy compile-time dimensions kept for compatibility.
   static constexpr uint16_t DISPLAY_WIDTH = 800;
@@ -128,6 +128,7 @@ class FreeInkDisplay {
   // Uc8253X3Driver::preconditionGrayscale.
   void preconditionGrayscale();
   void preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w, uint16_t h);
+  bool preconditionGrayscaleAsync();
 
   // Display the framebuffer as the base frame for a grayscale overlay that
   // follows. X3 uses the OEM differential base waveform; other panels display

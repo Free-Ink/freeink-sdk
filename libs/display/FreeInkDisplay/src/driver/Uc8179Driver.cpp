@@ -252,11 +252,6 @@ void Uc8179Driver::powerOn(EpdBus& bus, const char* tag) {
     bus.waitBusy(tag);
     _isScreenOn = true;
     _vcomDefault = false;
-    if (_s3Stock && !_vcomMeasured) {
-      // Panels differ; the first power-on measures it (cached in NVS).
-      _vcomDc = ucMeasuredVcomDc(bus, VCOM_FALLBACK);
-      _vcomMeasured = true;
-    }
   }
   if (_s3Stock && !_vcomDefault) {
     bus.cmd(CMD_VCOM_DC);
@@ -283,6 +278,9 @@ void Uc8179Driver::begin(EpdBus& bus) {
 #endif
   bus.reset(50);
   initController(bus);
+  // Panels differ: the median of the recorded readings (refreshVcom), stock
+  // 0x14 until three exist. Wake never measures: it takes about 9 s.
+  _vcomDc = _s3Stock ? ucVcomFromHistory(VCOM_FALLBACK) : VCOM_FALLBACK;
 }
 
 void Uc8179Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
@@ -1038,6 +1036,17 @@ static const Uc8179Config& uc8179ActiveConfig() { return uc8179DefaultConfig(); 
 PanelDriver& uc8179Driver() {
   static Uc8179Driver instance(uc8179ActiveConfig());
   return instance;
+}
+
+void Uc8179Driver::refreshVcom(EpdBus& bus) {
+  if (!_s3Stock) return;
+  // The measurement needs a freshly reset, powered controller; begin() leaves
+  // the driver as after a reset, with a full clean owed to the next paint.
+  begin(bus);
+  powerOn(bus, " 8179_vcom_PON");
+  ucRecordVcomReading(bus, ucvcom::X4_WINDOW);
+  _vcomDc = ucVcomFromHistory(VCOM_FALLBACK);
+  _vcomDefault = false;
 }
 
 }  // namespace freeink

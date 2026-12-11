@@ -307,6 +307,9 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
   _redriveAfterGray = false;
   bus.reset(50);
   initController(bus);
+  // Panels differ: the median of the recorded readings (refreshVcom), stock
+  // 0x14 until three exist. Wake never measures: it takes about 9 s.
+  _vcomDc = _s3Stock ? ucVcomFromHistory(VCOM_FALLBACK) : VCOM_FALLBACK;
   // Framebuffer-sized scratch for the grayscale absolute-plane fold (SPIRAM;
   // falls back to a plain malloc). If it can't be had, copyGrayscale* degrade to
   // the raw-plane fallback path.
@@ -405,11 +408,6 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom
     bus.waitBusy(tag);
     _isScreenOn = true;
     _vcomDefault = false;
-    if (_s3Stock && !_vcomMeasured) {
-      // Panels differ; the first power-on measures it (cached in NVS).
-      _vcomDc = ucMeasuredVcomDc(bus, VCOM_FALLBACK);
-      _vcomMeasured = true;
-    }
   }
   if (_s3Stock && !_vcomDefault && !keepVcom) {
     bus.cmd(CMD_VCOM_DC);
@@ -1068,6 +1066,17 @@ static const Uc8279X4Config& uc8279X4ActiveConfig() {
 PanelDriver& uc8279X4Driver() {
   static Uc8279X4Driver instance(uc8279X4ActiveConfig());
   return instance;
+}
+
+void Uc8279X4Driver::refreshVcom(EpdBus& bus) {
+  if (!_s3Stock) return;
+  // The measurement needs a freshly reset, powered controller; begin() leaves
+  // the driver as after a reset, with a full clean owed to the next paint.
+  begin(bus);
+  powerOnIfNeeded(bus, " 8279x4_vcom_PON");
+  ucRecordVcomReading(bus, ucvcom::X4_WINDOW);
+  _vcomDc = ucVcomFromHistory(VCOM_FALLBACK);
+  _vcomDefault = false;
 }
 
 }  // namespace freeink

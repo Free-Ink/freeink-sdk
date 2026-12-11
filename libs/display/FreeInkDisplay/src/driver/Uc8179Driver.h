@@ -70,6 +70,7 @@ class Uc8179Driver : public PanelDriver {
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  void refreshVcom(EpdBus& bus) override;
   // Measured on an X4 Pro with a gray chart through the sleep image path: dark
   // and light gray at 0.24 and 0.70 of the way from black to white.
   void imageGrayLevels(uint8_t levels[4]) const override {
@@ -125,7 +126,6 @@ class Uc8179Driver : public PanelDriver {
   bool _vcomDefault = false;
   // The panel's VCOM_DC, measured at the first power-on (X4 Pro / X4C).
   uint8_t _vcomDc = 0x14;
-  bool _vcomMeasured = false;
   TextPagePolicy _textPolicy;
   uint8_t psr1() const { return _s3Stock ? 0x48 : _cfg.psr1; }
   uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }

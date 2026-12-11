@@ -21,10 +21,14 @@ int main(int argc, char** argv) {
   EpdBus bus;
   auto& driver = uc8279cA4Driver();
   // Reading checks: a window around stock 0x32, a normal-length run, median of three.
-  static_assert(ucvcom::validReading(0x3c, 9281) && ucvcom::validReading(0x32, 9310));
-  static_assert(!ucvcom::validReading(0x00, 9281) && !ucvcom::validReading(0x01, 9201));
-  static_assert(!ucvcom::validReading(0x10, 9281) && !ucvcom::validReading(0x50, 9281));
-  static_assert(!ucvcom::validReading(0x3c, 40) && !ucvcom::validReading(0x3c, 30000));
+  constexpr auto a4 = ucvcom::A4_WINDOW, x4 = ucvcom::X4_WINDOW;
+  static_assert(ucvcom::validReading(0x3c, 9281, a4) && ucvcom::validReading(0x32, 9310, a4));
+  static_assert(!ucvcom::validReading(0x00, 9281, a4) && !ucvcom::validReading(0x01, 9201, a4));
+  static_assert(!ucvcom::validReading(0x10, 9281, a4) && !ucvcom::validReading(0x50, 9281, a4));
+  static_assert(!ucvcom::validReading(0x3c, 40, a4) && !ucvcom::validReading(0x3c, 30000, a4));
+  // X4 Pro / X4 Classic: around stock 0x14 (an X4 Classic read 0x16).
+  static_assert(ucvcom::validReading(0x14, 9281, x4) && ucvcom::validReading(0x16, 9281, x4));
+  static_assert(!ucvcom::validReading(0x04, 9281, x4) && !ucvcom::validReading(0x32, 9281, x4));
   static_assert(ucvcom::median3(0x3c, 0x3d, 0x3c) == 0x3c && ucvcom::median3(0x30, 0x46, 0x3a) == 0x3a);
   static_assert(ucvcom::median3(0x28, 0x3c, 0x3d) == 0x3c && ucvcom::median3(0x3d, 0x28, 0x3c) == 0x3c);
 

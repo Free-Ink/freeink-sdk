@@ -115,9 +115,12 @@ inline void* heap_caps_malloc(size_t n, int) {
     (root / "UcVcomFake.cpp").write_text("""#include "driver/UcVcom.h"
 namespace freeink {
 unsigned vcomRecords = 0;
-uint8_t ucMeasuredVcomDc(EpdBus&, uint8_t) { return 0x3c; }
 uint8_t ucVcomFromHistory(uint8_t) { return 0x3c; }
-bool ucRecordVcomReading(EpdBus&) { ++vcomRecords; return true; }
+bool ucRecordVcomReading(EpdBus&, ucvcom::Window window) {
+  if (window.minReading == ucvcom::A4_WINDOW.minReading && window.maxReading == ucvcom::A4_WINDOW.maxReading)
+    ++vcomRecords;
+  return true;
+}
 }
 """)
     exe = root / "test_uc8279c_a4"

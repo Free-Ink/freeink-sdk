@@ -253,7 +253,7 @@ void Uc8279cA4Driver::refreshVcom(EpdBus& bus) {
   _basePending = false;
   hardwareReset(bus);
   initController(bus, Session::Bw);
-  ucRecordVcomReading(bus);
+  ucRecordVcomReading(bus, ucvcom::A4_WINDOW);
   _vcom = ucVcomFromHistory(STOCK_VCOM_DC);
   bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
   _firstRefreshPending = true;

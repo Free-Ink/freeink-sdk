@@ -11,6 +11,7 @@ Device build flags and dependencies are in [platformio.sample.ini](../platformio
 | [FreeInkUI](freeink-ui.md) | UI runtime, components, themes, input adapters, and adoption |
 | [FreeInkBook](freeink-book.md) | EPUB parsing, layout, fonts, rendering, and caches |
 | [Grayscale capabilities](grayscale-capabilities.md) | Overlay and absolute encodings, uploads, and recovery |
+| [Measuring gray levels](measuring-gray-levels.md) | Gray chart and photo measurement of a panel's four image gray levels |
 | [Deferred refresh migration](deferred-refresh-migration.md) | Split refresh interface and consumer migration |
 | [MCU portability](consumer-mcu-portability.md) | Runtime profiles, GPIO wakeup, and C3/S3 differences |
 | [BLE keyboard host](ble-keyboard-host.md) | Enabling and using BLE HID input |

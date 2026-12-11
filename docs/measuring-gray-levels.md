@@ -20,6 +20,7 @@ phone or camera, a computer with Python 3 and [Pillow](https://pypi.org/project/
 | EEGO A4 (UC8279C) | 0 / 87 / 168 / 255 |
 | Xteink X4 Pro, X4 Classic (UC8179) | 0 / 60 / 179 / 255 |
 | Xteink X4 Classic, X4 Pro (UC8279) | 0 / 43 / 125 / 255 |
+| Xteink X4 Pro (SSD1677) | 0 / 89 / 204 / 255 |
 | Onyx Picco (SE0400NQW47) | 0 / 92 / 199 / 255 |
 
 Other panels use even spacing until measured.

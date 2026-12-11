@@ -1412,6 +1412,20 @@ void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int si
   _customLutActive = true;
 }
 
+// Measured on an X4 Pro (SSD1677) with a gray chart through the sleep image
+// path: dark and light gray at about 0.35 and 0.80 of the way from black to
+// white. Other boards on this driver are not measured and keep even spacing.
+void Ssd1677Driver::imageGrayLevels(uint8_t levels[4]) const {
+  if (!BoardConfig::isX4Pro()) {
+    PanelDriver::imageGrayLevels(levels);
+    return;
+  }
+  levels[0] = 0;
+  levels[1] = 89;
+  levels[2] = 204;
+  levels[3] = 255;
+}
+
 void Ssd1677Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _textAaRestoreOwed = false;

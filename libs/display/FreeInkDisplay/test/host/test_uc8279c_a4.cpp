@@ -269,10 +269,11 @@ int main(int argc, char** argv) {
            bus.newAtRefresh[physical0] == 0b00010000);
   }
   {
-    // A cleanup request runs stock's inverted page first, then the page.
+    // A cleanup request runs stock's inverted page first, then the page, then
+    // one more pass that re-drives the black.
     const auto before = bus.refreshes;
     gray3Page(page.data(), RefreshMode::Half);
-    assert(bus.refreshes == before + 2 && "cleanup page must show the inverted page, then the page");
+    assert(bus.refreshes == before + 3 && "cleanup page must show the inverted page, then the page twice");
   }
   {
     // A stashed base whose gray pass never runs still reaches the panel.

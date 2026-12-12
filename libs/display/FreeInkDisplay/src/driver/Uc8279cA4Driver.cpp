@@ -625,8 +625,13 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
     }
     // Stock's periodic cleanup: the page with black and white swapped (grays
     // kept), then the page itself, both as Gray3 transitions.
-    if (_cleanupPage) showGray3(bus, /*inverted=*/true, twoGrays);
+    const bool cleanup = _cleanupPage;
+    if (cleanup) showGray3(bus, /*inverted=*/true, twoGrays);
     showGray3(bus, /*inverted=*/false, twoGrays);
+    // The cleanup drives the paper white around the ink while the ink is
+    // drawn, and the page came out with lighter text than an ordinary page
+    // turn on hardware. One more pass re-drives the black with the paper held.
+    if (cleanup) showGray3(bus, /*inverted=*/false, twoGrays);
     _basePending = false;
     _cleanupPage = false;
     return;

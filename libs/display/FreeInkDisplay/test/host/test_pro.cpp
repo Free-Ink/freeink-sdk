@@ -839,6 +839,30 @@ static void testOnePage() {
   assert(!driver._isScreenOn && !driver._pendingPowerOff);
 }
 
+static void testUc8179Progress() {
+  Uc8179Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes page(48000, 0xff);
+  page[0] = 0;
+  d.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+  Bytes held = {0, 10, 0, 0, 0, 1};
+  held.resize(42);
+  for (int tick = 0; tick < 3; ++tick) {
+    bus.clear();
+    page[50] ^= 0x80;
+    d.displayWindow(bus, page.data(), nullptr, 400, 0, 8, 1, false);
+    assert(lastPlane(bus, 0x21) == held && lastPlane(bus, 0x24) == held);
+    assert(lastPlane(bus, 0x22)[0] == 0xAA && lastPlane(bus, 0x23)[0] == 0x55);
+    assert(lastPlane(bus, 0x10) == lastPlane(bus, 0x13));
+    assert(lastRegister(bus, 0x00) & 0x20);
+  }
+  bus.clear();
+  d.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  assert(!(lastRegister(bus, 0x00) & 0x20));
+  free(d._grayBase);
+}
+
 static void testDeferredGrayBase() {
   Uc8179Driver blocking, deferred;
   EpdBus first, second;
@@ -2029,6 +2053,7 @@ int main(int argc, char** argv) {
     }
   }
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
+  testUc8179Progress();
   testDeferredGrayBase();
   testDeferredGrayFacadeUsesCurrentDrawFrame();
   testGrayscaleWindowBounds();

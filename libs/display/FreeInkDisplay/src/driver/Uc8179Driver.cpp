@@ -430,7 +430,22 @@ void Uc8179Driver::streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* lh
   for (uint16_t y = _h; y < _tresH; y++) txn.writeBytes(row, wb);
 }
 
-bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+void Uc8179Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t, uint16_t, uint16_t,
+                                 uint16_t, bool turnOff) {
+  // Keep the normal cleanup for the first B/W frame after gray or text AA.
+  if (!_s3Stock || _redriveAfterGray || _textAaRestoreOwed) {
+    display(bus, fb, prev, RefreshMode::Fast, turnOff);
+    return;
+  }
+  startBw(bus, fb, RefreshMode::Fast, turnOff, true);
+  displayFinish(bus, fb);
+}
+
+bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*, RefreshMode mode, bool turnOff) {
+  return startBw(bus, fb, mode, turnOff, false);
+}
+
+bool Uc8179Driver::startBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff, bool window) {
   // Leaving the reader: the first fast B/W screen after a text AA page runs one
   // clean (Half) refresh, which clears the page's ghost from the new screen.
   if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh) mode = RefreshMode::Half;
@@ -440,7 +455,6 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
-  (void)prev;
   _bwPlanesSynced = false;
   _absoluteGrayPlanes = false;
   _grayBaseValid = false;
@@ -469,14 +483,14 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // A completed ordinary refresh supersedes any pending post-AA transition.
   _redriveAfterGray = false;
 
-  startBwRefresh(bus, fast);
+  startBwRefresh(bus, fast, window);
   _pendingPartial = fast;
   _pendingTurnOff = turnOff;
   _pendingRefresh = true;
   return true;
 }
 
-void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
+void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast, bool window) {
   // --- Refresh setup (exact OEM order) -----------------------------------------
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
   bus.data(_cfg.cdiActive);  // 0x29
@@ -487,7 +501,7 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
   bus.data(fast ? _cfg.tssetFast : _cfg.tsset);  // fast 0x5A (frame lever) / full 0x1E
   // Stock's reader page turn runs its transition tables with a no-drive table
   // for held black pixels (firmware 26120902, 0x3c47d3c3), not the OTP DU.
-  const bool turnTables = fast && _readerRefresh && _s3Stock;
+  const bool turnTables = fast && (_readerRefresh || window) && _s3Stock;
   bus.cmd(CMD_PANEL_SETTING);
   // REG set runs the uploaded tables, REG cleared the OTP waveform.
   bus.data(turnTables ? _cfg.psr0 : static_cast<uint8_t>(_cfg.psr0 & 0xDF));
@@ -501,11 +515,12 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
     bus.data(_cfg.gateScan);  // 0xE1 <- 0x02
   }
   if (turnTables) {
+    // Progress scans the full panel. Hold unchanged white as well as black.
+    const uint8_t held[42] = {0x00, 0x0A, 0x00, 0x00, 0x00, 0x01};
     for (uint8_t t = 0; t < 4; ++t) {
       bus.cmd(kGrayPreBwMid[t][0]);
-      bus.data(&kGrayPreBwMid[t][1], 42);
+      bus.data(window && t == 1 ? held : &kGrayPreBwMid[t][1], sizeof(held));
     }
-    uint8_t held[42] = {0x00, 0x0A, 0x00, 0x00, 0x00, 0x01};
     bus.cmd(0x24);
     bus.data(held, sizeof(held));
   }

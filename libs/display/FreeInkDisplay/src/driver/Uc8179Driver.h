@@ -81,6 +81,8 @@ class Uc8179Driver : public PanelDriver {
   }
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
+                     uint16_t h, bool turnOff) override;
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
   bool supportsAsyncDisplay() const override { return true; }
@@ -134,7 +136,8 @@ class Uc8179Driver : public PanelDriver {
   void displayTextPage(EpdBus& bus, bool turnOff);
   void finishTextPage(EpdBus& bus);
   void initController(EpdBus& bus);
-  void startBwRefresh(EpdBus& bus, bool fast);
+  bool startBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff, bool window);
+  void startBwRefresh(EpdBus& bus, bool fast, bool window);
   void configureDirectGrayscale(EpdBus& bus);
   void restoreBwConfiguration(EpdBus& bus);
   // Restore the shown text-AA page into DTM1 if cleanup deferred it and the

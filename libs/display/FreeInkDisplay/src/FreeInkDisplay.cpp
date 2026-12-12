@@ -911,6 +911,9 @@ void FreeInkDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t 
 #elif FREEINK_DRIVER_UC8279_X4
   invertWindow = _inverted && _driver == &uc8279X4Driver();
 #endif
+#if FREEINK_DRIVER_UC8179
+  invertWindow |= _inverted && _driver == &uc8179Driver() && (BoardConfig::isX4Pro() || BoardConfig::isX4Classic());
+#endif
 #endif
   if (_inversionDirty || (_inverted && !invertWindow)) {
     displayBuffer(FAST_REFRESH, turnOffScreen);

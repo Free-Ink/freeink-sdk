@@ -1105,11 +1105,13 @@ static void testOnePassText() {
       Bytes sentHigh(d._textAa.high(), d._textAa.high() + 48000);
       if (held) sentHigh[0] = 0x7f;  // the held page's codes, before high() became its white mask
       assert(lastPlane(bus, 0x24) == sentHigh);
-      // Licorice on X4 Pro uploads the stock hold row on whole-page updates.
+      // X4 Pro uploads the hold row on whole-page updates: the stock normal
+      // table there (the Full ran before the reader), whose hold row is empty.
+      const unsigned char* table = d._stockTextPages ? kTextSsd1677Normal : d._textLut;
       const Bytes lut = lastPlane(bus, 0x32);
       for (unsigned i = 10; i < 20; ++i)
-        assert(lut[i] == (x4Pro ? d._textLut[i] : 0));
-      assert(lut[0] == d._textLut[0] && lut[20] == d._textLut[20]);
+        assert(lut[i] == (x4Pro ? table[i] : 0));
+      assert(lut[0] == table[0] && lut[20] == table[20]);
       assert(lastPlane(bus, 0x26) == Bytes(d._textAa.low(), d._textAa.low() + 48000));
     } else {
       const unsigned row = std::is_same_v<Driver, Uc8179Driver> ? 479 : 120;
@@ -1609,6 +1611,63 @@ static void testSsd1677StockTurn() {
   assert(activations() == Bytes({0xf8, 0xcc}));
 }
 
+// SSD1677 text pages on X4 Pro, as stock firmware 26120902 runs them: the
+// table per page, unchanged black and gray held on normal pages, and the clean
+// pass in place of a clean refresh asked for inside the reader.
+static void testSsd1677StockTextPages() {
+  Ssd1677Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  if (!d._stockTextPages) return;
+  Bytes base(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  base[0] = 0x7f;  // pixel 0 black on every page
+  lsb[0] = 0x40;   // pixel 1 gray on every page
+  d.setReaderRefresh(true);
+  const auto page = [&](RefreshMode fallback) {
+    bus.clear();
+    d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, fallback, false);
+    d.copyGrayscaleLsb(bus, lsb.data());
+    d.copyGrayscaleMsb(bus, msb.data());
+    d.displayGray(bus, base.data(), false, nullptr, false);
+    assert(d._textAa.onPanel());
+    d.cleanupGrayscaleBuffers(bus, base.data());
+  };
+  const auto uploaded = [&](const uint8_t* table) {
+    return lastPlane(bus, 0x32) == Bytes(table, table + 105) && lastRegister(bus, 0x2c) == table[109];
+  };
+  const auto activations = [&] {
+    unsigned n = 0;
+    for (const auto& w : bus.writes) n += w.command == 0x20;
+    return n;
+  };
+  // Codes (0x24, 0x26) of the first two pixels: 10 holds, 00 black, 01 gray.
+  const auto codes = [&] {
+    return (lastPlane(bus, 0x24)[0] & 0xc0) << 8 | (lastPlane(bus, 0x26)[0] & 0xc0);
+  };
+  // Into the reader: an OTP clean, power back on, then the first-page table
+  // with everything driven.
+  page(RefreshMode::Half);
+  assert(activations() == 3 && uploaded(kTextSsd1677First));
+  assert(codes() == 0x0040);
+  // Normal pages hold the black and the gray that stay.
+  for (int i = 0; i < 3; ++i) {
+    page(RefreshMode::Fast);
+    assert(activations() == 1 && uploaded(kTextSsd1677Normal));
+    assert(codes() == 0xc000);
+  }
+  // Fourth page since the first: periodic, which drives them again.
+  page(RefreshMode::Fast);
+  assert(uploaded(kTextSsd1677Periodic));
+  assert(codes() == 0x0040);
+  // A clean asked for inside the reader is the clean pass: no OTP refresh.
+  page(RefreshMode::Half);
+  assert(activations() == 1 && uploaded(kTextSsd1677Clean));
+  assert(codes() == 0x0040);
+  // The page after the clean pass is periodic.
+  page(RefreshMode::Fast);
+  assert(uploaded(kTextSsd1677Periodic));
+}
+
 // SSD1677 cleanup leaves text selectors in RED. The next text page overwrites
 // them; a B/W refresh that diffs against RED first restores the shown page.
 static void testSsd1677DeferredTextRestore() {
@@ -1893,6 +1952,7 @@ int main(int argc, char** argv) {
     testOnePassText<Ssd1677Driver>();
     testSsd1677DeferredTextRestore();
     testSsd1677StockTurn();
+    testSsd1677StockTextPages();
     testSsd1677BlackPulseTextRestore();
     testOnePassText<Uc8179Driver>();
     testUc8179ClearsRecentInk();

@@ -174,6 +174,9 @@ class Ssd1677Driver : public PanelDriver {
   uint8_t* _turnPrev = nullptr;
   bool _turnPrevValid = false;
   bool _ramHoldsTurn = false;
+  // X4 Pro: text pages pick one of four waveforms, as stock firmware does.
+  TextPagePolicy _textPolicy;
+  bool _stockTextPages = false;
   const uint8_t* turnBaseline(const uint8_t* prev) const;
   void rememberFrame(const uint8_t* fb);
   void syncTurnRam(EpdBus& bus);

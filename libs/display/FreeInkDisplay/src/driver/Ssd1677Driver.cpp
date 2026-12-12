@@ -460,6 +460,11 @@ void Ssd1677Driver::begin(EpdBus& bus) {
   if (!_textLut && (x4Pro || BoardConfig::isX4Classic())) _textLut = kX4ProTextSsd1677;
   _textAa.allocate(_textLut != nullptr, _wb, _h);
   _textAa.setHoldGray(BoardConfig::isX4Classic());
+#if FREEINK_SSD1677_STOCK_TURNS
+  _stockTextPages = x4Pro && !_cfg.textAaLut;
+  _textAa.setPassHoldsGray(_stockTextPages);
+  _textPolicy.reset();
+#endif
   bus.reset();
   initController(bus);
   _turnPrevValid = false;
@@ -1197,7 +1202,16 @@ void Ssd1677Driver::seedPreviousFrame(EpdBus& bus, const uint8_t* buf) {
 
 void Ssd1677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) {
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
-    if (fallback != RefreshMode::Fast || _needsInitialFull) display(bus, fb, nullptr, fallback, false);
+    if (fallback != RefreshMode::Fast || _needsInitialFull) {
+      // Stock runs a clean refresh asked for inside the reader as the clean
+      // text pass, which needs the shown page; otherwise it is an OTP clean.
+      if (_stockTextPages && !_needsInitialFull && _textAa.onPanel()) {
+        _textPolicy.requestClean();
+      } else {
+        display(bus, fb, nullptr, fallback, false);
+        _textPolicy.gcDone();
+      }
+    }
     _absoluteInput = false;
     _textAa.begin(fb);
     return;
@@ -1301,7 +1315,42 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
   _turnPrevValid = false;
 #endif
   if (_textAa.active()) {
-    if (!_textAa.compose()) {
+    // A window codes every pixel outside it as hold, black included, so the
+    // hold row must drive nothing.
+    const bool window = _textAa.windowActive();
+    const unsigned char* table = _textLut;
+    int silentRow = _textAa.holdsGray() || window ? 1 : -1;
+    TextPass pass = TextPass::Normal;
+    int doses[4];
+    using Page = TextPagePolicy::Page;
+    Page page = Page::Normal;
+#if FREEINK_SSD1677_STOCK_TURNS
+    if (_stockTextPages) {
+      // Stock firmware 26120902: normal pages hold unchanged white, black and
+      // gray; every fourth page drives all black and gives held white two
+      // frames; a clean asked for inside the reader is the balanced clean
+      // pass; the page after an OTP clean uses the first-page table.
+      if (!window) page = _textPolicy.next();
+      table = page == Page::Clean ? kTextSsd1677Clean
+              : page == Page::First ? kTextSsd1677First
+              : page == Page::Periodic ? kTextSsd1677Periodic
+                                       : kTextSsd1677Normal;
+      pass = TextPagePolicy::pass(page);
+      silentRow = -1;
+      textProfileDoses(page == Page::Clean ? kTextUc8279Clean
+                       : page == Page::First ? kTextUc8279First
+                       : page == Page::Periodic ? kTextUc8279Periodic
+                                                : kTextUc8279Normal,
+                       doses);
+    } else
+#endif
+    {
+      doses[0] = textDose(table, 0);
+      doses[1] = textDose(table, 2);
+      doses[2] = silentRow == 1 ? 0 : textDose(table, 1);
+      doses[3] = textDose(table, 3);
+    }
+    if (!_textAa.compose(pass)) {
       // A window refresh ignores _needsInitialFull, so RED must hold the shown page.
       restoreTextAaBaseline(bus, true);
       _textAa.invalidate();
@@ -1314,10 +1363,7 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_RED, _textAa.low(), _bufferSize);
     _textAaRestoreOwed = false;
-    // Licorice drives held white on a full page. A window codes every pixel
-    // outside it as hold, black included, so the hold row must drive nothing.
-    const bool suppressHoldPulse = _textAa.holdsGray() || _textAa.windowActive();
-    loadLut(bus, _textLut, suppressHoldPulse ? 1 : -1);
+    loadLut(bus, table, silentRow);
     bus.cmd(CMD_BORDER_WAVEFORM);
     bus.data(0xC0);
     bus.cmd(CMD_DISPLAY_UPDATE_CTRL1);
@@ -1327,8 +1373,8 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     bus.cmd(CMD_MASTER_ACTIVATION);
     // Like stock, update the charge history while the waveform runs. Both
     // planes are already in controller RAM; a failed refresh discards it.
-    _textAa.finish(textDose(_textLut, 0), textDose(_textLut, 2), suppressHoldPulse ? 0 : textDose(_textLut, 1),
-                   textDose(_textLut, 3));
+    _textAa.finish(doses[0], doses[1], doses[2], doses[3]);
+    if (_stockTextPages && !window) _textPolicy.shown(page);
     bus.waitRefreshComplete("SSD1677 one-pass text AA");
     if (bus.isBusy()) { _textAa.invalidate(); _needsInitialFull = true; return; }
     _isScreenOn = true;

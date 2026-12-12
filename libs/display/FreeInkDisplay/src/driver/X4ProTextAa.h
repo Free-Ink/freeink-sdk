@@ -311,6 +311,34 @@ public:
     _pageValid = _paged && _window.endRow == 0;
   }
 
+  void finishBalanced(int blackDose, int grayDose, int whiteDose) {
+    finish(blackDose, grayDose, 0, whiteDose);
+    // Preserve the zero point and defer correction of hot white pixels to exit.
+    _median = 0;
+    memset(_storage + _size * 12, 0, _size);
+  }
+
+  bool composeBalance(int blackBelow, int holdThrough, int grayThrough) {
+    if (!_onPanel || !_chargeValid) return false;
+    const auto* charge = reinterpret_cast<const int8_t*>(_storage + _size * 4);
+    auto* lo = _storage + _size;
+    auto* hi = _storage + 2 * _size;
+    bool any = false;
+    for (uint32_t i = 0; i < _size; ++i) {
+      uint8_t l = 0, h = 0;
+      for (unsigned bit = 0; bit < 8; ++bit) {
+        const int v = charge[8 * i + bit];
+        const unsigned code = v < blackBelow ? 0 : v <= holdThrough ? 2 : v <= grayThrough ? 1 : 3;
+        l = (l << 1) | (code & 1);
+        h = (h << 1) | (code >> 1);
+      }
+      lo[i] = l;
+      hi[i] = h;
+      any |= l != 0 || h != 0xff;
+    }
+    return any;
+  }
+
 private:
   static constexpr uint32_t PLANES = 15;
 

@@ -30,10 +30,10 @@ SSD1677 X4 Pro/Classic), Sticky, and the shared Waveshare 3.97-inch configuratio
 advertise this mode by default. The UC8179 and UC8279 variants of the X4,
 X4 Pro, and X4 Classic also accept absolute planes through this API. They use
 full-plane uploads, retaining their controller-specific gate padding and polarity.
-On X4 Classic and X4 Pro with UC8279 panel ID `0x68`, `Direct` and `Absolute`
-use the panel's built-in four-gray waveform with the low plane in DTM2 and
-the high plane in DTM1. Other UC8279 panels keep their image-quality bank.
-UC8179 and Paper Mono retain their existing grayscale waveforms.
+UC8279 selects its existing image-quality bank explicitly; UC8179 retains its
+existing stock grayscale bank. This is an input-contract integration, not a new
+UC8179 waveform or a promise of improved physical tone separation. Paper Mono
+retains its existing path.
 
 The X3 uploads the stock XTH4 rows to registers 20/24/22/23/21. The SSD1677
 driver complements the common host planes for the native factory selectors;

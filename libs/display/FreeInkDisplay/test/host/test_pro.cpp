@@ -426,8 +426,7 @@ static void testUltraChipAbsolute(bool reverse, unsigned gateOffset, bool invert
       display.copyGrayscaleBuffers(lsb.data(), msb.data());
       for (unsigned p = 0; p < 2; ++p) {
         const auto& input = p ? msb : lsb;
-        const bool otp = std::is_same_v<Driver, Uc8279X4Driver> && BoardConfig::ACTIVE.displayControllerVariant == 0x68;
-        const auto command = (p != otp) ? 0x13 : 0x10;
+        const auto command = p ? 0x13 : 0x10;
         const auto it = std::find_if(display._bus.writes.begin(), display._bus.writes.end(),
                                      [command](const auto& w) { return w.command == command; });
         assert(it != display._bus.writes.end() && it->bytes.size() == 60000);
@@ -533,7 +532,7 @@ static void testDirectSleep() {
     if constexpr (std::is_same_v<Driver, Uc8279X4Driver>) {
       for (unsigned p = 0; p < 2; ++p) {
         const auto& source = p ? msb : lsb;
-        const auto uploaded = lastPlane(display._bus, p ? 0x10 : 0x13);
+        const auto uploaded = lastPlane(display._bus, p ? 0x13 : 0x10);
         assert(uploaded.size() == 60000);
         for (unsigned i = 0; i < source.size(); ++i)
           assert(uploaded[12000 + i] == uint8_t(~source[i]));
@@ -584,11 +583,11 @@ static void testUc8279X4WaveformSelection() {
     assert(panelSettings == 2);
     return bank();
   };
-  BoardConfig::ACTIVE.displayControllerVariant = 0x69;  // a ZHX panel with a quality packet
+  BoardConfig::ACTIVE.displayControllerVariant = 0x68;  // a ZHX panel with a quality packet
   const auto quality = render(GrayscaleMode::Direct, 0, false);
   assert(quality[2] != quality[3]);
   assert(render(GrayscaleMode::Absolute, 0, false) == quality);
-  for (uint8_t variant : {0x02, 0x03, 0x67, 0x69}) {
+  for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69}) {
     BoardConfig::ACTIVE.displayControllerVariant = variant;
     assert(driver.grayscaleCapabilities(GrayscaleMode::Direct).supported());
     const auto quality = render(GrayscaleMode::Direct, 0, false);
@@ -643,37 +642,8 @@ static void testUc8279X4WaveformSelection() {
   BoardConfig::ACTIVE.displayControllerVariant = 0x68;
   const auto legacy = render(GrayscaleMode::Direct, 0, false);
   assert(legacy != quality);
-  for (const auto board : {BoardConfig::Board::XteinkX4Pro, BoardConfig::Board::XteinkX4Classic}) {
-    BoardConfig::ACTIVE.board = board;
-    driver.display(bus, bw.data(), nullptr, RefreshMode::Half, false);
-    bus.clear();
-    driver.beginGrayscale(bus, bw.data(), GrayscaleMode::Direct, RefreshMode::Half, false);
-    msb[0] = 0x55;
-    driver.copyGrayscaleLsb(bus, lsb.data());
-    driver.copyGrayscaleMsb(bus, msb.data());
-    driver.displayGray(bus, bw.data(), true, nullptr, false);
-    Bytes commands;
-    for (const auto& w : bus.writes) commands.push_back(w.command);
-    assert(commands == Bytes({0x00, 0xe0, 0xe5, 0x50, 0x92, 0x13, 0x92, 0x10, 0x00, 0x12, 0x02}));
-    assert(lastRegister(bus, 0xe5) == 0x78 && lastRegister(bus, 0x50) == 0x97);
-    assert(!(lastRegister(bus, 0x00) & 0x20));
-    assert(lastPlane(bus, 0x13)[12000] == 0xff && lastPlane(bus, 0x10)[12000] == 0xaa);
-    assert(driver._needFullClear && !driver._oldPlaneValid && !driver._isScreenOn);
-    uint8_t levels[4];
-    driver.imageGrayLevels(levels);
-    assert(levels[1] == 111 && levels[2] == 201);
-    driver.beginGrayscale(bus, bw.data(), GrayscaleMode::Absolute, RefreshMode::Half, false);
-    assert(lastRegister(bus, 0xe5) == 0x78);
-    bus.clear();
-    driver.copyGrayscaleLsb(bus, lsb.data());
-    driver.copyGrayscaleMsb(bus, msb.data());
-    driver.displayGray(bus, bw.data(), false, nullptr, false);
-    assert(bus.writes[1].command == 0x13 && bus.writes[3].command == 0x10);
-    assert(std::none_of(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x20; }));
-    assert(render(GrayscaleMode::Overlay, 0x07, false) == (BoardConfig::isX4Pro() ? quality : legacy));
-  }
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Classic;
-  for (uint8_t variant : {0x02, 0x03, 0x69}) {
+  for (uint8_t variant : {0x02, 0x03, 0x68, 0x69}) {
     BoardConfig::ACTIVE.displayControllerVariant = variant;
     const auto classic = render(GrayscaleMode::Direct, 0, false);
     assert(classic == legacy);
@@ -1108,18 +1078,17 @@ static void testOnePassText() {
     assert(d._textAa.onPanel() && !d._textAa.active());
     // With gray holding, the second page's unchanged gray and white pixels hold (code 10).
     const bool held = d._textAa.holdsGray() && off;
-    const bool held8279 = std::is_same_v<Driver, Uc8279X4Driver> && off;
     if constexpr (std::is_same_v<Driver, Uc8179Driver> || std::is_same_v<Driver, Uc8279X4Driver>) {
       // Stock 26120701 holds black that stays black (code 10): high() keeps
       // the codes, ink() the shown page (black and gray).
-      assert(d._textAa.high()[0] == (held8279 ? 0xff : off ? 0x9f : 0x1f));
+      assert(d._textAa.high()[0] == (off ? 0x9f : 0x1f));
       assert(d._textAa.ink()[0] == static_cast<uint8_t>(~0x1f));
     } else {
       assert(d._textAa.high()[0] == 0x1f);  // after the refresh: the shown page's white mask
     }
     assert(d._textAa.high()[1] == base[1]);
     assert((d._textAa.low()[1] & static_cast<uint8_t>(~base[1])) == 0);
-    assert((d._textAa.low()[0] & 0xe0) == (held || held8279 ? 0x00 : 0x60)); // black + both gray masks
+    assert((d._textAa.low()[0] & 0xe0) == (held ? 0x00 : 0x60)); // black + both gray masks
     unsigned activations = 0;
     for (const auto& w : bus.writes) {
       if constexpr (std::is_same_v<Driver, Ssd1677Driver>) {
@@ -1158,9 +1127,10 @@ static void testOnePassText() {
           ++panelSettings;
         }
         assert(panelSettings == 2);
-        // Start with a clean pass, then hold unchanged strokes and edges.
+        // No voltage block any more, on any vendor id; the shared profiles go
+        // up as they are (the Full GC ran before the reader, so both are normal pages).
         for (const auto& w : bus.writes) assert(w.command != 0x01);
-        const auto* bank = off ? kTextUc8279Normal : kTextUc8279Clean;
+        const auto* bank = kTextUc8279Normal;
         for (unsigned r = 0; r < 5; ++r) assert(lastPlane(bus, 0x20 + r) == Bytes(bank + r * 49, bank + r * 49 + 49));
       }
     }
@@ -1250,9 +1220,13 @@ static void testUc8179ClearsRecentInk() {
   assert(turnPage() == 0x00);
 }
 
-// UC8179 follows the stock cadence. UC8279 holds static text on every turn.
+// UC8179 cleanup leaves text selectors in RAM. The next text page overwrites
+// them; a B/W refresh first restores the shown page into DTM1.
+// Stock 26120701 one-pass policy on X4 Pro / X4C (UC8179 and UC8279): the
+// waveform per page, VCOM_DC per page, held black, and the clean pass in
+// place of a reader GC.
 template <typename Driver>
-static void testUltraChipTextPolicy() {
+static void testStockTextPolicy() {
   Driver d;
   EpdBus bus;
   d.begin(bus);
@@ -1297,48 +1271,39 @@ static void testUltraChipTextPolicy() {
   };
   const unsigned row = uc8179 ? 479 : 120;  // controller row of source row 0
 
-  // Even a splashless wake must erase the retained sleep image before the text pass.
-  if constexpr (!uc8179) d.skipInitialResync();
+  // First page: an OTP GC (fallback Full), then the first-page waveform at 0x14.
   page(RefreshMode::Full);
-  assert(refreshes() == 2 && uploaded(uc8179 ? kTextUc8279First : kTextUc8279Clean) && vcomAtRefresh() == 0x14);
-  if constexpr (!uc8179) {
-    const auto first = std::find_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x12; });
-    assert(std::none_of(bus.writes.begin(), first, [](const auto& w) { return w.command == 0x20; }));
-    page(RefreshMode::Fast);
-    assert(refreshes() == 1 && uploaded(kTextUc8279Normal));
-  }
+  assert(refreshes() == 2 && uploaded(kTextUc8279First) && vcomAtRefresh() == 0x14);
   // Normal pages: VCOM_DC 0x04 and black that stays black held (code 10).
   for (int i = 0; i < 3; ++i) {
     page(RefreshMode::Fast);
     assert(refreshes() == 1 && uploaded(kTextUc8279Normal) && vcomAtRefresh() == 0x04);
     assert((lastPlane(bus, 0x13)[row * 100] & 0x80) && !(lastPlane(bus, 0x10)[row * 100] & 0x80));
   }
-  // Only UC8179 re-drives static ink on the fourth turn.
+  // Fourth page since the first: periodic.
   page(RefreshMode::Fast);
-  assert(uploaded(uc8179 ? kTextUc8279Periodic : kTextUc8279Normal) && vcomAtRefresh() == 0x04);
+  assert(uploaded(kTextUc8279Periodic) && vcomAtRefresh() == 0x04);
   // A B/W refresh restores the default VCOM_DC before it runs.
   d.setReaderRefresh(false);
   bus.clear();
   d.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
   assert(vcomAtRefresh() == 0x14);
-  if constexpr (!uc8179) assert(refreshes() == 1);  // No corrective drive for a static B/W page.
   d.setReaderRefresh(true);
-  page(RefreshMode::Full);  // back into the reader
+  page(RefreshMode::Full);  // back into the reader: GC + first page
   page(RefreshMode::Fast);
   // A full refresh asked for inside the reader is the clean pass: no OTP GC.
   page(RefreshMode::Half);
   assert(refreshes() == 1 && uploaded(kTextUc8279Clean) && vcomAtRefresh() == 0x14);
   if constexpr (!uc8179) assert(lastRegister(bus, 0x50) == 0x97);
-  // A clean page must not force the clock to be re-driven on UC8279.
+  // The page after the clean pass is periodic.
   page(RefreshMode::Fast);
-  assert(uploaded(uc8179 ? kTextUc8279Periodic : kTextUc8279Normal));
+  assert(uploaded(kTextUc8279Periodic));
   if constexpr (!uc8179) assert(lastRegister(bus, 0x50) == 0xD7);
   // Doses are stock's: first phase of each group only.
   int doses[4];
   textProfileDoses(kTextUc8279Normal, doses);
   assert(doses[0] == 6 && doses[1] == 6 && doses[2] == 0 && doses[3] == -6);
-  if constexpr (!uc8179) free(d._grayBase);
-  std::printf("%s reader text policy passed\n", uc8179 ? "UC8179" : "UC8279");
+  std::printf("%s stock 26120701 one-pass text policy passed\n", uc8179 ? "UC8179" : "UC8279");
 }
 
 static void testUc8179DeferredTextRestore() {
@@ -1422,98 +1387,6 @@ static void testUc8179DeferredTextRestore() {
   assert(bus.writes.size() == halfWrites.size());
   for (size_t i = 0; i < halfWrites.size(); ++i)
     assert(bus.writes[i].command == halfWrites[i].command && bus.writes[i].bytes == halfWrites[i].bytes);
-  free(d._grayBase);
-}
-
-// A static clock, a disappearing letter, a new letter and two kinds of AA edge.
-static void testUc8279TextBalance() {
-  Uc8279X4Driver driver;
-  EpdBus bus;
-  driver.begin(bus);
-  driver.setReaderRefresh(true);
-  Bytes base(48000, 0xff), gray(48000), zero(48000);
-  const auto paint = [&](RefreshMode mode, uint8_t bw, uint8_t edges) {
-    base[0] = bw;
-    gray[0] = edges;
-    bus.clear();
-    driver.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, mode, false);
-    driver.copyGrayscaleLsb(bus, gray.data());
-    driver.copyGrayscaleMsb(bus, zero.data());
-    driver.displayGray(bus, base.data(), false, nullptr, false);
-    driver.cleanupGrayscaleBuffers(bus, base.data());
-  };
-  paint(RefreshMode::Full, 0x3f, 0x10);
-  paint(RefreshMode::Fast, 0x5f, 0x18);
-  for (int i = 0; i < 5; ++i) {
-    paint(RefreshMode::Fast, 0x5f, 0x18);
-    assert(driver._textAa.low()[0] == 0 && driver._textAa.high()[0] == 0xff);
-  }
-  bus.clear();
-  driver.setReaderRefresh(false);
-  driver.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
-  // Before the B/W clear: hold, black, white, white, reverse gray, hold x3.
-  const auto first = [&](uint8_t cmd) {
-    for (const auto& w : bus.writes)
-      if (w.command == cmd) return w.bytes.at(12000);
-    assert(false);
-    return uint8_t{};
-  };
-  assert(first(0x10) == 0x38 && first(0x13) == 0xb7);
-  assert(std::count_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x12; }) == 2);
-  // Every correction starts the black and white sweeps together. Different
-  // pulse lengths preserve the previous signed drive without revealing old text.
-  const int expected[] = {0, -10, 0, -2, 12};
-  for (unsigned i = 0; i < 5; ++i) {
-    const auto it = std::find_if(bus.writes.begin(), bus.writes.end(), [i](const auto& w) {
-      return w.command == 0x20 + i;
-    });
-    assert(it != bus.writes.end() && it->bytes.size() == 49);
-    const auto& lut = it->bytes;
-    assert(lut[1] == (i ? 0x4a : 10) && lut[3] == (i ? 0x8a : 10));
-    int drive = 0;
-    for (int k : {1, 2, 3, 4, 8}) {
-      const int frames = lut[k] & 63;
-      drive += lut[k] >> 6 == 1 ? frames : lut[k] >> 6 == 2 ? -frames : 0;
-    }
-    assert(drive == expected[i]);
-  }
-  // On cleared glass, leave paper idle and drive only the new black pixels.
-  assert(lastPlane(bus, 0x21) == lastPlane(bus, 0x20));
-  assert(lastPlane(bus, 0x24) == Bytes(kTextUc8279Clean + 196, kTextUc8279Clean + 245));
-  assert(lastPlane(bus, 0x13)[12000] == base[0]);
-  assert(!driver._textAa.onPanel() && driver._oldPlaneValid);
-  free(driver._grayBase);
-}
-
-// UC8279 X4: a popup drawn in reader mode over a text page is one partial
-// refresh that keeps the page's history; the clean that follows resets the
-// controller and runs once, with no correction pass.
-static void testUc8279PopupOverTextPage() {
-  Uc8279X4Driver d;
-  EpdBus bus;
-  d.begin(bus);
-  d.setReaderRefresh(true);
-  Bytes base(48000, 0xff), gray(48000), zero(48000);
-  base[0] = 0x3f;
-  gray[0] = 0x10;
-  for (int i = 0; i < 2; ++i) {
-    d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, i ? RefreshMode::Fast : RefreshMode::Full, false);
-    d.copyGrayscaleLsb(bus, gray.data());
-    d.copyGrayscaleMsb(bus, zero.data());
-    d.displayGray(bus, base.data(), false, nullptr, false);
-    d.cleanupGrayscaleBuffers(bus, base.data());
-  }
-  const auto refreshes = [&] {
-    return std::count_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x12; });
-  };
-  bus.clear();
-  base[1] = 0x00;
-  d.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
-  assert(refreshes() == 1 && d._textAa.onPanel() && d._pageCovered);
-  d.setReaderRefresh(false);
-  bus.clear();
-  d.display(bus, base.data(), nullptr, RefreshMode::Half, false);
-  assert(refreshes() == 1 && !d._textAa.onPanel() && !d._pageCovered);
   free(d._grayBase);
 }
 
@@ -1804,7 +1677,7 @@ static void testSsd1677StockTextPages() {
   page(RefreshMode::Half);
   assert(activations() == 1 && uploaded(kTextSsd1677Clean));
   assert(codes() == 0x0040);
-  // A clean page must not force the clock to be re-driven on UC8279.
+  // The page after the clean pass is periodic.
   page(RefreshMode::Fast);
   assert(uploaded(kTextSsd1677Periodic));
 }
@@ -2098,10 +1971,8 @@ int main(int argc, char** argv) {
     testOnePassText<Uc8179Driver>();
     testUc8179ClearsRecentInk();
     testUc8179DeferredTextRestore();
-    testUltraChipTextPolicy<Uc8179Driver>();
-    testUltraChipTextPolicy<Uc8279X4Driver>();
-    testUc8279TextBalance();
-    testUc8279PopupOverTextPage();
+    testStockTextPolicy<Uc8179Driver>();
+    testStockTextPolicy<Uc8279X4Driver>();
     testUc8279X4LeavingReaderHalf();
     testUc8279X4OldPlaneAndReaderTurn();
     testUc8179OldPlaneAndReaderTurn();
@@ -2122,7 +1993,6 @@ int main(int argc, char** argv) {
   testUc8179GrayShadeSplit();
   testUc8279X4WaveformSelection();
   testDirectSleep<Uc8179Driver>();
-  BoardConfig::ACTIVE.displayControllerVariant = 0x68;
   testDirectSleep<Uc8279X4Driver>();
   testUltraChipAbsolute<Uc8179Driver>(true, 0, false);
   for (uint8_t variant : {0x02, 0x68, 0x69}) {

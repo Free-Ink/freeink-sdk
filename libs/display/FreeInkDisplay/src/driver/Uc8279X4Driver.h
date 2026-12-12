@@ -126,26 +126,20 @@ class Uc8279X4Driver : public PanelDriver {
  private:
   X4ProTextAa _textAa;
   bool _readerRefresh = false;
-  // X4 Pro / X4C use the stock controller registers and VCOM.
+  // X4 Pro / X4C: registers, VCOM and one-pass text policy of stock firmware
+  // 26120701 (same as the UC8179 driver).
   bool _s3Stock = false;
   // VCOM_DC (0x82) holds the default 0x14 written at power-on; a refresh that
   // writes its own value clears this so the next refresh restores it.
   bool _vcomDefault = false;
   // The panel's VCOM_DC, measured at the first power-on (X4 Pro / X4C).
   uint8_t _vcomDc = 0x14;
-  bool _cleanText = false;
-  // A popup was drawn over the shown text page; its history is still held.
-  bool _pageCovered = false;
-  void resetCoveredPage(EpdBus& bus);
-  bool balanceText(EpdBus& bus);
-  enum class TextWaveform { Clean, Turn, Balance };
-  void startText(EpdBus& bus, TextWaveform waveform, const uint8_t* bw = nullptr);
+  TextPagePolicy _textPolicy;
   uint8_t psr1() const { return _s3Stock ? 0x48 : _cfg.psr1; }
   uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }
   uint8_t pll() const { return _s3Stock ? 0x09 : _cfg.pll; }
   void displayTextPage(EpdBus& bus, bool turnOff);
   void finishTextPage(EpdBus& bus);
-  void loadGrayLuts(EpdBus& bus, bool image, const uint8_t* imagePacket);
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
   // Stream a framebuffer into a RAM plane: 0xFF padding for gates before the

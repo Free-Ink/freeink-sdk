@@ -53,8 +53,8 @@ SSD1677.
 
 **BOE 4.28 panels (0x40, 0x41, 0x42) — Pending hardware validation.** Xteink
 says these 480×800 panels carry built-in waveforms and that units ship from the
-end of November 2026. Both UltraChip drivers use the panel's built-in waveform
-for wake clears. Reader turns and exits can use uploaded tables.
+end of November 2026. Both UltraChip drivers already run every B/W refresh from
+the panel's OTP waveform (PSR `REG=0` before power-on) and upload no B/W LUT.
 The grayscale paths still upload external LUTs that were taken for other glass:
 on the UC8279, 0x41/0x42 get the ZHX overlay bank (as X4C V7.1.21 does for the
 same IDs), the QY one-pass text bank without its voltage block, and the
@@ -66,23 +66,6 @@ The SSD1677 bring-up notes below describe that controller specifically. See
 [grayscale capabilities](grayscale-capabilities.md) for the current upload
 contracts and the [Licorice firmware audit](xteink-x4pro-licorice-analysis.md)
 for version-scoped controller findings.
-
-### UC8279 reader refresh on X4 Pro and X4 Classic
-
-A clean text page uses the clean table. Subsequent text turns hold unchanged
-black, gray and white pixels, including the clock. Before leaving text for a
-B/W clear or starting another clean page, the driver uses its existing
-per-pixel history to correct residual drive. When needed, the correction
-flashes the panel black then white in about 880 ms on a Classic 0x68. A B/W
-exit then develops just the new black pixels in about 810 ms instead of
-flashing the whole panel again. A scheduled clean text page still runs its
-own waveform after correction. A direct image uses one activation and
-expects the caller to perform the white pre-clear.
-
-The correction and 0x68 gray levels were calibrated on an X4 Classic. Pro
-validation is pending. Check a static clock and moving text with AA enabled,
-repeat sleep and wake from the reader and from Home, and check both gray
-tones for light or dark letters. Wake must completely remove the sleep image.
 
 ## Display — SSD1677, 800×480
 

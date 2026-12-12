@@ -83,6 +83,23 @@ int main(int argc, char** argv) {
   driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
   assert(bus.interval == 0x97 && bus.lutBytes == 49);
 
+  // A progress tick holds unchanged black just like unchanged white, in both polarities.
+  for (bool dark : {false, true}) {
+    driver.setBackgroundHint(dark);
+    for (int tick = 0; tick < 3; ++tick) {
+      const auto previousFrame = bus.newAtRefresh;
+      bw[100 * 96 + 2] ^= 0x40;
+      driver.displayWindow(bus, bw.data(), nullptr, 16, 100, 8, 1, false);
+      assert(bus.oldAtRefresh == previousFrame && bus.oldPlane == bus.newPlane);
+      assert(bus.interval == 0xd7 && bus.lut24 == bus.lut21 && bus.lut24[1] == 0x24);
+      assert(bus.lut23[1] == 0x64 && bus.lut23[2] == (dark ? 0x81 : 0x00));
+      assert(bus.oldAtRefresh != bus.newAtRefresh);
+    }
+    driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.lut24[1] == (dark ? 0x48 : 0x64));
+  }
+  driver.setBackgroundHint(false);
+
   // Menu moves do not acquire an independent periodic-full cadence.
   for (int move = 0; move < 20; ++move) {
     driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);

@@ -128,7 +128,7 @@ void Uc8279cA4Driver::loadHalfFullLut(EpdBus& bus) {
   }
 }
 
-void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack) {
+void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack, const bool holdBlack) {
   const uint8_t* const lut[] = {A4_UC8279C_FAST_LUT_20, A4_UC8279C_FAST_LUT_21, A4_UC8279C_FAST_LUT_22,
                                 A4_UC8279C_FAST_LUT_23, A4_UC8279C_FAST_LUT_24};
   for (uint8_t i = 0; i < 5; ++i) {
@@ -143,6 +143,8 @@ void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack) {
       if (i == 4) record[1] = static_cast<uint8_t>((record[1] & 0xc0) | A4_UC8279C_FAST_DARK_HELD_BLACK_FRAMES);
       if (i == 3) record[2] = static_cast<uint8_t>(0x80 | A4_UC8279C_FAST_DARK_END_WHITE_FRAMES);
     }
+    // A static progress header must not get another black pulse on every tick.
+    if (holdBlack && i == 4) memcpy(record, A4_UC8279C_FAST_LUT_21, sizeof(record));
     bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), record, sizeof(record));
   }
 }
@@ -269,7 +271,15 @@ void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* pre
   clearIdleHook();
 }
 
-void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMode mode) {
+void Uc8279cA4Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*, uint16_t, uint16_t, uint16_t,
+                                   uint16_t, bool) {
+  // The retained OLD plane selects transitions across the frame. Unchanged pixels hold.
+  _overlayPass = true;
+  displayBw(bus, fb, RefreshMode::Fast, true);
+  clearIdleHook();
+}
+
+void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMode mode, const bool holdBlack) {
   // The Gray3 history, while valid, is what the panel shows.
   const bool afterGray3 = _gray3HistoryValid && _gray3Code;
   // Any B/W refresh replaces what a Gray3 transition would start from.
@@ -291,7 +301,7 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
   bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
   if (fast) {
     // Stock's production fast (DU) waveform.
-    loadFastLut(bus, pageAfterUi);
+    loadFastLut(bus, pageAfterUi, holdBlack && !_redriveAfterGray && !afterGray3);
   } else {
     // HALF is CrossPoint's periodic ghost-cleanup cadence on this target.
     // Treat it as a complete refresh.

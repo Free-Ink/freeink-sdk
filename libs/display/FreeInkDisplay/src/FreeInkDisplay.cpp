@@ -903,16 +903,24 @@ void FreeInkDisplay::displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t 
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
   Serial.printf("[EPD] displayWindow %u,%u %ux%u\n", x, y, w, h);
 #endif
-  if (_inverted || _inversionDirty) {
-    // A window diff would need an inverted controller baseline for just the
-    // requested region. A full refresh is simpler and keeps every driver
-    // correct without a second framebuffer.
+  // These drivers keep the complete displayed OLD plane in controller RAM.
+  bool invertWindow = false;
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+#if FREEINK_DRIVER_UC8279C
+  invertWindow = _inverted && _driver == &uc8279cA4Driver();
+#elif FREEINK_DRIVER_UC8279_X4
+  invertWindow = _inverted && _driver == &uc8279X4Driver();
+#endif
+#endif
+  if (_inversionDirty || (_inverted && !invertWindow)) {
     displayBuffer(FAST_REFRESH, turnOffScreen);
     return;
   }
   syncPendingAsync();
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  if (invertWindow) invertBytes(frameBuffer, bufferSize);
   _driver->displayWindow(_bus, frameBuffer, nullptr, x, y, w, h, turnOffScreen);
+  if (invertWindow) invertBytes(frameBuffer, bufferSize);
   _shadowValid = false;
 #else
   _driver->displayWindow(_bus, frameBuffer, frameBufferActive, x, y, w, h, turnOffScreen);

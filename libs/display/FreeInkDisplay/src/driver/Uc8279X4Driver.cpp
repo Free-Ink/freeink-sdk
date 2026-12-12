@@ -482,7 +482,8 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
   // Stock's reader page turn drives only the pixels that change. The OTP DU
   // also tops up held pixels by a frame on every turn, which on hardware built
   // up the same one-sided charge over 30 page turns.
-  const bool turnTables = fast && _readerRefresh && _s3Stock;
+  // Use the built-in DU on ZHX 0x68 to test for residual ink between B/W pages.
+  const bool turnTables = fast && _readerRefresh && _s3Stock && BoardConfig::ACTIVE.displayControllerVariant != 0x68;
   if (turnTables) {
     for (uint8_t t = 0; t < 5; ++t) {
       uint8_t table[GRAY_LUT_LEN] = {};
@@ -744,7 +745,11 @@ void Uc8279X4Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, cons
 // clean pass and 0xD7 otherwise, VCOM_DC per page as on the UC8179.
 void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   using Page = TextPagePolicy::Page;
-  const Page page = _textPolicy.next();
+  Page page = _textPolicy.next();
+  // ZHX 0x68: balance the initial page and avoid re-driving static ink on periodic turns.
+  if (BoardConfig::ACTIVE.displayControllerVariant == 0x68) {
+    page = !_textAa.onPanel() || page == Page::Clean || page == Page::First ? Page::Clean : Page::Normal;
+  }
   const uint8_t* profile = page == Page::Clean      ? kTextUc8279Clean
                            : page == Page::First    ? kTextUc8279First
                            : page == Page::Periodic ? kTextUc8279Periodic

@@ -1128,9 +1128,10 @@ static void testOnePassText() {
         }
         assert(panelSettings == 2);
         // No voltage block any more, on any vendor id; the shared profiles go
-        // up as they are (the Full GC ran before the reader, so both are normal pages).
+        // up as they are. ZHX starts clean even after a separate B/W refresh.
         for (const auto& w : bus.writes) assert(w.command != 0x01);
-        const auto* bank = kTextUc8279Normal;
+        const bool initialClean = !off && BoardConfig::ACTIVE.displayControllerVariant == 0x68;
+        const auto* bank = initialClean ? kTextUc8279Clean : kTextUc8279Normal;
         for (unsigned r = 0; r < 5; ++r) assert(lastPlane(bus, 0x20 + r) == Bytes(bank + r * 49, bank + r * 49 + 49));
       }
     }
@@ -1271,18 +1272,20 @@ static void testStockTextPolicy() {
   };
   const unsigned row = uc8179 ? 479 : 120;  // controller row of source row 0
 
-  // First page: an OTP GC (fallback Full), then the first-page waveform at 0x14.
+  const bool zhx = !uc8179 && BoardConfig::ACTIVE.displayControllerVariant == 0x68;
+  const auto* periodic = zhx ? kTextUc8279Normal : kTextUc8279Periodic;
   page(RefreshMode::Full);
-  assert(refreshes() == 2 && uploaded(kTextUc8279First) && vcomAtRefresh() == 0x14);
+  assert(refreshes() == 2 && uploaded(zhx ? kTextUc8279Clean : kTextUc8279First) && vcomAtRefresh() == 0x14);
   // Normal pages: VCOM_DC 0x04 and black that stays black held (code 10).
   for (int i = 0; i < 3; ++i) {
     page(RefreshMode::Fast);
     assert(refreshes() == 1 && uploaded(kTextUc8279Normal) && vcomAtRefresh() == 0x04);
     assert((lastPlane(bus, 0x13)[row * 100] & 0x80) && !(lastPlane(bus, 0x10)[row * 100] & 0x80));
   }
-  // Fourth page since the first: periodic.
+  // On 0x68 the fourth turn should still hold the unchanged black pixel.
   page(RefreshMode::Fast);
-  assert(uploaded(kTextUc8279Periodic) && vcomAtRefresh() == 0x04);
+  assert(uploaded(periodic) && vcomAtRefresh() == 0x04);
+  if (zhx) assert((lastPlane(bus, 0x13)[row * 100] & 0x80) && !(lastPlane(bus, 0x10)[row * 100] & 0x80));
   // A B/W refresh restores the default VCOM_DC before it runs.
   d.setReaderRefresh(false);
   bus.clear();
@@ -1295,9 +1298,9 @@ static void testStockTextPolicy() {
   page(RefreshMode::Half);
   assert(refreshes() == 1 && uploaded(kTextUc8279Clean) && vcomAtRefresh() == 0x14);
   if constexpr (!uc8179) assert(lastRegister(bus, 0x50) == 0x97);
-  // The page after the clean pass is periodic.
+  // The same periodic policy applies immediately after a clean pass.
   page(RefreshMode::Fast);
-  assert(uploaded(kTextUc8279Periodic));
+  assert(uploaded(periodic));
   if constexpr (!uc8179) assert(lastRegister(bus, 0x50) == 0xD7);
   // Doses are stock's: first phase of each group only.
   int doses[4];
@@ -1468,7 +1471,7 @@ static void testUc8279X4OldPlaneAndReaderTurn() {
   bus.clear();
   d.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
   assert(count(0x12) == 1 && count(0x91) == 1);
-  if (stock) {
+  if (stock && BoardConfig::ACTIVE.displayControllerVariant != 0x68) {
     for (uint8_t reg = 0x20; reg <= 0x24; ++reg) assert(count(reg) == 1 && lastPlane(bus, reg).size() == 49);
     const Bytes& toWhite = lastPlane(bus, 0x22);
     const Bytes& toBlack = lastPlane(bus, 0x23);
@@ -1478,7 +1481,8 @@ static void testUc8279X4OldPlaneAndReaderTurn() {
       for (const uint8_t v : lastPlane(bus, reg)) assert((v >> 6) == 0);
     assert(lastRegister(bus, 0x00) & 0x20);
   } else {
-    assert(count(0x22) == 0 && !(lastRegister(bus, 0x00) & 0x20));
+    for (uint8_t reg = 0x20; reg <= 0x24; ++reg) assert(count(reg) == 0);
+    assert(!(lastRegister(bus, 0x00) & 0x20));
   }
   // Outside the reader a fast refresh keeps the OTP waveform.
   d.setReaderRefresh(false);
@@ -1972,9 +1976,13 @@ int main(int argc, char** argv) {
     testUc8179ClearsRecentInk();
     testUc8179DeferredTextRestore();
     testStockTextPolicy<Uc8179Driver>();
-    testStockTextPolicy<Uc8279X4Driver>();
+    for (uint8_t id : {0x02, 0x68}) {
+      BoardConfig::ACTIVE.displayControllerVariant = id;
+      testStockTextPolicy<Uc8279X4Driver>();
+      testUc8279X4OldPlaneAndReaderTurn();
+    }
+    BoardConfig::ACTIVE.displayControllerVariant = 0;
     testUc8279X4LeavingReaderHalf();
-    testUc8279X4OldPlaneAndReaderTurn();
     testUc8179OldPlaneAndReaderTurn();
     testTextAaAllocationFailure<Ssd1677Driver>();
     testTextAaAllocationFailure<Uc8179Driver>();

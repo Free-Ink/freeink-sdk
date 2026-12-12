@@ -58,6 +58,38 @@ void parseFeed(OpdsFeedParser& parser, const std::string& feed) {
   assert(!parser.error());
 }
 
+void testEntrySearchLinkIsNotEntryNavigation() {
+  {
+    OpdsFeedParser parser;
+    parseFeed(parser,
+              R"(<feed xmlns="http://www.w3.org/2005/Atom"><title>Catalogue</title>)"
+              R"(<entry><title>SearchOnly</title><link rel="search" type="application/atom+xml" href="/search?q={searchTerms}"/></entry></feed>)");
+    assert(parser.takeEntries().empty());
+    assert(parser.getSearchTemplate() == "/search?q={searchTerms}");
+  }
+  {
+    OpdsFeedParser parser;
+    parseFeed(parser,
+              R"(<feed xmlns="http://www.w3.org/2005/Atom"><title>Catalogue</title>)"
+              R"(<link rel="search" type="application/atom+xml" href="/search?q={searchTerms}"/>)"
+              R"(<entry><title>Books</title><link rel="subsection" type="application/atom+xml" href="/books"/></entry></feed>)");
+    assert(parser.getSearchTemplate() == "/search?q={searchTerms}");
+    const auto entries = parser.takeEntries();
+    assert(entries.size() == 1 && entries[0].type == OpdsEntryType::NAVIGATION && entries[0].href == "/books");
+  }
+  for (const std::string& links :
+       {std::string(R"(<link rel="search" type="application/atom+xml" href="/search?q={searchTerms}"/>)"
+                    R"(<link rel="subsection" type="application/atom+xml" href="/books"/>)"),
+        std::string(R"(<link rel="subsection" type="application/atom+xml" href="/books"/>)"
+                    R"(<link rel="search" type="application/atom+xml" href="/search?q={searchTerms}"/>)")}) {
+    OpdsFeedParser parser;
+    parseFeed(parser, R"(<feed xmlns="http://www.w3.org/2005/Atom"><title>Catalogue</title><entry><title>Books</title>)" +
+                          links + "</entry></feed>");
+    const auto entries = parser.takeEntries();
+    assert(entries.size() == 1 && entries[0].type == OpdsEntryType::NAVIGATION && entries[0].href == "/books");
+  }
+}
+
 void testFeedEntryLimitMetadata() {
   std::string xml = R"(<feed xmlns="http://www.w3.org/2005/Atom"><title>Authors</title>)";
   xml += "<entry><title>Not listable</title></entry>";
@@ -143,6 +175,7 @@ void testFeedEntryLimitMetadata() {
 }
 
 int main() {
+  testEntrySearchLinkIsNotEntryNavigation();
   testFeedEntryLimitMetadata();
 
   // A guest-view catalog answers 200 without credentials (#4566): send the

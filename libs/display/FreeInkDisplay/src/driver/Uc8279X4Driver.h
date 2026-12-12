@@ -134,6 +134,9 @@ class Uc8279X4Driver : public PanelDriver {
   // The panel's VCOM_DC, measured at the first power-on (X4 Pro / X4C).
   uint8_t _vcomDc = 0x14;
   bool _cleanText = false;
+  // A popup was drawn over the shown text page; its history is still held.
+  bool _pageCovered = false;
+  void resetCoveredPage(EpdBus& bus);
   bool balanceText(EpdBus& bus);
   enum class TextWaveform { Clean, Turn, Balance };
   void startText(EpdBus& bus, TextWaveform waveform, const uint8_t* bw = nullptr);

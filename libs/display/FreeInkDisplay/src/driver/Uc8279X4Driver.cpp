@@ -312,6 +312,7 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
   _s3Stock = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
   _textAa.allocate(_s3Stock, _wb, _h);
   _textAa.setPassHoldsGray(true);
+  _pageCovered = false;
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
@@ -425,8 +426,23 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom
 }
 
 bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
-  const bool cleared = balanceText(bus);
-  _textAa.invalidate();
+  // A popup drawn in reader mode over the shown text page is a plain partial
+  // against that page. The drive history stays for the screen that replaces it.
+  const bool overPage = mode == RefreshMode::Fast && _readerRefresh && !_needFullClear && _textAa.onPanel();
+  if (overPage) finishTextPage(bus);
+  bool cleared = false;
+  if (overPage && _textAa.onPanel()) {
+    if (!_pageCovered) {
+      streamPlane(bus, CMD_DTM1, _textAa.ink(), /*invert=*/true);
+      _oldPlaneValid = true;
+    }
+    _pageCovered = true;
+  } else {
+    if (mode != RefreshMode::Fast) resetCoveredPage(bus);
+    cleared = balanceText(bus);
+    _textAa.invalidate();
+    _pageCovered = false;
+  }
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
@@ -644,7 +660,8 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
                                     bool turnOff) {
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     const bool resync = fallback != RefreshMode::Fast || _needFullClear;
-    _cleanText = resync || !_textAa.onPanel();
+    _cleanText = resync || !_textAa.onPanel() || _pageCovered;
+    _pageCovered = false;
     if (resync) {
       // A retained sleep image needs the built-in clear before any text pass.
       if (_needFullClear || !_textAa.onPanel()) display(bus, fb, nullptr, fallback, false);
@@ -654,6 +671,7 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
     _textAa.begin(fb);
     return;
   }
+  resetCoveredPage(bus);
   // Direct is a single activation. Sleep already clears through displayStart().
   if (mode != GrayscaleMode::Direct) balanceText(bus);
   _textAa.invalidate();
@@ -673,7 +691,7 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
     _absoluteInput = mode == GrayscaleMode::Absolute;
   }
   if (_absoluteInput && useZhxGrayOtp()) {
-    // Licorice 20261211, img_mode=0: select the panel's four-gray bank before RAM writes.
+    // Stock firmware 20261211, img_mode=0: select the panel's four-gray bank before RAM writes.
     bus.waitBusy("8279 gray ready");
     bus.cmd(CMD_PANEL_SETTING);
     bus.data(_cfg.psr0 & 0xDF);
@@ -755,6 +773,14 @@ void Uc8279X4Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, cons
     if (plane == GrayPlane::Lsb) copyGrayscaleLsb(bus, _textAa.low());
     else copyGrayscaleMsb(bus, _textAa.high());
   }
+}
+
+// An image or a clean that replaces a text page left under a popup starts from
+// a reset controller, with a full clean owed.
+void Uc8279X4Driver::resetCoveredPage(EpdBus& bus) {
+  if (!_pageCovered || !_textAa.onPanel()) return;
+  finishTextPage(bus);
+  begin(bus);
 }
 
 bool Uc8279X4Driver::balanceText(EpdBus& bus) {

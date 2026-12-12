@@ -1485,6 +1485,38 @@ static void testUc8279TextBalance() {
   free(driver._grayBase);
 }
 
+// UC8279 X4: a popup drawn in reader mode over a text page is one partial
+// refresh that keeps the page's history; the clean that follows resets the
+// controller and runs once, with no correction pass.
+static void testUc8279PopupOverTextPage() {
+  Uc8279X4Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  d.setReaderRefresh(true);
+  Bytes base(48000, 0xff), gray(48000), zero(48000);
+  base[0] = 0x3f;
+  gray[0] = 0x10;
+  for (int i = 0; i < 2; ++i) {
+    d.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, i ? RefreshMode::Fast : RefreshMode::Full, false);
+    d.copyGrayscaleLsb(bus, gray.data());
+    d.copyGrayscaleMsb(bus, zero.data());
+    d.displayGray(bus, base.data(), false, nullptr, false);
+    d.cleanupGrayscaleBuffers(bus, base.data());
+  }
+  const auto refreshes = [&] {
+    return std::count_if(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x12; });
+  };
+  bus.clear();
+  base[1] = 0x00;
+  d.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
+  assert(refreshes() == 1 && d._textAa.onPanel() && d._pageCovered);
+  d.setReaderRefresh(false);
+  bus.clear();
+  d.display(bus, base.data(), nullptr, RefreshMode::Half, false);
+  assert(refreshes() == 1 && !d._textAa.onPanel() && !d._pageCovered);
+  free(d._grayBase);
+}
+
 // UC8279 X4: leaving the reader, a fast refresh after a text page runs the
 // same Half (charge scrub) as an explicit Half request.
 static void testUc8279X4LeavingReaderHalf() {
@@ -2069,6 +2101,7 @@ int main(int argc, char** argv) {
     testUltraChipTextPolicy<Uc8179Driver>();
     testUltraChipTextPolicy<Uc8279X4Driver>();
     testUc8279TextBalance();
+    testUc8279PopupOverTextPage();
     testUc8279X4LeavingReaderHalf();
     testUc8279X4OldPlaneAndReaderTurn();
     testUc8179OldPlaneAndReaderTurn();

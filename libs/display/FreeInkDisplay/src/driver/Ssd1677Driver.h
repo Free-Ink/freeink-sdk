@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RefreshIdleHook.h"
 #include "X4ProTextAa.h"
 
 // SSD1677 panel driver — Xteink X4 and the Silkscreen ESP32-S3 board (both drive
@@ -149,6 +150,9 @@ class Ssd1677Driver : public PanelDriver {
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
   bool canUpdateGrayscaleWindow() const override { return _textAa.canUpdateWindow(); }
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
+  // Runs during the one-pass reader text waveform only. Cleared by every display() and
+  // displayGray().
+  void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) override { _idleHook = {hook, ctx}; }
   bool displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
                                        uint16_t w, uint16_t h) override;
 
@@ -162,6 +166,7 @@ class Ssd1677Driver : public PanelDriver {
   // as zero, so that code drives nothing.
   void loadLut(EpdBus& bus, const unsigned char* data, int silentRow);
   X4ProTextAa _textAa;
+  RefreshIdleHook _idleHook;
   const unsigned char* _textLut = nullptr;
   uint8_t* _piccoOld = nullptr;
   uint8_t* _piccoGrayMask = nullptr;

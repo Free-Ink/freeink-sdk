@@ -331,6 +331,7 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
 }
 
 void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  _idleHook = {};  // a hook set before this call ends with it
   // Leaving the reader: the first fast B/W screen after a text AA page runs one
   // clean (Half) refresh, which clears the page's ghost from the new screen.
   if (mode == RefreshMode::Fast && _textAa.onPanel() && !_readerRefresh) mode = RefreshMode::Half;
@@ -790,6 +791,7 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   _needFullClear = false;
   _oldPlaneValid = false;
   _redriveAfterGray = true;
+  _idleHook.run(bus);  // the host works while the waveform runs
   _pendingText = true;
   // A page that powers the panel off stays blocking.
   if (turnOff) {
@@ -812,6 +814,7 @@ void Uc8279X4Driver::finishTextPage(EpdBus& bus) {
 
 void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                  bool factoryMode) {
+  const RefreshIdleHook::Scope idleHookScope{_idleHook};
   if (_textAa.active()) {
     displayTextPage(bus, turnOff);
     return;

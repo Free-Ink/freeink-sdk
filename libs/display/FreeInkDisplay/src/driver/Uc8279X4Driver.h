@@ -1,5 +1,6 @@
 #pragma once
 
+#include "RefreshIdleHook.h"
 #include "X4ProTextAa.h"
 
 // UC8279 panel driver — Xteink X4 Pro production runs that ship an UltraChip
@@ -93,6 +94,9 @@ class Uc8279X4Driver : public PanelDriver {
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  // Runs during the one-pass reader text waveform only. Cleared by every display() and
+  // displayGray().
+  void setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) override { _idleHook = {hook, ctx}; }
 
   // --- 4-level grayscale (anti-aliasing) ---
   // External-LUT path (ported from the UC8179 sibling). CrossPoint supplies DELTA
@@ -125,6 +129,7 @@ class Uc8279X4Driver : public PanelDriver {
 
  private:
   X4ProTextAa _textAa;
+  RefreshIdleHook _idleHook;
   bool _readerRefresh = false;
   // X4 Pro / X4C: registers, VCOM and one-pass text policy of stock firmware
   // 26120701 (same as the UC8179 driver).

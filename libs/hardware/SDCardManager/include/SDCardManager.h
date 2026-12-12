@@ -84,7 +84,7 @@ class SDCardManager {
   bool remove(const char* path) { return vol().remove(path); }
   bool rmdir(const char* path) { return vol().rmdir(path); }
   bool rename(const char* path, const char* newPath) { return vol().rename(path, newPath); }
-  // Restore the previous complete write after interrupted publication.
+  // Finish an interrupted publication: keep a published file, or restore .bak if none was published.
   // Use only for paths owned by writeFile(), whose sidecars are reserved.
   bool recoverWrittenFile(const char* path);
   // Publish a closed, complete caller-owned temporary using the reserved .bak sibling.

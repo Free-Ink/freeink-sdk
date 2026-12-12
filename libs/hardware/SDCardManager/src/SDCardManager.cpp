@@ -550,7 +550,8 @@ bool SDCardManager::recoverWrittenFile(const char* path) {
   const String backup = String(path) + ".bak";
   if (backup.length() != strlen(path) + 4) return false;
   if (!vol().exists(backup.c_str())) return true;
-  if ((vol().exists(path) && !vol().remove(path)) || !vol().rename(backup.c_str(), path)) {
+  // A main file next to the backup was renamed from a synced temporary, so it is complete and newer.
+  if (vol().exists(path) ? !vol().remove(backup.c_str()) : !vol().rename(backup.c_str(), path)) {
     if (Serial) Serial.printf("[%lu] [SD] Could not recover saved file: %s\n", millis(), path);
     return false;
   }
@@ -568,7 +569,9 @@ bool SDCardManager::replaceFile(const char* tmpPath, const char* path) {
     return false;
   }
   if (previous && !vol().remove(backup.c_str())) {
-    recoverWrittenFile(path);
+    if (!vol().remove(path) || !vol().rename(backup.c_str(), path)) {
+      if (Serial) Serial.printf("[%lu] [SD] Could not restore previous file: %s\n", millis(), path);
+    }
     return false;
   }
   return true;

@@ -289,7 +289,8 @@ void XMLCALL OpdsParser::startElement(void* userData, const XML_Char* name, cons
             self->currentEntry.detail.clear();
             self->chosenLinkIsPurchase = self->currentEntry.purchase;
           }
-        } else if (type && strstr(type, "application/atom+xml") != nullptr) {
+        } else if (type && strstr(type, "application/atom+xml") != nullptr &&
+                   (!rel || strcmp(rel, "search") != 0)) {
           if (self->currentEntry.type != OpdsEntryType::BOOK) {
             self->currentEntry.type = OpdsEntryType::NAVIGATION;
             self->entryHasHref = href[0] != '\0';

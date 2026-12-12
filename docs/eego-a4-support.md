@@ -126,10 +126,13 @@ Every session uses gate/source 00 00 00 00 and seeds
 DTM1 white before power-on.
 Full refresh uses the stock GC waveform (0x50 = 0x97); fast refresh
 uses the stock production "DU-factory-previous" waveform (0x50 = 0xd7), both
-49-byte records. The fast waveform drives black pixels that stay black again
-on every fast repaint. With that record (0x24) set to hold, black pixels kept
-from the previous screen showed lighter than newly driven ones in dithered
-areas. The planes are
+49-byte records. Fast B/W reader turns re-drive unchanged black pixels.
+For menu and progress updates, the driver scans the full panel but uses
+the white hold record for unchanged black pixels too. It skips identical
+fast UI frames when the saved B/W frame still matches the panel.
+Startup, gray recovery and explicit cleanup still run. Check dithered areas
+on hardware because held black pixels can look lighter than newly driven ones.
+The planes are
 lazily allocated, PSRAM first; if allocation fails the driver leaves the
 existing B/W image up.
 

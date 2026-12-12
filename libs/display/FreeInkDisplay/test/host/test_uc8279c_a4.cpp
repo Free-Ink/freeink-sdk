@@ -68,7 +68,6 @@ int main(int argc, char** argv) {
   assert(bus.interval == 0xd7 && bus.lut20s.back()[1] == 0x32 + 12 && bus.lut24[1] == 0x64);
   driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
   assert(bus.interval == 0xd7 && bus.lut20s.back()[1] == 0x32);
-  driver.setReaderRefresh(false);
   // Dark page: staying black gets 8 black frames, turning black ends with one
   // white frame. Light pages send the stock records.
   driver.setBackgroundHint(true);
@@ -77,6 +76,7 @@ int main(int argc, char** argv) {
   driver.setBackgroundHint(false);
   driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
   assert(bus.lut24[1] == 0x64 && bus.lut23[1] == 0x64 && bus.lut23[2] == 0x00);
+  driver.setReaderRefresh(false);
   driver.begin(bus);
 
   // Unknown glass after boot still gets a full first paint.
@@ -95,13 +95,19 @@ int main(int argc, char** argv) {
       assert(bus.lut23[1] == 0x64 && bus.lut23[2] == (dark ? 0x81 : 0x00));
       assert(bus.oldAtRefresh != bus.newAtRefresh);
     }
+    const auto commands = bus.commands.size();
+    driver.displayWindow(bus, bw.data(), nullptr, 16, 100, 8, 1, false);
     driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
-    assert(bus.lut24[1] == (dark ? 0x48 : 0x64));
+    assert(bus.commands.size() == commands && "identical UI frames must not reach the panel");
+    bw[42] ^= 0x08;
+    driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.lut24 == bus.lut21 && bus.lut24[1] == 0x24 && bus.oldAtRefresh != bus.newAtRefresh);
   }
   driver.setBackgroundHint(false);
 
   // Menu moves do not acquire an independent periodic-full cadence.
   for (int move = 0; move < 20; ++move) {
+    bw[move] ^= 0x80;
     driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
     assert(bus.interval == 0xd7 && bus.lutBytes == 49 && "menu FAST request was promoted to FULL");
   }
@@ -144,6 +150,7 @@ int main(int argc, char** argv) {
     assert(bus.interval == 0x97 && bus.lutBytes == 49);
     assert(bus.oldAtRefresh == bus.newAtRefresh &&
            "complete refreshes must put every pixel on the flashing same-state records");
+    bw[0] ^= 1;
     driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
     assert(bus.interval == 0xd7 && bus.lutBytes == 49);
   }
@@ -443,13 +450,13 @@ int main(int argc, char** argv) {
   driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
   assert(bus.interval == 0x97 && bus.lutBytes == 49);
   assert(bus.refreshes == wakeStart + 2 && "first paint after wake must drive inverse, then target");
+  bw[0] ^= 1;
   driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
   assert(bus.interval == 0xd7 && bus.lutBytes == 49);
   {
     // Idle is POWER_OFF only, not deep sleep: registers and both RAM planes
     // survive, and each subsequent paint is still a differential FAST refresh.
-    assert(bus.lut24.size() == 49 && bus.lut24[1] == 0x64 &&
-           "FAST must re-drive unchanged black pixels, matching stock");
+    assert(bus.lut24.size() == 49 && bus.lut24 == bus.lut21 && "UI must hold unchanged pixels");
     for (int turn = 0; turn < 3; ++turn) {
       const auto shown = bus.oldPlane, newPlane = bus.newPlane;
       const auto offs = bus.powerOffs, ons = bus.powerOns, sleeps = bus.deepSleeps;

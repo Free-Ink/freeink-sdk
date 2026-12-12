@@ -143,7 +143,7 @@ void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack, const boo
       if (i == 4) record[1] = static_cast<uint8_t>((record[1] & 0xc0) | A4_UC8279C_FAST_DARK_HELD_BLACK_FRAMES);
       if (i == 3) record[2] = static_cast<uint8_t>(0x80 | A4_UC8279C_FAST_DARK_END_WHITE_FRAMES);
     }
-    // A static progress header must not get another black pulse on every tick.
+    // Hold static UI pixels across menu changes and progress updates.
     if (holdBlack && i == 4) memcpy(record, A4_UC8279C_FAST_LUT_21, sizeof(record));
     bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), record, sizeof(record));
   }
@@ -266,7 +266,7 @@ void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* pre
   (void)prev;
   (void)turnOff;  // the panel stays powered after refresh(), as on stock
   _overlayPass = true;  // a B/W paint ends an announced absolute pass
-  displayBw(bus, fb, mode);
+  displayBw(bus, fb, mode, !_readerRefresh);
   // A B/W refresh never runs the idle hook; it must not outlive this call.
   clearIdleHook();
 }
@@ -280,6 +280,12 @@ void Uc8279cA4Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_
 }
 
 void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMode mode, const bool holdBlack) {
+  // A pending overlay has already replaced the saved frame with its undisplayed base.
+  if (holdBlack && mode == RefreshMode::Fast && !_firstRefreshPending && !_redriveAfterGray && !_gray3HistoryValid &&
+      !_grayControllerMode && !_basePending && _grayBase && _grayBase != fb &&
+      memcmp(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height) == 0) {
+    return;
+  }
   // The Gray3 history, while valid, is what the panel shows.
   const bool afterGray3 = _gray3HistoryValid && _gray3Code;
   // Any B/W refresh replaces what a Gray3 transition would start from.

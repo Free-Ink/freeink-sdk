@@ -48,7 +48,7 @@ bool ucRecordVcomReading(EpdBus&, ucvcom::Window window) {
         command = [os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-Wextra",
                    "-Wno-unused-parameter", "-Wno-unused-function", "-DBOARD_HAS_PSRAM=1",
                    "-DARDUINO=1", "-DFREEINK_DEVICE_METALIO_EINK4=1", "-DFREEINK_DEVICE_ONEPAGE=1",
-                   "-DFREEINK_DEVICE_WS397=1",
+                   "-DFREEINK_DEVICE_WS397=1", "-DFREEINK_SSD1677_STOCK_TURNS=1",
                    "-I"+str(root), "-I"+str(root / "include")]
         if single:
             command += ["-DEINK_DISPLAY_SINGLE_BUFFER_MODE=1"]

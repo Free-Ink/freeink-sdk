@@ -168,6 +168,16 @@ class Ssd1677Driver : public PanelDriver {
   bool _piccoGrayPending = false;
   bool _piccoAbsoluteRetained = false;
   bool _pendingFrameSync = false;
+  // X4 Pro / X4 Classic page turns (turnRefresh). The last B/W frame shown, the
+  // baseline a turn is diffed against; while _ramHoldsTurn, the controller RAM
+  // holds a turn's changed-pixel planes instead of that frame.
+  uint8_t* _turnPrev = nullptr;
+  bool _turnPrevValid = false;
+  bool _ramHoldsTurn = false;
+  const uint8_t* turnBaseline(const uint8_t* prev) const;
+  void rememberFrame(const uint8_t* fb);
+  void syncTurnRam(EpdBus& bus);
+  void turnRefresh(EpdBus& bus, const uint8_t* fb, const uint8_t* old, bool turnOff, bool async);
   bool _darkBackground = false;
   bool _readerRefresh = false;
   bool _afterReader = false;  // last refresh presented a book page

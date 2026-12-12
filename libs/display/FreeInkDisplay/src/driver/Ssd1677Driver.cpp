@@ -53,6 +53,11 @@ constexpr uint8_t CMD_WRITE_VCOM = 0x2C;
 constexpr uint8_t CMD_WRITE_TEMP = 0x1A;
 constexpr uint8_t CMD_DEEP_SLEEP = 0x10;
 
+// Stock page turns on X4 Pro / X4 Classic (turnRefresh). Other builds compile none of it.
+#ifndef FREEINK_SSD1677_STOCK_TURNS
+#define FREEINK_SSD1677_STOCK_TURNS (FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC)
+#endif
+
 constexpr uint8_t DRIVER_OUTPUT_SCAN = 0x02;  // SM=1 interlaced, TB=0 (base)
 constexpr uint8_t SCAN_TB_FLIP = 0x01;        // OR into the scan byte for mirrorY
 
@@ -457,6 +462,8 @@ void Ssd1677Driver::begin(EpdBus& bus) {
   _textAa.setHoldGray(BoardConfig::isX4Classic());
   bus.reset();
   initController(bus);
+  _turnPrevValid = false;
+  _ramHoldsTurn = false;
 #if FREEINK_DEVICE_PICCO
   if (_cfg.piccoWaveforms) {
     if (!_piccoOld)
@@ -868,6 +875,87 @@ void Ssd1677Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
   }
 }
 
+#if FREEINK_SSD1677_STOCK_TURNS
+// The frame a page turn is diffed against, or nullptr when this refresh cannot
+// be a turn (other boards, a loaded custom LUT, no known previous frame).
+const uint8_t* Ssd1677Driver::turnBaseline(const uint8_t* prev) const {
+  if (_cfg.piccoWaveforms || _customLutActive) return nullptr;
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro && !BoardConfig::isX4Classic()) return nullptr;
+  return prev ? prev : _turnPrevValid ? _turnPrev : nullptr;
+}
+
+void Ssd1677Driver::rememberFrame(const uint8_t* fb) {
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro && !BoardConfig::isX4Classic()) return;
+  if (!_turnPrev) _turnPrev = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  if (!_turnPrev) _turnPrev = static_cast<uint8_t*>(malloc(_bufferSize));
+  _turnPrevValid = _turnPrev != nullptr && fb != nullptr;
+  if (_turnPrevValid && fb != _turnPrev) memcpy(_turnPrev, fb, _bufferSize);
+}
+
+// Puts the shown frame back into both RAMs after a turn, for paths that read
+// the RAM as the previous frame (windowed refresh, grayscale).
+void Ssd1677Driver::syncTurnRam(EpdBus& bus) {
+  if (!_ramHoldsTurn) return;
+  _ramHoldsTurn = false;
+  if (!_turnPrevValid) return;
+  setRamArea(bus, 0, 0, _w, _h);
+  writeRam(bus, CMD_WRITE_RAM_BW, _turnPrev, _bufferSize);
+  writeRam(bus, CMD_WRITE_RAM_RED, _turnPrev, _bufferSize);
+}
+
+// Stock page turn (firmware 26120902): load the OTP fast table and zero the row
+// that unchanged pixels select, write only the pixels turning white to the BW
+// RAM and only those turning black to the RED RAM, and activate without
+// reloading the table. A held pixel gets no drive. With the plain OTP table
+// (0x22 = 0xFC) a pixel held black across page turns came out lighter in the
+// grays of the next four-gray image on hardware. Stock loads the table about
+// once a minute; here it is loaded on every turn (4 ms measured).
+void Ssd1677Driver::turnRefresh(EpdBus& bus, const uint8_t* fb, const uint8_t* old, bool turnOff, bool async) {
+  _pendingPowerOff = false;
+  _afterReader = _readerRefresh;
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
+  bus.data(_isScreenOn ? 0xB8 : 0xF8);
+  bus.cmd(CMD_MASTER_ACTIVATION);
+  bus.waitBusy(" turn table");
+  _isScreenOn = true;
+  static const uint8_t held[10] = {};
+  bus.cmd(CMD_WRITE_LUT);
+  bus.data(held, sizeof(held));
+  if (_cfg.borderWaveformFast != 0) {
+    bus.cmd(CMD_BORDER_WAVEFORM);
+    bus.data(_cfg.borderWaveformFast);
+  }
+  for (const uint8_t ram : {CMD_WRITE_RAM_BW, CMD_WRITE_RAM_RED}) {
+    setRamArea(bus, 0, 0, _w, _h);
+    bus.cmd(ram);
+    auto txn = bus.beginTxn();
+    uint8_t chunk[128];
+    for (uint32_t offset = 0; offset < _bufferSize; offset += sizeof(chunk)) {
+      const uint16_t count = _bufferSize - offset < sizeof(chunk) ? _bufferSize - offset : sizeof(chunk);
+      for (uint16_t i = 0; i < count; ++i) {
+        const uint8_t now = fb[offset + i], was = old[offset + i];
+        chunk[i] = ram == CMD_WRITE_RAM_BW ? static_cast<uint8_t>(now & ~was) : static_cast<uint8_t>(was & ~now);
+      }
+      txn.writeBytes(chunk, count);
+    }
+  }
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL1);
+  bus.data(CTRL1_NORMAL);
+  if (_cfg.writeSecondUpdateControlByte) bus.data(0x00);
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
+  bus.data(0xCC);
+  bus.cmd(CMD_MASTER_ACTIVATION);
+  rememberFrame(fb);
+  _ramHoldsTurn = true;
+  if (async) {
+    _pendingPowerOff = turnOff;
+    return;
+  }
+  bus.waitRefreshComplete("refresh");
+  if (turnOff) powerOffController(bus);
+}
+#endif
+
 void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff,
                                 bool async) {
   // Leaving the reader: the first fast B/W screen after a text AA page runs one
@@ -942,6 +1030,17 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     }
   }
 
+#if FREEINK_SSD1677_STOCK_TURNS
+  if (mode == RefreshMode::Fast) {
+    if (const uint8_t* old = turnBaseline(prev)) {
+      turnRefresh(bus, fb, old, turnOff, async);
+      return;
+    }
+    // The RAM still holds a turn's planes and the frame is not known: clean.
+    if (_ramHoldsTurn) mode = RefreshMode::Half;
+  }
+#endif
+
   setRamArea(bus, 0, 0, _w, _h);
 
   if (_cfg.blackPulseClean && mode == RefreshMode::Half) {
@@ -1002,6 +1101,11 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
   }
   if (!async && _piccoOld) memcpy(_piccoOld, fb, _bufferSize);
+#if FREEINK_SSD1677_STOCK_TURNS
+  // Every path above wrote full planes: the RAM holds frames again.
+  _ramHoldsTurn = false;
+  rememberFrame(fb);
+#endif
   if (!async && _pendingPowerOff) {
     _pendingPowerOff = false;
     powerOffController(bus);
@@ -1028,6 +1132,9 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
   }
 
   // The refresh compares the whole panel, so RED outside the window must match.
+#if FREEINK_SSD1677_STOCK_TURNS
+  syncTurnRam(bus);
+#endif
   restoreTextAaBaseline(bus, true);
   _textAa.invalidate();
   const uint16_t windowWidthBytes = w / 8;
@@ -1056,6 +1163,13 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
   }
 
   refresh(bus, RefreshMode::Fast, turnOff);
+#if FREEINK_SSD1677_STOCK_TURNS
+  if (_turnPrevValid)
+    for (uint16_t row = 0; row < h; row++) {
+      const uint32_t offset = static_cast<uint32_t>(y + row) * _wb + (x / 8);
+      memcpy(&_turnPrev[offset], &fb[offset], windowWidthBytes);
+    }
+#endif
 
   if (prev == nullptr) {
     setRamArea(bus, x, y, w, h);
@@ -1076,6 +1190,9 @@ void Ssd1677Driver::seedPreviousFrame(EpdBus& bus, const uint8_t* buf) {
   setRamArea(bus, 0, 0, _w, _h);
   writeRam(bus, CMD_WRITE_RAM_RED, buf, _bufferSize);
   _textAaRestoreOwed = false;
+#if FREEINK_SSD1677_STOCK_TURNS
+  rememberFrame(buf);
+#endif
 }
 
 void Ssd1677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) {
@@ -1112,6 +1229,9 @@ void Ssd1677Driver::writeGrayRam(EpdBus& bus, uint8_t command, const uint8_t* da
 }
 
 void Ssd1677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
+#if FREEINK_SSD1677_STOCK_TURNS
+  syncTurnRam(bus);
+#endif
   if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
   if (!lsb) return;
   setRamArea(bus, 0, 0, _w, _h);
@@ -1120,6 +1240,9 @@ void Ssd1677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 }
 
 void Ssd1677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
+#if FREEINK_SSD1677_STOCK_TURNS
+  syncTurnRam(bus);
+#endif
   if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
   if (!msb) return;
   setRamArea(bus, 0, 0, _w, _h);
@@ -1130,6 +1253,9 @@ void Ssd1677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
 
 void Ssd1677Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const uint8_t* rows, uint16_t yStart,
                                              uint16_t numRows) {
+#if FREEINK_SSD1677_STOCK_TURNS
+  syncTurnRam(bus);
+#endif
   if (_textAa.active()) { _textAa.stage(plane == GrayPlane::Msb, rows, yStart, numRows); return; }
   if (!rows || numRows == 0) return;
   const uint16_t len = static_cast<uint16_t>(static_cast<uint32_t>(numRows) * _wb);
@@ -1169,6 +1295,11 @@ bool Ssd1677Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint1
 
 void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                 bool factoryMode) {
+#if FREEINK_SSD1677_STOCK_TURNS
+  syncTurnRam(bus);
+  // What follows puts gray on the glass: the next B/W refresh is not a turn.
+  _turnPrevValid = false;
+#endif
   if (_textAa.active()) {
     if (!_textAa.compose()) {
       // A window refresh ignores _needsInitialFull, so RED must hold the shown page.
@@ -1354,6 +1485,9 @@ bool Ssd1677Driver::displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* 
 }
 
 void Ssd1677Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
+#if FREEINK_SSD1677_STOCK_TURNS
+  syncTurnRam(bus);
+#endif
   if (_textAa.active()) {
     // A skipped AA pass still owes the caller its deferred B/W page.
     display(bus, bw ? bw : _textAa.base(), nullptr, RefreshMode::Fast, true);

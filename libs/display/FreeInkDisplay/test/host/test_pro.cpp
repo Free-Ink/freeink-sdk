@@ -89,6 +89,9 @@ static void testStream(bool reverse, unsigned gateOffset) {
 
 static void testSsd() {
   const auto b = frame(33);
+  // X4 Pro and X4 Classic page turns activate the preloaded table (0xcc).
+  const bool turns = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
+  const uint8_t fastSeq = turns ? 0xcc : 0xfc;
   for (auto mode : {RefreshMode::Full, RefreshMode::Half, RefreshMode::Fast}) {
     EpdBus bus;
     Ssd1677Driver d;
@@ -98,7 +101,7 @@ static void testSsd() {
     assert(lastRegister(bus, 0x22) == (mode == RefreshMode::Full ? 0xf7 : 0xd7));
     bus.clear();
     d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
-    assert(lastRegister(bus, 0x22) == 0xfc);
+    assert(lastRegister(bus, 0x22) == fastSeq);
   }
   // The first-paint-after-boot/wake promotion must survive turnOff. A caller that powers
   // the panel down on every refresh (CrossPoint's sunlight fading fix) otherwise never
@@ -119,7 +122,8 @@ static void testSsd() {
     assert(activated(0xd7) && !activated(0xfc));
     bus.clear();
     d.display(bus, b.data(), nullptr, RefreshMode::Fast, true);
-    assert(activated(0xfc) && !activated(0xd7));
+    assert(activated(fastSeq) && !activated(0xd7));
+    assert(lastRegister(bus, 0x22) == 3 && !d._isScreenOn);
   }
   EpdBus bus;
   Ssd1677Driver d;
@@ -1544,6 +1548,67 @@ static void testUc8179OldPlaneAndReaderTurn() {
   free(d._grayBase);
 }
 
+// SSD1677 page turn on X4 Pro / X4 Classic: the OTP fast table is loaded with
+// its unchanged-pixel row zeroed, the RAMs get only the pixels that change, and
+// paths that read the RAM as a frame get the frame back first.
+static void testSsd1677StockTurn() {
+  const bool turns = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
+  Ssd1677Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes a(48000, 0xff), b(48000, 0xff);
+  a[0] = 0x0f;
+  b[0] = 0x3c;
+  const auto activations = [&] {
+    Bytes seq;
+    for (const auto& w : bus.writes)
+      if (w.command == 0x22 && !w.bytes.empty()) seq.push_back(w.bytes[0]);
+    return seq;
+  };
+  const auto first = [&](uint8_t command) -> const Bytes& {
+    for (const auto& w : bus.writes)
+      if (w.command == command) return w.bytes;
+    assert(false);
+    return bus.writes.front().bytes;
+  };
+  d.display(bus, a.data(), nullptr, RefreshMode::Half, false);
+  bus.clear();
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  if (!turns) {
+    assert(activations() == Bytes({0xfc}));
+    return;
+  }
+  // The clean before it powered the rails down: the table load brings them up.
+  assert(activations() == Bytes({0xf8, 0xcc}) && d._isScreenOn);
+  assert(lastPlane(bus, 0x32) == Bytes(10, 0x00));
+  Bytes toWhite(48000, 0x00), toBlack(48000, 0x00);
+  toWhite[0] = 0x3c & ~0x0f;  // black in a, white in b
+  toBlack[0] = 0x0f & ~0x3c;  // white in a, black in b
+  assert(lastPlane(bus, 0x24) == toWhite && lastPlane(bus, 0x26) == toBlack);
+  // The same frame again changes nothing: both planes are empty.
+  bus.clear();
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(activations() == Bytes({0xb8, 0xcc}));
+  assert(lastPlane(bus, 0x24) == Bytes(48000, 0x00) && lastPlane(bus, 0x26) == Bytes(48000, 0x00));
+  // A windowed refresh reads the RAM as the previous frame.
+  bus.clear();
+  d.displayWindow(bus, a.data(), nullptr, 0, 0, 8, 8, false);
+  assert(first(0x24) == b && first(0x26) == b);
+  assert(activations() == Bytes({0xfc}));
+  // After the window the baseline holds its rows: a turn back to b changes them only.
+  bus.clear();
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(lastPlane(bus, 0x24) == toWhite && lastPlane(bus, 0x26) == toBlack);
+  // Gray on the glass: the next B/W refresh is a clean, not a turn.
+  d.displayGray(bus, a.data(), false, nullptr, false);
+  bus.clear();
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
+  assert(activations() == Bytes({0xd7}));
+  bus.clear();
+  d.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
+  assert(activations() == Bytes({0xf8, 0xcc}));
+}
+
 // SSD1677 cleanup leaves text selectors in RED. The next text page overwrites
 // them; a B/W refresh that diffs against RED first restores the shown page.
 static void testSsd1677DeferredTextRestore() {
@@ -1827,6 +1892,7 @@ int main(int argc, char** argv) {
     BoardConfig::ACTIVE.board = board;
     testOnePassText<Ssd1677Driver>();
     testSsd1677DeferredTextRestore();
+    testSsd1677StockTurn();
     testSsd1677BlackPulseTextRestore();
     testOnePassText<Uc8179Driver>();
     testUc8179ClearsRecentInk();

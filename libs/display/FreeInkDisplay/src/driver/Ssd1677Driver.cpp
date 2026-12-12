@@ -1037,12 +1037,20 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
 
 #if FREEINK_SSD1677_STOCK_TURNS
   if (mode == RefreshMode::Fast) {
-    if (const uint8_t* old = turnBaseline(prev)) {
-      turnRefresh(bus, fb, old, turnOff, async);
-      return;
+    // Reader pages only. A UI refresh keeps the plain OTP table, which also
+    // drives the pixels that do not change: with only changed pixels driven,
+    // UI screens built up ghosts on hardware.
+    if (_readerRefresh) {
+      if (const uint8_t* old = turnBaseline(prev)) {
+        turnRefresh(bus, fb, old, turnOff, async);
+        return;
+      }
     }
-    // The RAM still holds a turn's planes and the frame is not known: clean.
-    if (_ramHoldsTurn) mode = RefreshMode::Half;
+    // The RAM still holds a turn's planes: put the frame back, or clean when
+    // the frame is not known.
+    const bool heldTurn = _ramHoldsTurn;
+    syncTurnRam(bus);
+    if (heldTurn && !_turnPrevValid) mode = RefreshMode::Half;
   }
 #endif
 

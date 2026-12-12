@@ -202,7 +202,7 @@ public:
     const auto *wasGray = _storage + _size * 4;
     auto *nowGray = _storage + _size * 5;
     for (uint32_t i = 0; i < _size; ++i) {
-      const uint8_t gray = static_cast<uint8_t>(hi[i] & ~(lo[i] & ((i / _wb) & 1 ? 0xAA : 0x55)));
+      const uint8_t gray = lo[i] | hi[i];
       const uint8_t white = _storage[i] & ~gray;
       uint8_t hold = _history ? static_cast<uint8_t>(white & ~ink[i]) : 0;
       uint8_t grayHold = 0;
@@ -328,7 +328,7 @@ private:
     const bool useHot = _chargeValid && pass == TextPass::HoldBlack;
     const bool holdGray = holdBlack && _passHoldsGray;
     for (uint32_t i = 0; i < _size; ++i) {
-      const uint8_t gray = static_cast<uint8_t>(hi[i] & ~(lo[i] & ((i / _wb) & 1 ? 0xAA : 0x55)));
+      const uint8_t gray = lo[i] | hi[i];
       const uint8_t white = static_cast<uint8_t>(_storage[i] & ~gray);
       const uint8_t black = static_cast<uint8_t>(~(_storage[i] | gray));
       uint8_t hold = holdWhite ? static_cast<uint8_t>(white & ~ink[i]) : 0;

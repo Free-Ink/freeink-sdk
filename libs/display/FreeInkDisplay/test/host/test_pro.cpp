@@ -89,9 +89,8 @@ static void testStream(bool reverse, unsigned gateOffset) {
 
 static void testSsd() {
   const auto b = frame(33);
-  // X4 Pro and X4 Classic page turns activate the preloaded table (0xcc).
-  const bool turns = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
-  const uint8_t fastSeq = turns ? 0xcc : 0xfc;
+  // Outside the reader a fast refresh is the plain OTP one on every board.
+  const uint8_t fastSeq = 0xfc;
   for (auto mode : {RefreshMode::Full, RefreshMode::Half, RefreshMode::Fast}) {
     EpdBus bus;
     Ssd1677Driver d;
@@ -1574,6 +1573,12 @@ static void testSsd1677StockTurn() {
     return bus.writes.front().bytes;
   };
   d.display(bus, a.data(), nullptr, RefreshMode::Half, false);
+  // Outside the reader a fast refresh is the plain OTP one on every board.
+  bus.clear();
+  d.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
+  assert(activations() == Bytes({0xfc}));
+  d.display(bus, a.data(), nullptr, RefreshMode::Half, false);
+  d.setReaderRefresh(true);
   bus.clear();
   d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
   if (!turns) {
@@ -1592,6 +1597,15 @@ static void testSsd1677StockTurn() {
   d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
   assert(activations() == Bytes({0xb8, 0xcc}));
   assert(lastPlane(bus, 0x24) == Bytes(48000, 0x00) && lastPlane(bus, 0x26) == Bytes(48000, 0x00));
+  // Leaving the reader: the RAM gets the shown frame back and the UI refresh
+  // is the plain OTP one.
+  d.setReaderRefresh(false);
+  bus.clear();
+  d.display(bus, a.data(), nullptr, RefreshMode::Fast, false);
+  assert(first(0x24) == b && first(0x26) == b && activations() == Bytes({0xfc}));
+  d.setReaderRefresh(true);
+  bus.clear();
+  d.display(bus, b.data(), nullptr, RefreshMode::Fast, false);
   // A windowed refresh reads the RAM as the previous frame.
   bus.clear();
   d.displayWindow(bus, a.data(), nullptr, 0, 0, 8, 8, false);

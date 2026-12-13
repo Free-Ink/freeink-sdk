@@ -1286,6 +1286,31 @@ static void testStockTextPolicy() {
       const Bytes& vcom = lastPlane(bus, 0x20);
       if (profile == kTextUc8279First) return vcom[2] == 0x03;
       if (profile == kTextUc8279Clean) return lastPlane(bus, 0x21)[0] == 0x55 && lastPlane(bus, 0x21)[6] == 0xAA;
+      if (BoardConfig::isX4Pro()) {
+        // The Pro starts new strokes a frame early relative to the erase.
+        // Decode the actual banks, including the second group's last white frame.
+        const bool periodic = profile == kTextUc8279Periodic;
+        const unsigned frames = periodic ? 20 : 19;
+        const char* expected[] = {"....................", ".WWWWWWWWWWWWWWWWWW.",
+                                  periodic ? "......WW............" : "....................",
+                                  "BBBBBW..............", "BBBBBBBBBBBBBBBBBB.."};
+        for (unsigned r = 0; r < 5; ++r) {
+          const auto& lut = lastPlane(bus, 0x20 + r);
+          unsigned pos = 0;
+          for (unsigned g = 0; g < 42; g += 6) {
+            for (unsigned j = 0; j < lut[g + 5]; ++j) {
+              for (unsigned phase = 0; phase < 4; ++phase) {
+                const auto level = (lut[g] >> (6 - 2 * phase)) & 3;
+                for (unsigned n = 0; n < lut[g + 1 + phase]; ++n) {
+                  if (pos >= frames || expected[r][pos++] != ".BW?"[level]) return false;
+                }
+              }
+            }
+          }
+          if (pos != frames) return false;
+        }
+        return true;
+      }
       if (profile == kTextUc8279Periodic) return vcom[2] == 0x02 && vcom[7] == 0x02 && lastPlane(bus, 0x22)[0] == 0x20;
       return vcom[2] == 0x02 && vcom[7] == 0x01 && lastPlane(bus, 0x22)[0] == 0x00;
     } else {

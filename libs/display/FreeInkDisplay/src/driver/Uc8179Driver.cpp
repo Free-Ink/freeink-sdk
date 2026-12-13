@@ -95,6 +95,17 @@ constexpr TextWaveform kTextClean = {{0x00, 0x06, 0x02, 0x06, 0x04, 0x01, 0x00, 
                                      {{0x55, 0xAA}, {0x55, 0x12}, {0x55, 0x12}, {0xAA, 0x55}}};
 
 
+#if FREEINK_DEVICE_X4PRO
+// Let new strokes start one frame before erasing the previous page.
+// Gray B5 W1 limits the transient dark edge. White and black still get
+// 18 drive frames each, and gray's net dose remains +4 in 19 frames.
+constexpr TextWaveform kProNormal = {{0x00, 0x01, 0x04, 0x01, 0x0C, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01},
+                                     {{0x2A, 0x80}, {0x00, 0x00}, {0x58, 0x00}, {0x55, 0x00}}};
+// Same shift on periodic turns. Held white still gets W2 at frames 7-8.
+constexpr TextWaveform kProPeriodic = {{0x00, 0x01, 0x04, 0x01, 0x02, 0x01, 0x00, 0x0A, 0x01, 0x01, 0x00, 0x01},
+                                       {{0x2A, 0xA0}, {0x02, 0x00}, {0x58, 0x00}, {0x55, 0x40}}};
+#endif
+
 // OEM XTF_PRE_BW_MID conditioning waveform. Each row is command-prefixed:
 // byte 0 selects LUT register 0x20..0x24 and the remaining 42 bytes are data.
 // It runs over equal B/W planes immediately before the short AA waveform so
@@ -798,6 +809,12 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
                                  : page == Page::First    ? &kTextFirst
                                  : page == Page::Periodic ? &kTextPeriodic
                                                           : &kTextNormal;
+#if FREEINK_DEVICE_X4PRO
+  if (BoardConfig::isX4Pro()) {
+    if (page == Page::Normal) waveform = &kProNormal;
+    if (page == Page::Periodic) waveform = &kProPeriodic;
+  }
+#endif
   const uint8_t* profile = page == Page::Clean      ? kTextUc8279Clean
                            : page == Page::First    ? kTextUc8279First
                            : page == Page::Periodic ? kTextUc8279Periodic

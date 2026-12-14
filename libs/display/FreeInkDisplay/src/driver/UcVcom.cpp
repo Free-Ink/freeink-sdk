@@ -37,7 +37,22 @@ uint8_t ucVcomFromHistory(const uint8_t fallback) {
   return ucvcom::median3(history.readings[0], history.readings[1], history.readings[2]);
 }
 
-bool ucvcom::measure(EpdBus& bus, const Window window, uint8_t& value) {
+bool ucvcom::measureA4(EpdBus& bus, uint8_t& value, const bool manual) {
+  const unsigned long start = millis();
+  bus.cmdData(CMD_AUTO_MEASURE_VCOM, &AUTO_MEASURE_START, 1);
+  const auto result = bus.waitActiveLow(" VCOM auto-measure", MAX_RUN_MS, 12000);
+  const unsigned long elapsed = millis() - start;
+  if (result == EpdBus::WaitResult::Stuck) return false;
+  // Elapsed time without an observed BUSY pulse proves nothing about the
+  // reading. Only an explicit three-sample calibration may use timed reads.
+  const bool timed = result == EpdBus::WaitResult::Missing;
+  if (timed && !manual) return false;
+  bus.readHalfDuplex(CMD_VCOM_VALUE, &value, 1);
+  if (timed) return value >= A4_WINDOW.minReading && value <= A4_WINDOW.maxReading;
+  return validReading(value, elapsed, A4_WINDOW);
+}
+
+static bool measure(EpdBus& bus, const ucvcom::Window window, uint8_t& value) {
   const unsigned long start = millis();
   bus.cmdData(CMD_AUTO_MEASURE_VCOM, &AUTO_MEASURE_START, 1);
   while (!bus.isBusy() && millis() - start < 50) delay(1);
@@ -45,7 +60,7 @@ bool ucvcom::measure(EpdBus& bus, const Window window, uint8_t& value) {
   const unsigned long runMs = millis() - start;
   value = 0;
   bus.readHalfDuplex(CMD_VCOM_VALUE, &value, 1);
-  return validReading(value, runMs, window);
+  return ucvcom::validReading(value, runMs, window);
 }
 
 static bool saveHistory(nvs_handle_t nvs, const VcomHistory& history) {
@@ -62,7 +77,10 @@ bool ucvcom::saveCalibration(const uint8_t (&newestFirst)[3]) {
 
 bool ucRecordVcomReading(EpdBus& bus, const ucvcom::Window window) {
   uint8_t value;
-  if (!ucvcom::measure(bus, window, value)) return false;
+  return measure(bus, window, value) && ucvcom::record(value);
+}
+
+bool ucvcom::record(uint8_t value) {
   nvs_handle_t nvs;
   if (nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs) != ESP_OK) return false;
   VcomHistory history = loadHistory(nvs);

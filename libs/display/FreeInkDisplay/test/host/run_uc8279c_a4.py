@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="uc8279c-a4-test-") as directory:
     root = Path(directory)
     for folder in ("driver", "bus", "lut"):
         (root / folder).mkdir()
-    for name in ("Uc8279cA4Driver.cpp", "Uc8279cA4Driver.h", "PanelDriver.h", "UcVcom.h"):
+    for name in ("Uc8279cA4Driver.cpp", "Uc8279cA4Driver.h", "PanelDriver.h", "UcVcom.h", "UcVcom.cpp"):
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8279cA4Luts.h", root / "lut/Uc8279cA4Luts.h")
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")
@@ -41,6 +41,8 @@ inline struct { unsigned short displayWidth=768, displayHeight=552; unsigned dis
 #include <cstdint>
 #include <cstddef>
 #include <vector>
+#include <Arduino.h>
+#include <cassert>
 namespace freeink {
 enum class BusyPolarity { ActiveLow };
 class EpdBus {
@@ -84,7 +86,22 @@ public:
     cmd(c);
     (c==0x10 ? oldPlane : newPlane).assign(size_t(height)*widthBytes,value);
   }
-  void waitBusy(const char*) { ++busyWaits; busyPolls=0; }
+  enum class WaitResult { Complete, Missing, Stuck };
+  WaitResult result = WaitResult::Complete;
+  unsigned duration=0, reads=0;
+  uint8_t sample=0;
+  void readHalfDuplex(uint8_t c, uint8_t* p, size_t n) {
+    assert(command==0x80 && c==0x81 && n==1);
+    ++reads;
+    *p=sample;
+  }
+  void waitBusy(const char*) { fakeMillis()+=duration; }
+  WaitResult waitActiveLow(const char* tag, uint16_t missing, uint16_t timeout) {
+    ++busyWaits;
+    busyPolls=0;
+    fakeMillis()+=result==WaitResult::Missing ? missing : duration;
+    return result;
+  }
   // BUSY reads asserted for this many polls after each refresh command.
   unsigned busyPollsPerRefresh=0, busyWaits=0;
   mutable unsigned busyPolls=0;
@@ -118,7 +135,9 @@ inline void* heap_caps_malloc(size_t n, int) {
 namespace freeink {
 unsigned vcomRecords = 0, sampleIndex = 0, failAt = 0, saves = 0;
 bool saveOk = true;
-bool ucvcom::measure(EpdBus&, Window window, uint8_t& value) {
+bool ucvcom::measureA4(EpdBus&, uint8_t& value, bool manual) {
+  if (!manual) { value=0x3c; return true; }
+  const auto window=A4_WINDOW;
   constexpr uint8_t samples[] = {0x45, 0x43, 0x44};
   value = samples[sampleIndex++];
   return sampleIndex != failAt && validReading(value, 10260, window);
@@ -128,9 +147,8 @@ bool ucvcom::saveCalibration(const uint8_t (&values)[3]) {
   return saveOk && values[0] == 0x44 && values[1] == 0x43 && values[2] == 0x45;
 }
 uint8_t ucVcomFromHistory(uint8_t) { return 0x3c; }
-bool ucRecordVcomReading(EpdBus&, ucvcom::Window window) {
-  if (window.minReading == ucvcom::A4_WINDOW.minReading && window.maxReading == ucvcom::A4_WINDOW.maxReading)
-    ++vcomRecords;
+bool ucvcom::record(uint8_t) {
+  ++vcomRecords;
   return true;
 }
 }
@@ -141,3 +159,15 @@ bool ucRecordVcomReading(EpdBus&, ucvcom::Window window) {
                     str(root / "driver/Uc8279cA4Driver.cpp"), str(root / "UcVcomFake.cpp"), "-o", str(exe)], check=True)
     for failed_buffer in (1, 2):
         subprocess.run([str(exe), str(failed_buffer)], check=True)
+    (root / "nvs.h").write_text("""#pragma once
+using nvs_handle_t = int;
+constexpr int ESP_OK=0, NVS_READONLY=0, NVS_READWRITE=1;
+inline int nvs_open(const char*, int, int*) { return -1; }
+inline int nvs_get_blob(int, const char*, void*, size_t*) { return -1; }
+inline int nvs_set_blob(int, const char*, const void*, size_t) { return -1; }
+inline int nvs_commit(int) { return -1; }
+inline void nvs_close(int) {}
+""")
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-I"+str(root),
+                    str(HERE / "test_a4_vcom.cpp"), str(root / "driver/UcVcom.cpp"), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

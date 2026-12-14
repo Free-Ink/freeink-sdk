@@ -27,7 +27,8 @@ constexpr uint8_t median3(uint8_t a, uint8_t b, uint8_t c) {
   return a > b ? (b > c ? b : (a > c ? c : a)) : (a > c ? a : (b > c ? c : b));
 }
 // Read without touching history. Store a completed calibration in one NVS update.
-bool measure(EpdBus& bus, Window window, uint8_t& value);
+bool measureA4(EpdBus& bus, uint8_t& value, bool manual);
+bool record(uint8_t value);
 bool saveCalibration(const uint8_t (&newestFirst)[3]);
 }  // namespace ucvcom
 

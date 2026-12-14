@@ -121,6 +121,13 @@ saved VCOM readings, falling back to 0x32 until the history is full. Manual
 calibration replaces the history only after three valid measurements.
 CrossPoint can update the rolling history one reading at a time on USB sleep.
 
+If BUSY stays high, allow 150 ms for power transitions and 1.2 s per
+refresh so a new command cannot immediately interrupt the previous waveform.
+Manual calibration then waits 11 s per sample before reading register 0x81.
+All three values must be in 0x28–0x46. USB sleep discards measurements with
+no BUSY pulse. A stuck-low input or an observed run outside 8–11 s fails
+calibration and leaves the saved history intact.
+
 B/W previously used stronger rails
 (PWR 43 00 78 78 17); with those, static screens fuzzed while idle at every B/W
 VCOM_DC tried (0x24, 0x26, 0x32) on different units. The stock rails need

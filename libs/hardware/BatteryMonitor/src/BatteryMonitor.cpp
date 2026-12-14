@@ -18,6 +18,10 @@
 #include <cmath>
 #include <cstring>
 
+#if FREEINK_DEVICE_EEGO_A4
+static bool eegoUsesSdSwitch() { return BoardConfig::isEegoA4() && BoardConfig::ACTIVE.sd.powerEnable >= 0; }
+#endif
+
 #if FREEINK_BATTERY_I2C_GAUGE
 #include <Wire.h>
 #if FREEINK_DEVICE_WS397
@@ -395,8 +399,8 @@ bool cw2017EnsureProfile(const uint8_t addr) {
 // --- CW2015 (CellWise) fuel gauge -------------------------------------------
 // Sequence and conversions recovered from the EEGO A4 stock firmware (V1.0.3,
 // functions FUN_420a461c / FUN_420a620c / FUN_420a4908 / FUN_420a4a58) via Ghidra.
-// Stock probes the gauge once at boot and uses its battery ADC pin when the gauge
-// does not answer; BatteryMonitor does the same (see gaugeActive()).
+// V1.0.3 uses its battery ADC pin when the gauge is absent. The switched
+// V1.1.7 profile keeps GPIO6 low and cannot use that fallback.
 constexpr uint8_t CW2015_REG_VCELL_H = 0x02;  // 14-bit VCELL, 305 uV/LSB, big-endian over 0x02/0x03
 constexpr uint8_t CW2015_REG_CONFIG = 0x08;   // bit 1 = UFG, the profile update flag
 constexpr uint8_t CW2015_REG_MODE = 0x0A;     // [7:6] = 11 sleep, [3:0] = 1111 power-on reset
@@ -454,6 +458,9 @@ void cw2015Start(const uint8_t addr) {
 }
 
 struct Cw2015State {
+#if FREEINK_DEVICE_EEGO_A4
+  unsigned long lastProbe = 0;
+#endif
   bool probed = false;
   bool present = false;
 };
@@ -476,13 +483,20 @@ bool cw2015Read(uint16_t& millivolts, uint16_t& percent) {
   return true;
 }
 
-// Whether the profile's gauge is the battery source. A CW2015 is probed once and,
-// when it answers, set up; when it does not, the board's ADC pin is used instead.
+// Legacy boards probe once. Switched A4 boards require the gauge even after a missed probe.
 bool gaugeActive() {
   const auto& g = BoardConfig::ACTIVE.batteryGauge;
   if (g.gaugeAddr == 0) return false;
   if (g.gaugeType != BoardConfig::GaugeType::Cw2015) return true;
+#if FREEINK_DEVICE_EEGO_A4
+  if (!cw2015State.present && eegoUsesSdSwitch() && millis() - cw2015State.lastProbe >= 5000) {
+    cw2015State.probed = false;
+  }
+#endif
   if (!cw2015State.probed) {
+#if FREEINK_DEVICE_EEGO_A4
+    cw2015State.lastProbe = millis();
+#endif
     cw2015State.probed = true;
     cw2015State.present = i2cAcks(g.gaugeAddr);
     if (cw2015State.present) cw2015Start(g.gaugeAddr);
@@ -725,6 +739,10 @@ BatteryMonitor::BatteryMonitor(int8_t adcPin, float dividerMultiplier, int8_t ch
 }
 
 bool BatteryMonitor::hasAdcBackend() const {
+#if FREEINK_DEVICE_EEGO_A4
+  // With GPIO6 powering the SD card, the legacy ADC divider is unavailable.
+  if (eegoUsesSdSwitch()) return false;
+#endif
   return _adcPin >= 0;
 }
 

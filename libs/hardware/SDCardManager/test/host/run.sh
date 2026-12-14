@@ -23,3 +23,13 @@ c++ -std=c++17 -Wall -Wextra -Werror ${CXXFLAGS:-} \
   -Istubs -I../../include test_write.cpp ../../src/SDCardManager.cpp \
   -o "$BUILD_DIR/test_write"
 "$BUILD_DIR/test_write"
+c++ -std=c++17 -Wall -Wextra -Werror ${CXXFLAGS:-} -DFREEINK_DEVICE_EEGO_A4=1 \
+  -Istubs -I../../include test_eego.cpp ../../src/SDCardManager.cpp \
+  -o "$BUILD_DIR/test_eego"
+# Stock profile, attempt that acknowledges (0 = none), expected SD switch.
+"$BUILD_DIR/test_eego" 2 0 1
+"$BUILD_DIR/test_eego" 1 0 0
+"$BUILD_DIR/test_eego" 1 5 1
+"$BUILD_DIR/test_eego" -1 1 1
+"$BUILD_DIR/test_eego" -1 0 0
+"$BUILD_DIR/test_eego" 99 0 0

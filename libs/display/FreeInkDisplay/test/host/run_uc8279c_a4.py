@@ -47,7 +47,7 @@ class EpdBus {
   uint8_t command=0;
 public:
   unsigned refreshes=0, powerOffs=0, powerOns=0, deepSleeps=0, panelSettings=0;
-  std::vector<uint8_t> commands, lut21, lut23, lut24;
+  std::vector<uint8_t> commands, lut21, lut22, lut23, lut24;
   uint8_t interval=0, vcom=0;
   size_t lutBytes=0;
   std::vector<std::vector<uint8_t>> lut20s;
@@ -74,6 +74,7 @@ public:
     if(c==0x82 && n==1) vcom=*p;
     if(c==0x50 && n==1) interval=*p;
     if(c==0x21) lut21.assign(p,p+n);
+    if(c==0x22) lut22.assign(p,p+n);
     if(c==0x23) lut23.assign(p,p+n);
     if(c==0x24) lut24.assign(p,p+n);
     if(c==0x20) { lutBytes=n; lut20s.emplace_back(p, p+n); }
@@ -115,7 +116,17 @@ inline void* heap_caps_malloc(size_t n, int) {
     # controller read on a bench unit; each refresh records one more.
     (root / "UcVcomFake.cpp").write_text("""#include "driver/UcVcom.h"
 namespace freeink {
-unsigned vcomRecords = 0;
+unsigned vcomRecords = 0, sampleIndex = 0, failAt = 0, saves = 0;
+bool saveOk = true;
+bool ucvcom::measure(EpdBus&, Window window, uint8_t& value) {
+  constexpr uint8_t samples[] = {0x45, 0x43, 0x44};
+  value = samples[sampleIndex++];
+  return sampleIndex != failAt && validReading(value, 10260, window);
+}
+bool ucvcom::saveCalibration(const uint8_t (&values)[3]) {
+  ++saves;
+  return saveOk && values[0] == 0x44 && values[1] == 0x43 && values[2] == 0x45;
+}
 uint8_t ucVcomFromHistory(uint8_t) { return 0x3c; }
 bool ucRecordVcomReading(EpdBus&, ucvcom::Window window) {
   if (window.minReading == ucvcom::A4_WINDOW.minReading && window.maxReading == ucvcom::A4_WINDOW.maxReading)

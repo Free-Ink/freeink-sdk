@@ -19,6 +19,7 @@ class Uc8279cA4Driver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
+  uint8_t calibrateVcom(EpdBus& bus);
   // Measured with the tuned four-gray waveform (see loadGrayLut): dark and
   // light gray at 0.34 and 0.66 of the way from black to white.
   void imageGrayLevels(uint8_t levels[4]) const override {
@@ -64,6 +65,7 @@ class Uc8279cA4Driver : public PanelDriver {
   }
 
  private:
+  void prepareVcom(EpdBus& bus);
   void hardwareReset(EpdBus& bus);
   enum class Session : uint8_t { Bw, Gray3, FourGray };
   void initController(EpdBus& bus, Session session);
@@ -142,6 +144,6 @@ class Uc8279cA4Driver : public PanelDriver {
   void* _idleHookCtx = nullptr;
 };
 
-PanelDriver& uc8279cA4Driver();
+Uc8279cA4Driver& uc8279cA4Driver();
 
 }  // namespace freeink

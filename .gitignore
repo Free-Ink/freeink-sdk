@@ -7,3 +7,4 @@ __pycache__/
 .DS_Store
 tools/firmware/DisplayAudit.java
 docs/xteink-x4pro-licorice-analysis.md
+tools/

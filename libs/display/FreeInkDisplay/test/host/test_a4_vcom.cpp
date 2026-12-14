@@ -1,10 +1,41 @@
 #include <cassert>
+#include <nvs.h>
 
 #include "driver/UcVcom.h"
 
 using namespace freeink;
 
+static void testHistoryRecovery() {
+  constexpr uint8_t original[] = {0x3c, 0x3d, 0x3e};
+  constexpr uint8_t replacement[] = {0x45, 0x43, 0x44};
+  assert(ucVcomFromHistory(0x32) == 0x32);
+  assert(ucvcom::saveCalibration(original));
+  const auto saved = fakeNvs::history;
+  assert(!fakeNvs::previous && ucVcomFromHistory(0x32) == 0x3d);
+
+  fakeNvs::failBackup = true;
+  assert(!ucvcom::saveCalibration(replacement));
+  assert(fakeNvs::history == saved);
+  fakeNvs::failBackup = false;
+  fakeNvs::failReplacement = true;
+  assert(!ucvcom::saveCalibration(replacement));
+  assert(ucVcomFromHistory(0x32) == 0x3d);
+  fakeNvs::reinitialize();
+  assert(fakeNvs::history != saved && ucVcomFromHistory(0x32) == 0x3d);
+
+  // A failed USB sleep update must preserve the same authoritative history.
+  assert(!ucvcom::record(0x28));
+  fakeNvs::reinitialize();
+  assert(ucVcomFromHistory(0x32) == 0x3d);
+  fakeNvs::failReplacement = false;
+  assert(ucvcom::record(0x28));
+  assert(!fakeNvs::previous && ucVcomFromHistory(0x32) == 0x3c);
+  assert(ucvcom::saveCalibration(replacement));
+  assert(ucVcomFromHistory(0x32) == 0x44);
+}
+
 int main() {
+  testHistoryRecovery();
   EpdBus bus;
   uint8_t value = 0;
   bus.sample = 0x44;

@@ -159,15 +159,7 @@ bool ucvcom::record(uint8_t) {
                     str(root / "driver/Uc8279cA4Driver.cpp"), str(root / "UcVcomFake.cpp"), "-o", str(exe)], check=True)
     for failed_buffer in (1, 2):
         subprocess.run([str(exe), str(failed_buffer)], check=True)
-    (root / "nvs.h").write_text("""#pragma once
-using nvs_handle_t = int;
-constexpr int ESP_OK=0, NVS_READONLY=0, NVS_READWRITE=1;
-inline int nvs_open(const char*, int, int*) { return -1; }
-inline int nvs_get_blob(int, const char*, void*, size_t*) { return -1; }
-inline int nvs_set_blob(int, const char*, const void*, size_t) { return -1; }
-inline int nvs_commit(int) { return -1; }
-inline void nvs_close(int) {}
-""")
+    shutil.copy2(HERE / "a4_nvs.h", root / "nvs.h")
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-I"+str(root),
                     str(HERE / "test_a4_vcom.cpp"), str(root / "driver/UcVcom.cpp"), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

@@ -288,6 +288,34 @@ void testASleepEndsTheWarmPath() {
   assert(!ramBit(last(bus, 0x10)->bytes, 5, 7));
 }
 
+bool settlesAre(const EpdBus& bus, uint16_t ms) {
+  if (bus.resetSettles.empty()) return false;
+  for (const uint16_t settle : bus.resetSettles) {
+    if (settle != ms) return false;
+  }
+  return true;
+}
+
+// Every refresh still resets the controller (see display()), but only begin() waits long after it: the UC8253c
+// asks for a 50 us low pulse (p. 6) and more than 1 ms before the first command (p. 44), and EpdBus::reset() holds
+// 10 ms of each.
+void testOnlyBeginSettlesAfterItsReset() {
+  EpdBus bus;
+  Uc8253MurphyDriver driver(withGray());
+  driver.begin(bus);
+  assert(bus.resetSettles == std::vector<uint16_t>({200}));
+  Bits page = blank(0xFF);
+  bus.resetSettles.clear();
+  driver.display(bus, page.data(), page.data(), RefreshMode::Fast, true);  // the sunlight fix powers off
+  assert(settlesAre(bus, 0));
+  bus.clear();
+  bus.resetSettles.clear();
+  Bits lsb = blank(0x00), msb = blank(0x00);
+  msb.set(5, 7, true);
+  nudge(driver, bus, lsb, msb);  // after a power-off: the cold gray pass
+  assert(count(bus, 0x01) == 1 && settlesAre(bus, 0));
+}
+
 void testAnAbandonedPassShowsNothing() {
   const auto cfg = withGray();
   EpdBus bus;
@@ -338,6 +366,7 @@ int main() {
   testAPoweredOffControllerTakesTheFullPathWithStraightPlanes();
   testASleepEndsTheWarmPath();
   testAnAbandonedPassShowsNothing();
+  testOnlyBeginSettlesAfterItsReset();
   testAFullRefreshClearsGrayWithoutMarks();
   std::cout << "PASS: UC8253 Murphy gray nudge and gray-aware FAST\n";
 }

@@ -17,4 +17,5 @@ constexpr uint32_t MAX_FRAMEBUFFER_BYTES=48000;
 inline void selectDevice(Board) {}
 inline bool isMetalioEInk4() { return ACTIVE.board == Board::MetalioEInk4; }
 inline bool isX4Classic() { return ACTIVE.board == Board::XteinkX4Classic; }
+inline bool isX4Pro() { return ACTIVE.board == Board::XteinkX4Pro; }
 }

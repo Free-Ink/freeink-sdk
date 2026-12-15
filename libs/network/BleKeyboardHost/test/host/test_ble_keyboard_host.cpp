@@ -274,11 +274,15 @@ void testScanStopsOnTheHostTaskAndGivesItsEventBack() {
   host().stopScan();
   CHECK(!host().isScanning());
   CHECK(fakeble::scanStopsOnHostTask() == 1);
-  CHECK(fakeble::eventsOutstanding() == 0);
+  CHECK(fakeble::eventsOutstanding() == 1);  // reused until teardown
   host().startScan(5000);
   CHECK(fakeble::connectTo(kRemote));
   host().startScan(5000);
-  host().end();
+  fakeble::delayNextHostEvent();
+  CHECK(!host().end(1));  // pending event must survive teardown timeout
+  CHECK(fakeble::eventsOutstanding() == 1);
+  fakeble::runDelayedHostEvent();
+  CHECK(host().end());
   CHECK(fakeble::scanStopsOffHostTask() == 0);
   CHECK(fakeble::scanStopsOnHostTask() >= 3);
   CHECK(fakeble::eventsOutstandingAtLastDeinit() == 0);

@@ -467,27 +467,9 @@ FreeInkUI draws through a `DrawTarget` — an interface of primitives (`fill`,
   build with `-DFREEINK_UI_GRAY16=1` and the target can also draw into a 4-bpp
   frame in `displayGray16Image()`'s layout: gray paints become a flat level and
   anti-aliased glyphs (4-bpp fonts and runtime TTF glyphs) blend their coverage
-  over what is under them, instead of both being dithered. `GraySettle` runs
-  the usual pattern: show each frame as fast B/W, then redraw it in 16 levels
-  once it has stood unchanged for a moment.
-
-  ```cpp
-  freeink::ui::GraySettle settle;  // delayMs = 1500, cleanEvery = 8
-  // frame: your 4-bpp buffer, getDisplayWidth() / 2 * getDisplayHeight() bytes
-
-  // after every B/W frame:
-  freeink::ui::present(display, hint);
-  settle.frameShown(millis());
-
-  // in the loop:
-  if (settle.due(millis())) settle.run(display, draw, frame, frameBytes, [&] { renderCurrentScreen(); });
-  ```
-
-  `run()` clears the frame to white, attaches it with `draw.setGray16()`,
-  calls your render, and shows it with `displayGray16Image()` as a fast turn;
-  every `cleanEvery`-th settle is a full one. It returns false and draws
-  nothing on a panel without 16-level images. Without the build flag none of
-  this is compiled, so 1-bit builds do not grow.
+  over what is under them, instead of both being dithered. Attach the buffer with `target.setGray16(frame)`,
+  render the screen, and pass the buffer to `displayGray16Image()`.
+  Call `target.setGray16(nullptr)` before releasing the buffer.
 
 - **`GfxRendererTarget` (`FreeInkUIGfxRenderer.h`) — optional.** An adapter for
   firmwares that already provide CrossPoint's `GfxRenderer` (its fonts, bidi,
@@ -795,9 +777,8 @@ Negative padding or gap values are treated as zero.
 
 The interaction buffer's `setFlash()` briefly highlights the tapped key
 (focused-style dither by default). Panels whose fast refresh paths cannot
-converge gray ink can set `flashStyle` to `KeyFlashStyle::BlackFill` on
-`KeyboardProps` or `QwertyKeyboardProps`: the flash paints a solid black
-square with the key's label or icon drawn white over it, so a flash cycle
+converge gray ink can pass `std::true_type{}` as the fourth argument to
+`keyboard()`. The flash paints a solid black square with the key's label or icon drawn white over it, so a flash cycle
 only ever drives black/white pixels. Custom components can find the
 flashing element with `Frame::isFlashing(action, value)`.
 

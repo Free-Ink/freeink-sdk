@@ -66,9 +66,11 @@ EPUB sleep covers, and grayscale BMP viewing on supported panels. Gray text-AA,
 EPUB/XTC page rendering and regular white-as-transparent BMP overlays keep their
 existing overlay pipeline. Alpha BMP and PNG sleep overlays select absolute mode
 on supported panels, retaining the composed B/W background in both planes and
-rewriting every visible overlay pixel. No extra framebuffer is allocated. The image quantizer uses evenly spaced levels for
-absolute covers and a separate `_original` BMP cache name, so older AA-tuned
-cover caches are not silently reused. Decode/rewind failures cancel the absolute pass. SSD1677 keeps the previous
+rewriting every visible overlay pixel. No extra framebuffer is allocated. The image quantizer dithers absolute covers
+to the panel's measured gray levels (`PanelDriver::imageGrayLevels()`, see
+[Measuring gray levels](measuring-gray-levels.md)) and uses a separate `_original`
+BMP cache name, extended with the levels when they are not evenly spaced, so
+older AA-tuned cover caches are not silently reused. Decode/rewind failures cancel the absolute pass. SSD1677 keeps the previous
 display visible; controllers with separate conditioning keep their B/W base. No user setting or build flag is
 required.
 

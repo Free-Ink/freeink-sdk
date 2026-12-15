@@ -17,6 +17,13 @@
 #include "../../include/GrayscaleCapabilities.h"
 #include "../bus/EpdBus.h"
 
+// Only the Plus dispatches these hooks. Other drivers use the inline defaults.
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#define FREEINK_PLUS_VIRTUAL virtual
+#else
+#define FREEINK_PLUS_VIRTUAL
+#endif
+
 namespace freeink {
 
 enum class RefreshMode : uint8_t { Full, Half, Fast };
@@ -52,6 +59,19 @@ class PanelDriver {
   // --- lifecycle ---
   virtual void begin(EpdBus& bus) = 0;
   virtual void deepSleep(EpdBus& bus) = 0;
+  // Measures and records the panel's VCOM_DC where the driver supports it. It
+  // takes several seconds and disturbs the image, so the caller redraws the
+  // screen afterwards (the sleep image is drawn after it).
+  virtual void refreshVcom(EpdBus& bus) { (void)bus; }
+  // How light the four image gray levels (black, dark, light, white) look on
+  // the panel, 0 = black to 255 = white, as measured with a gray chart. Image
+  // dithering quantizes to these. Unmeasured panels report even spacing.
+  virtual void imageGrayLevels(uint8_t levels[4]) const {
+    levels[0] = 0;
+    levels[1] = 85;
+    levels[2] = 170;
+    levels[3] = 255;
+  }
   // Called only after the host's complete frame (including grayscale) finishes.
   // Retain controller RAM and the partial-refresh baseline; never reset/sleep.
   virtual void powerOffBetweenFrames(EpdBus& bus) { (void)bus; }
@@ -130,9 +150,10 @@ class PanelDriver {
   // pixel, 0 = white .. 15 = darkest, two pixels per byte (high nibble = left
   // pixel), panel-native rows like the framebuffer. False = not supported
   // here; nothing was sent.
-  virtual bool supportsGray16Image() const { return false; }
+  FREEINK_PLUS_VIRTUAL bool supportsGray16Image() const { return false; }
   // fast: drive less than a full redraw where the driver can (see each driver).
-  virtual bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false) {
+  FREEINK_PLUS_VIRTUAL bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false, bool inverted = false) {
+    (void)inverted;
     (void)bus;
     (void)levels;
     (void)turnOff;
@@ -148,7 +169,7 @@ class PanelDriver {
   // consumed, when given, reports whether the image is on the glass or headed
   // there; false marks an inline draw failure so the caller can fall back
   // rather than keep a stale screen.
-  virtual bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
+  FREEINK_PLUS_VIRTUAL bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
                                        bool* consumed = nullptr) {
     (void)fast;
     const bool shown = displayGray16Image(bus, levels, turnOff, fast);
@@ -156,40 +177,17 @@ class PanelDriver {
     return false;  // completed inline, not deferred
   }
 
-  // True when displayGray16ImageWindowStart() can refresh only a rectangular
-  // window of the last 16-level image instead of the whole panel.
-  virtual bool supportsGray16ImageWindow() const { return false; }
-  // Deferred DU refresh of one window of the 16-level image. `levels` is the
-  // full-panel image as in displayGray16ImageStart(); the window's rows must be
-  // current across the full line width (the driver maps whole rows and the scan
-  // masks the columns). Return/consumed semantics match displayGray16ImageStart;
-  // unsupported drivers report consumed=false so the caller takes the full path.
-  virtual bool displayGray16ImageWindowStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
-                                              uint16_t x, uint16_t y, uint16_t w, uint16_t h,
-                                              bool* consumed = nullptr) {
-    (void)bus;
-    (void)levels;
-    (void)turnOff;
-    (void)fast;
-    (void)x;
-    (void)y;
-    (void)w;
-    (void)h;
-    if (consumed) *consumed = false;
-    return false;
-  }
-
   // Calibration: choose how each level of a 16-level image is driven.
   // paths[l] holds three numbers for level l (0 = white .. 15 = darkest);
   // what they mean is the driver's (see each driver). nullptr goes back to the
   // driver's built-in levels. False = unsupported or out of range; nothing changed.
-  virtual bool setGray16Levels(EpdBus& bus, const uint8_t (*paths)[3]) {
+  FREEINK_PLUS_VIRTUAL bool setGray16Levels(EpdBus& bus, const uint8_t (*paths)[3]) {
     (void)bus;
     (void)paths;
     return false;
   }
   // The numbers in use, or the driver's starting point when none were set.
-  virtual bool getGray16Levels(uint8_t (*paths)[3]) const {
+  FREEINK_PLUS_VIRTUAL bool getGray16Levels(uint8_t (*paths)[3]) const {
     (void)paths;
     return false;
   }
@@ -270,6 +268,9 @@ class PanelDriver {
     (void)factoryMode;
     display(bus, fb, nullptr, RefreshMode::Fast, turnOff);
   }
+  // True after displayGray() returned with its waveform still running; the
+  // facade then completes it through displayFinish() before the next bus op.
+  virtual bool grayRefreshInFlight() const { return false; }
   // Diagnostic four-gray comparison. The full frame is first rendered with
   // the controller's flashing OTP waveform; `custom*` is then rebuilt with the
   // driver's non-flashing grayscale path. Default drivers keep the OTP frame.
@@ -313,7 +314,8 @@ class PanelDriver {
   // The glass shows this B/W frame (for example an image left on the panel
   // before a reboot). Drivers that track the glass level of each pixel draw
   // the next frame from it. Default: ignored.
-  virtual void setGlassFrame(EpdBus& bus, const uint8_t* bw) {
+  FREEINK_PLUS_VIRTUAL void setGlassFrame(EpdBus& bus, const uint8_t* bw, bool inverted) {
+    (void)inverted;
     (void)bus;
     (void)bw;
   }
@@ -397,3 +399,5 @@ class PanelDriver {
 };
 
 }  // namespace freeink
+
+#undef FREEINK_PLUS_VIRTUAL

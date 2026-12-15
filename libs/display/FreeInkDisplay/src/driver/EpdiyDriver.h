@@ -24,6 +24,8 @@
 
 #include "PanelDriver.h"
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+
 namespace freeink {
 
 class EpdiyDriver : public PanelDriver {
@@ -62,11 +64,8 @@ class EpdiyDriver : public PanelDriver {
 
   // fast drives the changed pixels; otherwise every pixel (as Half).
   bool supportsGray16Image() const override { return true; }
-  bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false) override;
+  bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false, bool inverted = false) override;
   bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, bool* consumed) override;
-  bool supportsGray16ImageWindow() const override;
-  bool displayGray16ImageWindowStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast, uint16_t x,
-                                      uint16_t y, uint16_t w, uint16_t h, bool* consumed) override;
   // Calibration. paths[l] = {frames toward black from white, frames back
   // toward white after them, frames toward white that clear the level};
   // paths[0] (white) holds the top-up for unchanged pixels instead: its first
@@ -85,9 +84,10 @@ class EpdiyDriver : public PanelDriver {
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
   // The next frame drives every pixel with GC16 from this frame's levels.
-  void setGlassFrame(EpdBus& bus, const uint8_t* bw) override;
+  void setGlassFrame(EpdBus& bus, const uint8_t* bw, bool inverted) override;
 };
 
 PanelDriver& epdiyDriver();
 
 }  // namespace freeink
+#endif

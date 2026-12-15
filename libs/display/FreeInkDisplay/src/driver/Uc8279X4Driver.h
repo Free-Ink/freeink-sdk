@@ -75,6 +75,8 @@ class Uc8279X4Driver : public PanelDriver {
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  void refreshVcom(EpdBus& bus) override;
+  void imageGrayLevels(uint8_t levels[4]) const override;
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
@@ -87,6 +89,7 @@ class Uc8279X4Driver : public PanelDriver {
   void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
                      uint16_t h, bool turnOff) override;
   bool supportsAsyncDisplay() const override { return true; }
+  bool grayRefreshInFlight() const override { return _pendingText; }
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
@@ -115,12 +118,9 @@ class Uc8279X4Driver : public PanelDriver {
                                 uint16_t yStart, uint16_t numRows) override;
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
-  // Base frame for a grayscale overlay. The periodic clean the reader asks for
-  // via a Half fallback must be a TRUE Full GC on this path — the Half is a B/W
-  // invert-seed scrub that cannot clear the panel's gray edge charge and leaves
-  // ghosting on an AA page. Promote Half->Full here; Fast stays Fast (the
-  // absolute AA path self-cleans per page). The pure-B/W menu keeps its Half
-  // scrub because it arrives through display()/displayStart, not this entry.
+  // Base frame for a grayscale overlay: a Half or Full fallback, or a state
+  // that cannot run the non-flashing transition, is a B/W refresh; otherwise
+  // the stock prev->current transition.
   void displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) override;
 
  private:
@@ -134,12 +134,12 @@ class Uc8279X4Driver : public PanelDriver {
   bool _vcomDefault = false;
   // The panel's VCOM_DC, measured at the first power-on (X4 Pro / X4C).
   uint8_t _vcomDc = 0x14;
-  bool _vcomMeasured = false;
   TextPagePolicy _textPolicy;
   uint8_t psr1() const { return _s3Stock ? 0x48 : _cfg.psr1; }
   uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }
   uint8_t pll() const { return _s3Stock ? 0x09 : _cfg.pll; }
   void displayTextPage(EpdBus& bus, bool turnOff);
+  void finishTextPage(EpdBus& bus);
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
   // Stream a framebuffer into a RAM plane: 0xFF padding for gates before the
@@ -183,18 +183,16 @@ class Uc8279X4Driver : public PanelDriver {
   bool _absoluteGrayPlanes = false;
   bool _absoluteInput = false;
   bool _directGrayPass = false;
-  bool _directGrayOnPanel = false;
   // True once a grayscale (AA) refresh has run. Gates the non-flashing base
   // transition + precondition (both need a valid previous page in DTM1).
   bool _grayRefreshedOnce = false;
-  // Set after every grayscale (AA) refresh. The AA overlay leaves gray edge
-  // charge the plain B/W fast diff can't scrub (the B/W baseline records those
-  // pixels as white), so it accumulates under rapid page turns → garble. Consumed
-  // by the next B/W displayStart to RE-DRIVE every pixel to its target (DTM1 =
-  // ~newframe), scrubbing the residue with a cheap DU (no GC flash).
+  // Set after a gray overlay refresh, cleared by the next B/W refresh. While
+  // set, a Fast paint through display() uses the stock prev->current
+  // transition, and a windowed refresh falls back to the whole panel.
   bool _redriveAfterGray = false;
   // Async split state (see Uc8179Driver for the contract).
   bool _pendingRefresh = false;
+  bool _pendingText = false;  // one-pass text waveform started, not yet waited out
   bool _pendingTurnOff = false;
   bool _pendingPartial = false;
   // Set by displayWindow() for the duration of one refresh; consumed by

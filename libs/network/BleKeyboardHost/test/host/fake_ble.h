@@ -97,6 +97,8 @@ void advanceMillis(uint32_t ms);
 
 // NimBLE events initialised and not yet deinitialised now, and when deinit() last
 // ran (ESP-IDF 6 asserts at deinit unless that is zero).
+void delayNextHostEvent();
+void runDelayedHostEvent();
 size_t eventsOutstanding();
 size_t eventsOutstandingAtLastDeinit();
 // Scan stops made on the host task (an event on the default queue) and elsewhere.

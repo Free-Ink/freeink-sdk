@@ -1,5 +1,7 @@
 #pragma once
 
+#include <type_traits>
+
 #include "../../FreeInkUICore.h"
 #include "../controls/button.h"
 #include "../keyboard/key-grid.h"
@@ -74,12 +76,6 @@ struct KeyboardLayout {
   uint8_t rowCount = 0;
 };
 
-// How a key renders the tap flash (see KeyboardProps::flashStyle).
-enum class KeyFlashStyle : uint8_t {
-  Focused,  // the focused style's dither — the default look
-  BlackFill // solid black square, key content drawn white over it
-};
-
 struct KeyboardProps {
   const KeyboardLayout* layout = nullptr;
   ActionId keyAction = NO_ACTION;
@@ -134,13 +130,6 @@ struct KeyboardProps {
   // letters, numbers, or symbols use the narrowest unit that fits any such
   // row, while control-only rows continue to fill their available width.
   bool uniformKeyWidth = true;
-  // Tap-flash rendering for the keys. Focused (the default) paints the flash
-  // with the focused style's dither. BlackFill paints a solid black square
-  // inset past the border and the corner anti-aliasing with the key's
-  // content drawn white over it, so a flash cycle only ever drives
-  // black/white core pixels — on panels whose fast refresh paths cannot
-  // converge gray, that keeps the flash from leaving mid-level residue.
-  KeyFlashStyle flashStyle = KeyFlashStyle::Focused;
 };
 
 // Preferred total height for touch entry. Match the height of a character key
@@ -597,8 +586,9 @@ class KeyboardEntry {
   size_t len_ = 0;
 };
 
-template <size_t MaxInteractions>
-void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& props) {
+template <size_t MaxInteractions, bool BlackFlash = false>
+void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& props,
+              std::integral_constant<bool, BlackFlash> = {}) {
   if (!props.layout || !props.layout->rows || props.layout->rowCount == 0) return;
   StyleSet styles = props.keyStyles.unset() ? defaultKeyStyles() : props.keyStyles;
   if (props.keyRadius > 0) setStyleRadius(styles, props.keyRadius);
@@ -700,7 +690,7 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
     // paint under it — a flash cycle that touches gray pixels cannot be
     // converged by the fast black/white refresh paths some panels run
     // between full passes.
-    const bool blackFlash = props.flashStyle == KeyFlashStyle::BlackFill && frame.isFlashing(action, key.value);
+    const bool blackFlash = BlackFlash && frame.isFlashing(action, key.value);
     const char* flashLabel = nullptr;
     BitmapRef flashIcon{};
     if (blackFlash) {

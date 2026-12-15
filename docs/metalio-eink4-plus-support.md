@@ -111,30 +111,22 @@ libs/display/epdiy`.
 | Half | Same as Full |
 | Fast | DU on changed pixels; a change over a quarter of the screen runs GC16 on the changed pixels, because DU leaves a ghost |
 | Grayscale overlay | Two extra grey levels (EPDiy levels 3 and 5) written into the front buffer, drawn with GC16 on the changed pixels |
-| 16-level image | `displayGray16Image()`: GC16 on every pixel, or on the changed pixels when `fast` |
-
-Windowed 16-level refreshes (`displayGray16ImageWindowAsync()`) scan only the
-window's rows and never escalate to GC16 by change fraction. With a
-calibration table installed, grey-heavy diffs drive the exact Tuned table on
-the window's rows, while diffs that are mostly black/white (a few
-anti-aliasing grey bytes aside) keep the short DU table; they suit small
-interactive edits rather than large regions.
-On this panel the underlying row-windowed scan under-drives its window (changed
-pixels rest short of their target), so window refreshes here are unverified:
-keyboard key-clears were switched to whole-panel passes, and the window path
-stays dormant until that scan is calibrated.
+| 16-level image | `displayGray16Image()`: small fast edits use DU, larger changes use the active gray table, and clean draws drive every pixel |
 
 `begin()` does not touch the glass. The first frame after it drives every pixel
 whatever the consumer requests: a differential first frame never drives pixels
 that stay white, which left a ghost of the sleep image. A Fast
-frame that changes nothing is skipped without powering the panel. The TPS65185
+frame can skip panel power when the glass already shows the exact target. The TPS65185
 rails are held for 1 s after every frame, so passes in quick succession (typing,
 list scrolling) skip the ~85 ms power-up, and a mutex keeps a frame in progress
 from being cut off when the hold lapses (measured 261 ms cold DU pass, 174-188 ms
 with the rails held, and typing on it validated on glass with no ghosting
 reported by the device owner). Consumers should request Half when leaving
 grey content (a book page): a changed-pixels update left a ghost of the book in
-Home's grey areas.
+Home's grey areas. CrossPoint also requests this clean pass when returning
+to Home from Settings. After a DU approximation, clearing to white and then
+using the recorded levels for pixels becoming white reduced Settings text
+residue on the bench. The two measured passes each took 689 ms.
 
 `displayStart()`/`displayFinish()` hand the waveform pass to a pinned 4 KB
 worker task so the caller keeps polling input while the panel scans; when the
@@ -153,8 +145,8 @@ split the range evenly, but the difference needs a magnifier to see. VCOM at
 `supportsGray16Image()` is true. `displayGray16Image()` takes a 4-bpp image
 (0 = white .. 15 = darkest in even steps, left pixel in the high nibble) and
 maps each level to a waveform level through a table interpolated from the ramp
-scan above (`kInkLevel` in `EpdiyDriver.cpp`). A fast turn to the image already
-on the glass draws nothing. 16-level images are exercised on a physical unit
+scan above (`kInkLevel` in `EpdiyDriver.cpp`). A fast request for the same exact image skips the draw. If DU approximated
+gray edges, repeating the target redraws them with the gray table. 16-level images are exercised on a physical unit
 by the keyboard's grey composition and the tuned whole-panel passes.
 
 ### Calibrating the 16 levels
@@ -180,15 +172,11 @@ appearance depends on its own numbers alone. With nonzero timing, a gray turning
 black (level 15) is the exception: it is driven black directly, ending with the
 clearing like a pixel that was white, so it skips the clear and the redraw. On the
 Metalio E-Ink4-Plus, black reached this way from either edge level measured within
-a point of black drawn from white. A clean (not fast) image is drawn
-from white after one black/white clear cycle. The first image after an every-pixel frame of
-the built-in table (a Full or Half B/W frame, such as a boot splash, a book page or the
-sleep image) is drawn from that frame as recorded instead, because its ink is driven
-deeper than the table's clearing alone reaches: a fast image as an ordinary calibrated
-change from it, a clean image as one clear cycle after which a pixel with ink to show is
-drawn from white and a pixel turning white is cleared from its recorded level (drawing the
-whole change from the record after the clear left pixels whose level matched the old frame
-undrawn, which burned a book page's text into a dithered cover). Measured on the
+a point of black drawn from white. A clean image starts with a black/white clear cycle. After built-in ink,
+both fast and clean gray requests use that cycle. When the previous levels
+are known, newly inked pixels start from white and pixels turning white
+receive the clearing frames for their recorded level. A clean request after
+a DU approximation also uses those recorded clearing frames. Measured on the
 Metalio E-Ink4-Plus against a ghost-free photo of the same screen, a redraw from white
 after the clear cycle left a splash's large black areas about 2.5% lighter than its white
 ones and a book page's text faintly darker; the calibrated change cut the splash ghost to
@@ -288,8 +276,7 @@ the `powerKeyHeld()` re-sleep), which runs only if the switch fails to cut
 power; GPIO2's idle level with the accelerometer present; current while powered
 off; accelerometer readings and axis orientation (CrossPoint does not use an
 accelerometer without a gyroscope); the rotate and two-finger swipe gestures.
-FreeInk's existing host suites pass with these changes; no host tests exist yet
-for this board.
+Host suites cover Plus refresh policy, touch capture, haptic timing and frontlight duty.
 
 ## Touch capture during UI stalls
 
@@ -300,7 +287,7 @@ on the Plus it also mirrors the expander keys every 50 ms
 (`PLUS_KEY_POLL_MS`), so `update()` and the power-key queries read the
 mirrored mask instead of touching the bus — a stalled transfer then delays
 the mirror instead of blocking input routing.
-only the main thread decodes gestures. Capture timestamps, rather than replay
+Only the main thread decodes gestures. Capture timestamps, rather than replay
 time, determine tap/hold/swipe duration. Downstream gesture timers (such as
 HOME double-tap classification) must use `touchFrameTime()` rather than
 `millis()`. Idle reports do not count as pending touch activity. This mode is

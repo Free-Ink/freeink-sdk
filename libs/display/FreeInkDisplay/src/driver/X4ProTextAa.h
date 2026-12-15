@@ -106,6 +106,8 @@ public:
     invalidate();
   }
   bool holdsGray() const { return _holdGray; }
+  // HoldBlack passes also hold a pixel that stays gray.
+  void setPassHoldsGray(bool on) { _passHoldsGray = on; }
   bool active() const { return _active; }
   bool onPanel() const { return _onPanel; }
   bool windowActive() const { return _active && _window.endRow != 0; }
@@ -305,7 +307,8 @@ public:
     }
     _active = false;
     _history = _chargeValid = _onPanel = true;
-    _pageValid = _paged;
+    // A window changes the page without updating the pass planes.
+    _pageValid = _paged && _window.endRow == 0;
   }
 
 private:
@@ -323,6 +326,7 @@ private:
     const bool holdWhite = _history && pass != TextPass::Clean;
     const bool holdBlack = _history && _pageValid && pass == TextPass::HoldBlack;
     const bool useHot = _chargeValid && pass == TextPass::HoldBlack;
+    const bool holdGray = holdBlack && _passHoldsGray;
     for (uint32_t i = 0; i < _size; ++i) {
       const uint8_t gray = lo[i] | hi[i];
       const uint8_t white = static_cast<uint8_t>(_storage[i] & ~gray);
@@ -330,8 +334,10 @@ private:
       uint8_t hold = holdWhite ? static_cast<uint8_t>(white & ~ink[i]) : 0;
       if (useHot) hold &= static_cast<uint8_t>(~hot[i]);
       const uint8_t blackHold = holdBlack ? static_cast<uint8_t>(black & pageBlack[i]) : 0;
-      lo[i] = static_cast<uint8_t>(gray | (white & ~hold));
-      hi[i] = static_cast<uint8_t>(white | blackHold);
+      // The shown page's gray is what was neither white nor black.
+      const uint8_t grayHold = holdGray ? static_cast<uint8_t>(gray & ~(pageWhite[i] | pageBlack[i])) : 0;
+      lo[i] = static_cast<uint8_t>((gray & ~grayHold) | (white & ~hold));
+      hi[i] = static_cast<uint8_t>(white | blackHold | grayHold);
       pageWhite[i] = white;
       pageBlack[i] = black;
     }
@@ -387,6 +393,6 @@ private:
   bool _enabled = false;
   bool _active = false, _onPanel = false, _history = false,
        _chargeValid = false, _failed = false, _holdGray = false,
-       _paged = false, _pageValid = false;
+       _paged = false, _pageValid = false, _passHoldsGray = false;
 };
 } // namespace freeink

@@ -1184,7 +1184,7 @@ public:
   }
   void clearFlash() { flashAction_ = NO_ACTION; }
   // True while the tap flash targets this action/value. Components that take
-  // over the flash's look (KeyboardProps::flashStyle) use this to find the
+  // over the flash's look use this to find the
   // flashing element; stateFor() still decorates it with StateFocused.
   bool isFlashing(const ActionId action, const int16_t value) const {
     return flashAction_ != NO_ACTION && flashAction_ == action && flashValue_ == value;

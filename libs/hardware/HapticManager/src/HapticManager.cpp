@@ -25,7 +25,6 @@ struct State {
   bool playing = false;
   bool enabled = true;
   uint8_t gain = 255;
-  uint8_t stepIntensity = 0;
 };
 
 // Singleton lifetime: timer callbacks never refer to a destroyed consumer object.
@@ -92,7 +91,6 @@ void off(State& s) {
 
 void stopLocked(State& s) {
   s.playing = false;
-  s.stepIntensity = 0;
   if (s.timer) esp_timer_stop(s.timer);
   off(s);
 }
@@ -112,14 +110,13 @@ bool serviceLocked(State& s) {
   for (size_t i = 0; i < s.count; ++i) {
     boundary += uint64_t(s.steps[i].durationMs) * 1000;
     if (position >= boundary) continue;
-    s.stepIntensity = s.steps[i].intensity;
+    const uint32_t level = duty(s, s.steps[i].intensity);
     esp_timer_stop(s.timer);
     uint64_t remaining = boundary - position;
     bool driven;
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
     if (viaExpander(s)) {
       // Midpoints between CrossPoint's gains (153, 191, 224) select CloudZao's three drives.
-      const uint32_t level = duty(s, s.stepIntensity);  // Plus motor is active-high
       bool on = level != 0;
       if (on && level < 208) {
         constexpr uint32_t periodUs = 20000;
@@ -138,7 +135,7 @@ bool serviceLocked(State& s) {
     } else
 #endif
     {
-      driven = ledcWrite(s.config.gpio, duty(s, s.stepIntensity));
+      driven = ledcWrite(s.config.gpio, level);
     }
     if (!driven || esp_timer_start_once(s.timer, remaining) != ESP_OK) {
       stopLocked(s);

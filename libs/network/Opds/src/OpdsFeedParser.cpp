@@ -1,9 +1,9 @@
 #include "OpdsFeedParser.h"
 
 #include <OpdsLog.h>
-#include <new>
 
 #include <cctype>
+#include <new>
 
 namespace {
 const std::string kNoValue;
@@ -98,6 +98,12 @@ bool OpdsFeedParser::truncated() const {
   if (jsonParser) return jsonParser->truncated();
   if (xmlParser) return xmlParser->truncated();
   return false;
+}
+
+size_t OpdsFeedParser::truncatedEntryTotal() const {
+  if (jsonParser) return jsonParser->truncatedEntryTotal();
+  if (xmlParser) return xmlParser->truncatedEntryTotal();
+  return 0;
 }
 
 std::vector<OpdsEntry> OpdsFeedParser::takeEntries() {

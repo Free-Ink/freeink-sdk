@@ -35,6 +35,9 @@ class OpdsFeedParser final : public Print {
 
   bool error() const;
   bool truncated() const;
+  // Total listable rows before the cap, excluding facets. Zero if no entries
+  // were omitted or the total is unknown.
+  size_t truncatedEntryTotal() const;
 
   // True when the feed parsed as OPDS 2.0 JSON.
   bool isOpds2() const { return jsonParser != nullptr; }

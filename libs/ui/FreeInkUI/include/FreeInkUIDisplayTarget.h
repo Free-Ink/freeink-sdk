@@ -18,7 +18,7 @@
 // anti-aliased fonts (gen_font.py --alpha, BitmapFont::bpp == 4) reuse the
 // same dither to reproduce glyph edge coverage. On a 16-level panel,
 // setGray16() also draws into a 4-bpp frame, where grays and glyph edges are
-// real gray levels instead of a dither (see GraySettle at the end of this file).
+// real gray levels instead of a dither.
 // That path is compiled only with -DFREEINK_UI_GRAY16=1, so builds for 1-bit
 // panels carry none of it.
 //
@@ -608,50 +608,6 @@ class DisplayTarget final : public DrawTarget {
     return static_cast<int32_t>(px - b.x) * (a.y - b.y) - static_cast<int32_t>(a.x - b.x) * (py - b.y);
   }
 };
-
-// Gray settle: a screen is shown first as a fast B/W frame, then redrawn in 16
-// levels once it has stood unchanged for `delayMs`. Works with FreeInkDisplay
-// or any display with the same supportsGray16Image()/displayGray16Image() calls.
-// `frame` is the caller's 4-bpp buffer, panel width / 2 * height bytes.
-//
-//   present(display, hint);  settle.frameShown(millis());   // every B/W frame
-//   if (settle.due(millis())) settle.run(display, target, frame, bytes, [&] { app.render(); });
-//
-// run() returns false, drawing nothing, on a panel without 16-level images.
-#if FREEINK_UI_GRAY16
-struct GraySettle {
-  uint16_t delayMs = 1500;  // unchanged time before the 16-level redraw
-  // Every Nth settle is a full image redraw instead of a fast one, clearing
-  // what differential frames leave behind; 0 = never.
-  uint8_t cleanEvery = 8;
-
-  void frameShown(const uint32_t nowMs) {
-    armed_ = true;
-    since_ = nowMs;
-  }
-  void cancel() { armed_ = false; }
-  bool due(const uint32_t nowMs) const { return armed_ && nowMs - since_ >= delayMs; }
-
-  // `render` redraws the current screen through `target`.
-  template <typename Display, typename Render>
-  bool run(Display& display, DisplayTarget& target, uint8_t* frame, const size_t frameBytes, Render&& render) {
-    armed_ = false;
-    if (!frame || !display.supportsGray16Image()) return false;
-    for (size_t i = 0; i < frameBytes; ++i) frame[i] = 0;  // white
-    target.setGray16(frame);
-    render();
-    target.setGray16(nullptr);
-    const bool clean = cleanEvery != 0 && ++settles_ >= cleanEvery;
-    if (clean) settles_ = 0;
-    return display.displayGray16Image(frame, true, !clean);
-  }
-
- private:
-  bool armed_ = false;
-  uint8_t settles_ = 0;
-  uint32_t since_ = 0;
-};
-#endif  // FREEINK_UI_GRAY16
 
 }  // namespace ui
 }  // namespace freeink

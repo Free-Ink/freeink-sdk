@@ -5,7 +5,6 @@
 #include "fake_ble.h"
 
 #include <Preferences.h>
-#include <freertos/semphr.h>
 #include <nimble/nimble_port.h>
 
 #include <algorithm>
@@ -172,29 +171,6 @@ uint32_t ulTaskNotifyTake(BaseType_t clearOnExit, uint32_t) {
   return 1;
 }
 
-struct FakeSemaphore {
-  std::mutex m;
-  std::condition_variable cv;
-  bool given = false;
-};
-
-SemaphoreHandle_t xSemaphoreCreateBinary() { return new FakeSemaphore(); }
-
-BaseType_t xSemaphoreGive(SemaphoreHandle_t sem) {
-  std::lock_guard<std::mutex> lock(sem->m);
-  if (sem->given) return pdFALSE;
-  sem->given = true;
-  sem->cv.notify_all();
-  return pdTRUE;
-}
-
-BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, uint32_t ticksToWait) {
-  std::unique_lock<std::mutex> lock(sem->m);
-  if (!sem->cv.wait_for(lock, std::chrono::milliseconds(ticksToWait), [sem] { return sem->given; })) return pdFALSE;
-  sem->given = false;
-  return pdTRUE;
-}
-
 // --- NimBLE event queue -----------------------------------------------------------
 namespace {
 std::atomic<size_t> g_eventsOutstanding{0};
@@ -203,6 +179,8 @@ std::atomic<size_t> g_scanStopsOnHostTask{0};
 std::atomic<size_t> g_scanStopsOffHostTask{0};
 thread_local bool t_onHostTask = false;
 ble_npl_eventq g_defaultQueue;
+bool delayNextEvent = false;
+ble_npl_event* delayedEvent = nullptr;
 }  // namespace
 
 ble_npl_eventq* nimble_port_get_dflt_eventq() { return &g_defaultQueue; }
@@ -220,6 +198,11 @@ void ble_npl_event_deinit(ble_npl_event* ev) {
 }
 
 void ble_npl_eventq_put(ble_npl_eventq*, ble_npl_event* ev) {
+  if (delayNextEvent) {
+    delayNextEvent = false;
+    delayedEvent = ev;
+    return;
+  }
   t_onHostTask = true;
   ev->fn(ev);
   t_onHostTask = false;
@@ -602,6 +585,11 @@ void resetTeardownInstrumentation() {
   g_scanStopsOffHostTask = 0;
 }
 
+void delayNextHostEvent() { delayNextEvent = true; }
+void runDelayedHostEvent() {
+  ble_npl_eventq_put(&g_defaultQueue, delayedEvent);
+  delayedEvent = nullptr;
+}
 size_t eventsOutstanding() { return g_eventsOutstanding.load(); }
 size_t eventsOutstandingAtLastDeinit() { return g_eventsAtLastDeinit.load(); }
 size_t scanStopsOnHostTask() { return g_scanStopsOnHostTask.load(); }

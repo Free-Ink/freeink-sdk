@@ -252,5 +252,53 @@ int main() {
   unknown.begin();
   assert(!unknown.hasTouch() && Wire.wakeCommands == 0);
 
+  // Stock parity (build 3882): drain, lift confirmation, oversized reports, edge ghosts.
+  {
+    Wire = WireStub{};
+    Wire.sync();
+    InputManager in2;
+    in2.begin();
+    Wire.reports.clear();
+    Wire.sync();
+    float tx, ty;
+
+    // An oversized report is consumed, not left asserting INT forever.
+    std::vector<uint8_t> big(200, 0);
+    big[0] = 200;
+    big[2] = 0x01;
+    Wire.push(big);
+    Wire.push(touchReport(100, 200, 0));
+    fakeNow += 20;
+    in2.update();
+    assert(Wire.reports.empty() && in2.wasTouchPressed());
+    send(in2, contacts({}));
+    in2.update();
+
+    // Down and up queued together are drained in one poll: the tap is not late.
+    Wire.push(touchReport(100, 200, 0));
+    Wire.push(contacts({}));
+    fakeNow += 20;
+    in2.update();
+    assert(Wire.reports.empty() && in2.wasTouchTap(tx, ty));
+    in2.update();
+
+    // A one-report dropout mid-press is not a release (no double tap).
+    Wire.push(touchReport(100, 200, 0));
+    Wire.push(contacts({}));
+    Wire.push(touchReport(102, 201, 0));
+    fakeNow += 20;
+    in2.update();
+    assert(in2.isTouchPressed() && !in2.wasTouchReleased());
+    send(in2, contacts({}));
+    assert(!in2.isTouchPressed() && in2.wasTouchTap(tx, ty));
+    in2.update();
+
+    // A ghost at the edge on the finger's row collapses to one touch: a tap still works.
+    send(in2, contacts({{1, 240, 400}, {2, 470, 405}}));
+    assert(in2.getTouchSnapshot().count == 1 && in2.isTouchPressed());
+    send(in2, contacts({}));
+    assert(in2.wasTouchTap(tx, ty));
+  }
+
   std::puts("Picco TMA525C touch and power-on initialization passed");
 }

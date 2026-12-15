@@ -401,64 +401,6 @@ void testDisplayTargetGray16() {
   target.setFont(kNotoSansFont);
 }
 
-void testGraySettle() {
-  struct FakeDisplay {
-    bool supported = true;
-    int draws = 0;
-    bool fast = false;
-    const uint8_t* levels = nullptr;
-    bool supportsGray16Image() const { return supported; }
-    bool displayGray16Image(const uint8_t* l, bool, bool f) {
-      ++draws;
-      levels = l;
-      fast = f;
-      return true;
-    }
-  };
-  uint8_t fb[8];
-  uint8_t frame[32];
-  DisplayTarget target(fb, 8, 8, 1, Orientation::LandscapeCounterClockwise);
-  FakeDisplay display;
-  GraySettle settle;
-  settle.cleanEvery = 3;
-  CHECK(!settle.due(100000));  // nothing shown yet
-  settle.frameShown(1000);
-  CHECK(!settle.due(2499));
-  CHECK(settle.due(2500));
-  settle.frameShown(2400);  // a newer frame restarts the wait
-  CHECK(!settle.due(2500));
-  settle.frameShown(0xFFFFFF00u);  // millis() wrap
-  CHECK(settle.due(0xFFFFFF00u + 1500));
-  settle.cancel();
-  CHECK(!settle.due(0xFFFFFFFFu));
-
-  int renders = 0;
-  for (int i = 1; i <= 6; ++i) {
-    std::memset(frame, 0xAA, sizeof(frame));  // stale: run() starts from white
-    settle.frameShown(0);
-    CHECK(settle.run(display, target, frame, sizeof(frame), [&] {
-      ++renders;
-      target.fill(Rect{0, 0, 1, 1}, Paint::solid(Color::Black));
-    }));
-    CHECK(!settle.due(100000));  // one settle per shown frame
-    CHECK_EQ(display.fast, i % 3 != 0);  // every third is a full redraw
-    CHECK_EQ(frame[0], 0xF0);
-    CHECK_EQ(frame[31], 0x00);
-  }
-  CHECK_EQ(renders, 6);
-  CHECK_EQ(display.draws, 6);
-  CHECK(display.levels == frame);
-
-  // No 16-level image support: nothing is rendered or drawn.
-  display.supported = false;
-  CHECK(!settle.run(display, target, frame, sizeof(frame), [&] { ++renders; }));
-  CHECK_EQ(renders, 6);
-  CHECK_EQ(display.draws, 6);
-  // The target was detached after each run.
-  frame[0] = 0x00;
-  target.fill(Rect{0, 0, 1, 1}, Paint::solid(Color::Black));
-  CHECK_EQ(frame[0], 0x00);
-}
 #endif  // FREEINK_UI_GRAY16
 
 void testStackFillsExactly() {
@@ -3970,10 +3912,9 @@ void testKeyboardBlackKeyFlash() {
   // corner anti-aliasing, the key at rest underneath, its label drawn
   // white over it, and no dither — a flash cycle must only ever drive
   // black/white pixels.
-  props.flashStyle = KeyFlashStyle::BlackFill;
   draw.opCount = 0;
   interactions.clear();
-  keyboard(frame, Rect{0, 0, 480, 160}, props);
+  keyboard(frame, Rect{0, 0, 480, 160}, props, std::true_type{});
   const int16_t inset = static_cast<int16_t>(props.keyRadius) + 1;
   const Rect want{static_cast<int16_t>(qRect.x + inset), static_cast<int16_t>(qRect.y + inset),
                   static_cast<int16_t>(qRect.width - 2 * inset), static_cast<int16_t>(qRect.height - 2 * inset)};
@@ -4035,7 +3976,7 @@ void testKeyboardBlackKeyFlash() {
   interactions.setFlash(400, deleteValue);
   draw.opCount = 0;
   interactions.clear();
-  keyboard(frame, Rect{0, 0, 480, 160}, props);
+  keyboard(frame, Rect{0, 0, 480, 160}, props, std::true_type{});
   bool deleteGlyphOverSquare = false;
   size_t blackSquares = 0;
   Rect squareRect{};
@@ -6484,7 +6425,6 @@ int main() {
   testDisplayTargetAlphaFont();
 #if FREEINK_UI_GRAY16
   testDisplayTargetGray16();
-  testGraySettle();
 #endif
   testCenteredDigitInk();
   testStackFillsExactly();

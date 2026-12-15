@@ -188,6 +188,26 @@ int main() {
     CHECK(gauge.writes.empty());
   }
 
+  // A board bound to switched SD power cannot use the legacy divider.
+  {
+    FakeGauge absent;
+    absent.present = false;
+    reset(absent);
+    BoardConfig::ACTIVE.sd.powerEnable = 6;
+    BatteryMonitor monitor;
+    uint16_t pct = 7;
+    CHECK(!monitor.readPercentageChecked(pct) && pct == 7);
+    CHECK(monitor.readMillivolts() == 0);
+    CHECK(!monitor.readStatus().millivoltsKnown);
+    gauge.present = true;
+    hostMillis = 4999;
+    CHECK(!monitor.readPercentageChecked(pct));
+    hostMillis = 5000;
+    CHECK(monitor.readPercentageChecked(pct) && pct == 2);
+    CHECK(monitor.readMillivolts() == 3248 && gauge.probes == 1);
+    CHECK(gauge.writes.empty());
+  }
+
   std::printf("%d/%d CW2015 checks passed\n", checksRun - checksFailed, checksRun);
   return checksFailed == 0 ? 0 : 1;
 }

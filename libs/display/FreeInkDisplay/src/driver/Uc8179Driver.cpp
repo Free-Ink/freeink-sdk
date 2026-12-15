@@ -95,6 +95,17 @@ constexpr TextWaveform kTextClean = {{0x00, 0x06, 0x02, 0x06, 0x04, 0x01, 0x00, 
                                      {{0x55, 0xAA}, {0x55, 0x12}, {0x55, 0x12}, {0xAA, 0x55}}};
 
 
+#if FREEINK_DEVICE_X4PRO
+// Let new strokes start one frame before erasing the previous page.
+// Gray B5 W1 limits the transient dark edge. White and black still get
+// 18 drive frames each, and gray's net dose remains +4 in 19 frames.
+constexpr TextWaveform kProNormal = {{0x00, 0x01, 0x04, 0x01, 0x0C, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01},
+                                     {{0x2A, 0x80}, {0x00, 0x00}, {0x58, 0x00}, {0x55, 0x00}}};
+// Same shift on periodic turns. Held white still gets W2 at frames 7-8.
+constexpr TextWaveform kProPeriodic = {{0x00, 0x01, 0x04, 0x01, 0x02, 0x01, 0x00, 0x0A, 0x01, 0x01, 0x00, 0x01},
+                                       {{0x2A, 0xA0}, {0x02, 0x00}, {0x58, 0x00}, {0x55, 0x40}}};
+#endif
+
 // OEM XTF_PRE_BW_MID conditioning waveform. Each row is command-prefixed:
 // byte 0 selects LUT register 0x20..0x24 and the remaining 42 bytes are data.
 // It runs over equal B/W planes immediately before the short AA waveform so
@@ -252,11 +263,6 @@ void Uc8179Driver::powerOn(EpdBus& bus, const char* tag) {
     bus.waitBusy(tag);
     _isScreenOn = true;
     _vcomDefault = false;
-    if (_s3Stock && !_vcomMeasured) {
-      // Panels differ; the first power-on measures it (cached in NVS).
-      _vcomDc = ucMeasuredVcomDc(bus, VCOM_FALLBACK);
-      _vcomMeasured = true;
-    }
   }
   if (_s3Stock && !_vcomDefault) {
     bus.cmd(CMD_VCOM_DC);
@@ -269,7 +275,6 @@ void Uc8179Driver::begin(EpdBus& bus) {
   _s3Stock = BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Pro || BoardConfig::isX4Classic();
   _textAa.allocate(_s3Stock, _wb, _h);
   _textPolicy.reset();
-  _directGrayOnPanel = false;
   _directGrayConfigured = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
@@ -283,6 +288,9 @@ void Uc8179Driver::begin(EpdBus& bus) {
 #endif
   bus.reset(50);
   initController(bus);
+  // Panels differ: the median of the recorded readings (refreshVcom), stock
+  // 0x14 until three exist. Wake never measures: it takes about 9 s.
+  _vcomDc = _s3Stock ? ucVcomFromHistory(VCOM_FALLBACK) : VCOM_FALLBACK;
 }
 
 void Uc8179Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
@@ -433,19 +441,31 @@ void Uc8179Driver::streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* lh
   for (uint16_t y = _h; y < _tresH; y++) txn.writeBytes(row, wb);
 }
 
-bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+void Uc8179Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t, uint16_t, uint16_t,
+                                 uint16_t, bool turnOff) {
+  // Keep the normal cleanup for the first B/W frame after gray or text AA.
+  if (!_s3Stock || _redriveAfterGray || _textAaRestoreOwed) {
+    display(bus, fb, prev, RefreshMode::Fast, turnOff);
+    return;
+  }
+  startBw(bus, fb, RefreshMode::Fast, turnOff, true);
+  displayFinish(bus, fb);
+}
+
+bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*, RefreshMode mode, bool turnOff) {
+  return startBw(bus, fb, mode, turnOff, false);
+}
+
+bool Uc8179Driver::startBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool turnOff, bool window) {
   // Leaving the reader: the first fast B/W screen after a text AA page runs one
   // clean (Half) refresh, which clears the page's ghost from the new screen.
   if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh) mode = RefreshMode::Half;
   restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   _textAa.invalidate();
-  const bool paintDestination = _directGrayOnPanel;
-  _directGrayOnPanel = false;
   restoreBwConfiguration(bus);
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
-  (void)prev;
   _bwPlanesSynced = false;
   _absoluteGrayPlanes = false;
   _grayBaseValid = false;
@@ -458,56 +478,30 @@ bool Uc8179Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* p
     memcpy(_grayBase, fb, _bufferSize);
     _grayBaseValid = true;
   }
-  // Full and Half use the clearing OTP GC waveform; only an explicit Fast
-  // request may use the differential DU partial (PTIN/PTOUT). Half additionally
-  // forces every pixel into a transition cell by loading DTM1 with the target's
-  // complement. This matters for AA cleanup: a white target paired with a white
-  // OLD plane selects WW and can look clean while leaving old text charge parked
-  // underneath; gray exposes that latent charge later.
-  //
-  // GHOSTING FIX: the OLD plane (0x10) MUST hold the PREVIOUS displayed frame for
-  // a partial, not a flat 0xFF. In KW mode the (old,new) pair selects the per-
-  // pixel LUT; with old=0xFF only WW/WK fire (white-stays and white->black), so
-  // KW (black->white) NEVER runs and last page's text is never erased = heavy
-  // ghosting. Feeding the previous frame lets KW clear it. (0x10 is synced to the
-  // just-displayed frame in displayFinish; a full refresh reseeds it to white.)
-  // Half is the explicit strong scrub. Post-AA Fast paints are intercepted by
-  // display() and use stock's non-flashing XTF_PRE_BW_MID transition instead.
-  const bool scrub = (mode == RefreshMode::Half);
-  const bool fast = (mode == RefreshMode::Fast) && !scrub && !_needFullClear && _oldPlaneValid;
-
-  if (paintDestination) {
-    streamPlane(bus, CMD_DTM1, fb, true);
-    streamPlane(bus, CMD_DTM2, fb);
-    startBwRefresh(bus, true);
-    bus.waitRefreshComplete(" 8179_BW_TARGET_DRF");
-    bus.cmd(CMD_PARTIAL_OUT);
-  }
+  // As on stock firmware 26120902, the old plane (DTM1) always matches what
+  // the panel shows: the previous frame for a Fast partial (synced in
+  // displayFinish), white for a Half or Full. In KW mode the (old, new) pair
+  // selects the waveform per pixel, so an old plane that claims a transition
+  // the pixel does not make drives it again in the same direction. On the
+  // UC8279 sibling that left black pixels lighter in the grays of the next
+  // four-gray image. Post-AA Fast paints are intercepted by display() and use
+  // stock's non-flashing XTF_PRE_BW_MID transition instead.
+  const bool fast = (mode == RefreshMode::Fast) && !_needFullClear && _oldPlaneValid;
 
   // NEW plane (0x13) = new frame.
   streamPlane(bus, CMD_DTM2, fb);
-  if (!fast) {
-    if (scrub) {
-      // Charge scrub: target white is driven through BW and target black through
-      // WB. No WW/BB pixel is allowed to idle with charge from an older AA page.
-      streamPlane(bus, CMD_DTM1, fb, /*invert=*/true);
-    } else {
-      // Full/forced-first flash retains the known absolute-from-white behavior.
-      bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
-    }
-  }
-  // (Ordinary Fast: OLD still holds the previous frame from displayFinish.)
+  if (!fast) bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
   // A completed ordinary refresh supersedes any pending post-AA transition.
   _redriveAfterGray = false;
 
-  startBwRefresh(bus, fast);
+  startBwRefresh(bus, fast, window);
   _pendingPartial = fast;
   _pendingTurnOff = turnOff;
   _pendingRefresh = true;
   return true;
 }
 
-void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
+void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast, bool window) {
   // --- Refresh setup (exact OEM order) -----------------------------------------
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
   bus.data(_cfg.cdiActive);  // 0x29
@@ -516,8 +510,12 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
   bus.data(_cfg.ccset);  // 0x02
   bus.cmd(CMD_TSSET);
   bus.data(fast ? _cfg.tssetFast : _cfg.tsset);  // fast 0x5A (frame lever) / full 0x1E
+  // Stock's reader page turn runs its transition tables with a no-drive table
+  // for held black pixels (firmware 26120902, 0x3c47d3c3), not the OTP DU.
+  const bool turnTables = fast && (_readerRefresh || window) && _s3Stock;
   bus.cmd(CMD_PANEL_SETTING);
-  bus.data(static_cast<uint8_t>(_cfg.psr0 & 0xDF));  // 0x1F: REG cleared -> OTP + SHL
+  // REG set runs the uploaded tables, REG cleared the OTP waveform.
+  bus.data(turnTables ? _cfg.psr0 : static_cast<uint8_t>(_cfg.psr0 & 0xDF));
   bus.data(psr1());
   if (fast) {
     // Fast-only: PFS/gate-scan re-assert. Full omits these; without them the OTP
@@ -526,6 +524,16 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
     bus.data(pfs());
     bus.cmd(CMD_GATE_SCAN);
     bus.data(_cfg.gateScan);  // 0xE1 <- 0x02
+  }
+  if (turnTables) {
+    // Progress scans the full panel. Hold unchanged white as well as black.
+    const uint8_t held[42] = {0x00, 0x0A, 0x00, 0x00, 0x00, 0x01};
+    for (uint8_t t = 0; t < 4; ++t) {
+      bus.cmd(kGrayPreBwMid[t][0]);
+      bus.data(window && t == 1 ? held : &kGrayPreBwMid[t][1], sizeof(held));
+    }
+    bus.cmd(0x24);
+    bus.data(held, sizeof(held));
   }
 
   powerOn(bus, " 8179_PON");
@@ -542,6 +550,7 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast) {
 }
 
 void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  finishTextPage(bus);
   if (!_pendingRefresh) return;
   _pendingRefresh = false;
   if (_pendingGrayBase) {
@@ -588,7 +597,6 @@ void Uc8179Driver::skipInitialResync() { _needFullClear = false; }
 void Uc8179Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _textAaRestoreOwed = false;
-  _directGrayOnPanel = false;
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
@@ -801,6 +809,12 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
                                  : page == Page::First    ? &kTextFirst
                                  : page == Page::Periodic ? &kTextPeriodic
                                                           : &kTextNormal;
+#if FREEINK_DEVICE_X4PRO
+  if (BoardConfig::isX4Pro()) {
+    if (page == Page::Normal) waveform = &kProNormal;
+    if (page == Page::Periodic) waveform = &kProPeriodic;
+  }
+#endif
   const uint8_t* profile = page == Page::Clean      ? kTextUc8279Clean
                            : page == Page::First    ? kTextUc8279First
                            : page == Page::Periodic ? kTextUc8279Periodic
@@ -846,18 +860,30 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   int doses[4];
   textProfileDoses(profile, doses);
   _textAa.finish(doses[0], doses[1], doses[2], doses[3]);
-  bus.waitRefreshComplete("UC8179 one-pass text AA");
-  if (bus.isBusy()) { _textAa.invalidate(); _needFullClear = true; return; }
   _textPolicy.shown(page);
   _grayRefreshedOnce = true;
   _needFullClear = false;
   _oldPlaneValid = false;
   _bwPlanesSynced = false;
   _redriveAfterGray = true;
+  // Like stock, return while the waveform runs; displayFinish() waits it out.
+  // A page that powers the panel off stays blocking.
+  _pendingText = true;
   if (turnOff) {
+    finishTextPage(bus);
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy("text AA power off");
     _isScreenOn = false;
+  }
+}
+
+void Uc8179Driver::finishTextPage(EpdBus& bus) {
+  if (!_pendingText) return;
+  _pendingText = false;
+  bus.waitRefreshComplete("UC8179 one-pass text AA");
+  if (bus.isBusy()) {
+    _textAa.invalidate();
+    _needFullClear = true;
   }
 }
 
@@ -883,7 +909,6 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     }
     bus.cmd(CMD_DISPLAY_REFRESH);
     bus.waitBusy(" 8179_DIRECT_GRAY_DRF");
-    _directGrayOnPanel = true;
     _directGrayPass = false;
     _directGrayPlanes = 0;
     _absoluteInput = false;
@@ -969,6 +994,9 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
 }
 
 void Uc8179Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
+  // The text-page branch below only sets a flag, so it may run while that
+  // page's waveform is still in flight; every other branch writes the bus.
+  if (!_textAa.onPanel()) finishTextPage(bus);
   if (_textAa.active()) {
     // A skipped AA pass still owes the caller its deferred B/W page.
     display(bus, bw ? bw : _textAa.base(), nullptr, RefreshMode::Fast, true);
@@ -1022,6 +1050,17 @@ static const Uc8179Config& uc8179ActiveConfig() { return uc8179DefaultConfig(); 
 PanelDriver& uc8179Driver() {
   static Uc8179Driver instance(uc8179ActiveConfig());
   return instance;
+}
+
+void Uc8179Driver::refreshVcom(EpdBus& bus) {
+  if (!_s3Stock) return;
+  // The measurement needs a freshly reset, powered controller; begin() leaves
+  // the driver as after a reset, with a full clean owed to the next paint.
+  begin(bus);
+  powerOn(bus, " 8179_vcom_PON");
+  ucRecordVcomReading(bus, ucvcom::X4_WINDOW);
+  _vcomDc = ucVcomFromHistory(VCOM_FALLBACK);
+  _vcomDefault = false;
 }
 
 }  // namespace freeink

@@ -43,7 +43,6 @@ struct QwertyKeyboardProps {
   Paint background = Paint::dither(Color::LightGray);
   const char* spaceLabel = "";
   bool uniformKeyWidth = true;
-  KeyFlashStyle flashStyle = KeyFlashStyle::Focused;
 };
 
 // Mirror a KeyboardEntry's layer state into the props for this frame.
@@ -78,7 +77,6 @@ void qwertyKeyboard(Frame<MaxInteractions>& frame, Rect rect, const QwertyKeyboa
   keyboardProps.digitLabelOffsetX = props.digitLabelOffsetX;
   keyboardProps.spaceLabel = props.spaceLabel;
   keyboardProps.uniformKeyWidth = props.uniformKeyWidth;
-  keyboardProps.flashStyle = props.flashStyle;
   keyboardProps.keyStyles = props.keyStyles;
   keyboardProps.padding = props.padding;
   keyboardProps.gap = props.gap;

@@ -116,8 +116,19 @@ panel left powered on a static screen fuzzed and showed earlier screens.
 Whether a static image stays clean once powered off this way needs hardware
 validation.
 
-Every session uses the stock V1.0.3 power and VCOM settings
-(PWR 03 00 72 72, VCOM_DC 0x32). B/W previously used stronger rails
+Sessions use stock V1.0.3 power (PWR 03 00 72 72) and the median of three
+saved VCOM readings, falling back to 0x32 until the history is full. Manual
+calibration replaces the history only after three valid measurements.
+CrossPoint can update the rolling history one reading at a time on USB sleep.
+
+If BUSY stays high, allow 150 ms for power transitions and 1.2 s per
+refresh so a new command cannot immediately interrupt the previous waveform.
+Manual calibration then waits 11 s per sample before reading register 0x81.
+All three values must be in 0x28–0x46. USB sleep discards measurements with
+no BUSY pulse. A stuck-low input or an observed run outside 8–11 s fails
+calibration and leaves the saved history intact.
+
+B/W previously used stronger rails
 (PWR 43 00 78 78 17); with those, static screens fuzzed while idle at every B/W
 VCOM_DC tried (0x24, 0x26, 0x32) on different units. The stock rails need
 physical idle validation, plus a check that fast refreshes still clear and for
@@ -126,10 +137,19 @@ Every session uses gate/source 00 00 00 00 and seeds
 DTM1 white before power-on.
 Full refresh uses the stock GC waveform (0x50 = 0x97); fast refresh
 uses the stock production "DU-factory-previous" waveform (0x50 = 0xd7), both
-49-byte records. The fast waveform drives black pixels that stay black again
-on every fast repaint. With that record (0x24) set to hold, black pixels kept
-from the previous screen showed lighter than newly driven ones in dithered
-areas. The planes are
+49-byte records. Fast B/W reader turns re-drive unchanged black pixels.
+Fast UI and progress updates match the VCOM timing to the 36-frame transition
+(37 with the dark mode tail) instead of waiting all 50 frames. They hold
+unchanged black and white pixels.
+On a full-screen fast UI update, a changed byte in a horizontal run of
+0x55 or 0xaa gets an inverted old byte so retained dots in gray highlights
+get the same drive as new ones. Adjacent white lines remain differential.
+Driving those lines too left a dark outline of the Loading popup on an older
+A4. This adds a RAM write when needed, with no extra refresh. Unchanged bytes
+and windowed progress updates skip that step.
+Identical UI frames are skipped when the saved B/W frame matches the panel.
+Startup, gray recovery and explicit cleanup still run.
+The planes are
 lazily allocated, PSRAM first; if allocation fails the driver leaves the
 existing B/W image up.
 
@@ -144,22 +164,26 @@ Build with `-DFREEINK_DEVICE_EEGO_A4=1`; see the `eego_a4` environment in
   external Full/Fast/Gray LUTs, bottom-up scan, and padding to 600 panel RAM rows.
 - `InputManager` uploads the GSLX680 firmware and maps samples linearly to
   panel-native coordinates in `pollGslx680`; the profile's raw range trims the result.
-- `BatteryMonitor` probes the CW2015 once. When it answers, a sleeping gauge is
+- `BatteryMonitor` probes the CW2015 once on legacy boards. On switched boards,
+  it retries a missed probe on the next battery check after five seconds. When it answers, a sleeping gauge is
   woken and the 64-byte BATINFO battery profile is compared with the stock
   3.7 V 2000 mAh profile; an empty or different profile is uploaded (profile
   bytes, CONFIG update flag, MODE power-on reset) and read back. Voltage is
   VCELL × 305 µV; the percentage is the gauge SOC rounded, plus one, capped at
   100, matching the stock battery icon. Samples outside 2500–4500 mV or above
-  100% are rejected. When the gauge does not answer, the ADC pin is used.
+  100% are rejected. Only legacy units fall back to the GPIO10 battery ADC.
   Charging comes from GPIO 11; the gauge cannot observe it.
   GPIO6 depends on the unit. On units whose CW2015 answers, it is the SD
   card's active-low power enable, as stock V1.0.3 drives it; held HIGH, the
   card does not answer. On a tested unlit unit without the gauge, the GPIO10
   ADC reads the battery only with GPIO6 HIGH (a 40-minute trace showed about
-  4.12 to 4.08 V). Before mounting the card, `SDCardManager` checks for the
-  gauge at 0x62: if it answers, GPIO6 becomes the SD power enable and display
-  initialization leaves it alone; otherwise display initialization drives it
-  HIGH. The profile describes the gauge-less case.
+  4.12 to 4.08 V). Before mounting the card, `SDCardManager` probes 0x62 up
+  to five times, 2 ms apart. A response selects active-low SD power. If the
+  gauge is silent, the SDK honors stock V1.1.7's saved NVS byte
+  `a4_hardware/power_profile` (2 keeps active-low SD power and disables ADC
+  fallback, 1 selects legacy GPIO6 HIGH). Missing or unknown values use the
+  legacy default. The SDK leaves this key untouched. The three buttons use
+  digital GPIO5, GPIO7 and GPIO8 on both profiles.
 - `FrontlightManager` probes the optional LM3630A through
   `BoardProfile::i2cFrontlight`. The profile's PWM frontlight field is `NO_FRONTLIGHT`.
   The controller is fitted on some unlit units too, so a unit the stock

@@ -106,8 +106,7 @@ class FreeInkDisplay {
   // pixels per byte (high nibble = left pixel), panel-native rows
   // (getDisplayWidth() / 2 bytes each). The framebuffer is not used. `fast`
   // asks for less than a full redraw; what that is depends on the panel.
-  // Under setInverted(true) every level is shown complemented, so `levels`
-  // must be writable: it is inverted in place for the call and restored.
+  // Under setInverted(true) the panel shows the complement of each level.
   // False when the panel does not take 16-level images. Implemented by the
   // EPDiy driver and checked on the Metalio E-Ink4-Plus only.
   // FREEINK_HAS_GRAY16 lets a consumer test for these two calls.
@@ -119,20 +118,6 @@ class FreeInkDisplay {
   // consume the image before returning need no framebuffer-intact window, so
   // the caller may rebuild the image buffer immediately.
   bool displayGray16ImageAsync(const uint8_t* levels, bool turnOffScreen = true, bool fast = false);
-  // True when displayGray16ImageWindowAsync() can refresh one window of the
-  // last 16-level image instead of the whole panel.
-  bool supportsGray16ImageWindow() const;
-  // Deferred DU refresh of one window of the 16-level image: `levels` is the
-  // full-panel image, and the window's rows must be current across their full
-  // width: the refresh scans only the window's rows, and within those rows it
-  // drives every pixel the image changed (x/w bound the checked area, not the
-  // driven one). True when the window is on the glass or headed there —
-  // including when it was already shown, so callers do not re-run their
-  // full-frame path. False when unsupported or the panel wants a full pass
-  // (night mode's inversion, a pending polarity flip); callers then take
-  // their full-frame path.
-  bool displayGray16ImageWindowAsync(const uint8_t* levels, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
-                                      bool fast = false);
   // Calibration hooks: three numbers per level (0 = white .. 15 = darkest),
   // 16 rows, whose meaning is the panel driver's. setGray16Levels(nullptr)
   // returns to the built-in levels; getGray16Levels() reads the ones in use,
@@ -325,7 +310,7 @@ class FreeInkDisplay {
   // True when the runtime-selected panel is the Xteink X3 (X4 returns false).
   bool isX3Mode() const { return _panelSel == PanelSel::X3; }
 
-  // EXPERIMENTAL: Windowed update - display only a rectangular region
+  // Keep the rest of the framebuffer unchanged. Drivers may scan the full panel.
   void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
   // Replace the rectangle with B/W framebuffer pixels while retaining the grayscale outside it.
   // Returns false without repainting when the driver cannot preserve the visible frame.
@@ -372,6 +357,18 @@ class FreeInkDisplay {
 
   // Power management
   void deepSleep();
+  // Measures and records VCOM_DC on panels that support it (EEGO A4, and the
+  // UC8179/UC8279 panels of the Xteink X4 Pro and X4 Classic): about 9 s, and
+  // the image on screen is disturbed, so redraw afterwards.
+  void refreshVcom();
+#if FREEINK_DRIVER_UC8279C
+  // Three fresh readings (~30 s). Returns the saved median, or zero on failure.
+  // Redraw after either outcome because measurement disturbs the image.
+  uint8_t calibrateVcom();
+#endif
+  // How light the panel's four image gray levels look (black, dark, light,
+  // white; 0 = black, 255 = white). Even spacing when no driver is selected.
+  void imageGrayLevels(uint8_t levels[4]) const;
 
   // Optional hooks fired around long BUSY waits (~0.3-2 s per refresh), so host
   // firmware can apply its own power policy (e.g. reduce the CPU clock) for the

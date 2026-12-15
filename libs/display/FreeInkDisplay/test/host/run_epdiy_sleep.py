@@ -50,7 +50,9 @@ static esp_timer_handle_t g_powerOffTimer=(void*)1;
 static bool g_powered=false;
 static constexpr uint64_t kPowerHoldUs=1000*1000;
 static void esp_timer_stop(esp_timer_handle_t){}
-static void esp_timer_start_once(esp_timer_handle_t,uint64_t){}
+constexpr int ESP_OK=0;
+static bool failPowerTimer=false;
+static int esp_timer_start_once(esp_timer_handle_t,uint64_t){return failPowerTimer ? -1 : ESP_OK;}
 static void powerOffLocked(){if (g_powered) epd_poweroff();g_powered=false;}
 struct Hl {uint8_t* front_fb; uint8_t* back_fb;};
 static Hl g_hl;
@@ -64,7 +66,6 @@ static void epd_hl_waveform(Hl*,const EpdWaveform* wave){selected=wave;}
 static EpdDrawError epd_hl_update_screen_full(Hl*,int,int){assert(selected==&MY_WAVEFORM);calls+='D';return drawError;}
 static EpdDrawError epd_hl_update_screen(Hl*,int mode,int){calls+='D';lastMode=mode;return drawError;}
 static EpdDrawError epd_hl_update_screen_from_white(Hl*,int,int){assert(selected==&MY_WAVEFORM);calls+='R';return drawError;}
-static EpdDrawError epd_hl_update_window(Hl*,int mode,int,EpdRect){calls+='W';lastMode=mode;return drawError;}
 static EpdDrawError epd_clear_once_checked(){calls+='C';return clearError;}
 static int epd_last_leading_skip(){return 0;}
 static int epd_last_trailing_skip(){return 0;}
@@ -98,6 +99,8 @@ int main(){
  // Interactive small changes draw with the short DU table, not the 20-phase stock mode.
  calls.clear();drawError=EPD_DRAW_SUCCESS;selected=nullptr;drawFront(Draw::Du);
  assert(calls=="+D" && selected==&shortDWave && lastMode==MODE_DU && g_glassMatchesFront);
+ failPowerTimer=true;calls.clear();assert(drawFront(Draw::Du));
+ assert(calls=="D-" && !g_powered);
  puts("Sleep redraws every pixel with full GC16, skipped after an every-pixel frame; DU draws use the short table");}
 """
 with tempfile.TemporaryDirectory(prefix="epdiy-sleep-") as tmp:

@@ -149,6 +149,11 @@ void PowerManager::powerDownRailsForSleep() {
   // gated-rail equivalent, and the wake path (piccoReadId) releases the hold
   // before the reset pulse.
   const uint8_t resetSleepLevel = LOW;
+#elif FREEINK_DEVICE_WS397
+  // The panel rail is PMIC ALDO3 (switched off above), not display.powerEnable,
+  // so the heuristic below would pick HIGH and back-power the off SSD1677.
+  // EpdBus releases the hold before the wake reset pulse.
+  const uint8_t resetSleepLevel = LOW;
 #else
   const uint8_t resetSleepLevel = b.display.powerEnable >= 0 ? LOW : HIGH;
 #endif

@@ -24,7 +24,6 @@ BleKeyboardHost& BleKeyboardHost::getInstance() {
 
 #include <NimBLEDevice.h>
 #include <Preferences.h>
-#include <freertos/semphr.h>
 #ifdef USING_NIMBLE_ARDUINO_HEADERS
 #include "nimble/porting/nimble/include/nimble/nimble_port.h"
 #else
@@ -73,28 +72,23 @@ NimBLEClient* g_client = nullptr;
 // (Metalio Plus, ESP32-S31, a dozen advertisers nearby). Queued in order with the
 // reports, the stop runs after them. g_stopScanQueued: posted and not yet run.
 ble_npl_event g_stopScanEvent;
-SemaphoreHandle_t g_stopScanDone = nullptr;
+bool g_stopScanEventInitialized = false;
 std::atomic<bool> g_stopScanQueued{false};
 
 void stopScanEvent(ble_npl_event*) {
   NimBLEDevice::getScan()->stop();
   g_stopScanQueued.store(false);
-  xSemaphoreGive(g_stopScanDone);
 }
 
 // Stops the scan on the host task and waits for it. Not for the host task itself.
-void stopScanOnHostTask() {
-  if (g_stopScanDone == nullptr) g_stopScanDone = xSemaphoreCreateBinary();
-  if (!g_stopScanQueued.exchange(true)) {
-    // A stop that outlived an earlier wait has run by now; drop its late signal.
-    xSemaphoreTake(g_stopScanDone, 0);
-    ble_npl_event_init(&g_stopScanEvent, stopScanEvent, nullptr);
-    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &g_stopScanEvent);
+bool stopScanOnHostTask(uint32_t timeoutMs = kStopScanWaitMs) {
+  if (!g_stopScanQueued.exchange(true)) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &g_stopScanEvent);
+  const uint32_t start = millis();
+  while (g_stopScanQueued.load()) {
+    if (millis() - start >= timeoutMs) return false;
+    vTaskDelay(1);
   }
-  if (xSemaphoreTake(g_stopScanDone, pdMS_TO_TICKS(kStopScanWaitMs)) == pdTRUE) {
-    // ESP-IDF 6 (S31) takes events from a pool that must be whole again when the stack deinits.
-    ble_npl_event_deinit(&g_stopScanEvent);
-  }
+  return true;
 }
 
 // Connection task: connect() stores a target and notifies it; it runs the
@@ -485,7 +479,10 @@ void doConnect(const char* addrStr, uint8_t type) {
     self().onConnectFailed("BLE client unavailable");
     return;
   }
-  stopScanOnHostTask();
+  if (!stopScanOnHostTask()) {
+    self().onConnectFailed("Scan stop timed out");
+    return;
+  }
   NimBLEAddress addr(std::string(addrStr), type);
   g_disconnectObserved.store(false);
   if (!g_client->connect(addr)) {
@@ -736,6 +733,8 @@ bool BleKeyboardHost::begin(const char* hostName) {
   g_client->setClientCallbacks(&g_clientCb, false);
 
   xTaskCreate(connTaskFn, "ble-conn", 4096, nullptr, 3, &g_connTask);
+  ble_npl_event_init(&g_stopScanEvent, stopScanEvent, nullptr);
+  g_stopScanEventInitialized = true;
   begun_ = true;
 #if FREEINK_BLE_HID_SCAN_DEBUG
   Serial.println("[BleHid] begin: ok");
@@ -762,7 +761,7 @@ bool BleKeyboardHost::end(uint32_t timeoutMs) {
     g_teardownPending.store(true);
     begun_ = false;
     NimBLEScan* scan = NimBLEDevice::getScan();
-    if (scan && scan->isScanning()) stopScanOnHostTask();
+    if (scan && scan->isScanning() && !stopScanOnHostTask(budgetMs)) return false;
   }
 
   // If the connection task is inside a connect, pairing or GATT wait, do not
@@ -794,9 +793,12 @@ bool BleKeyboardHost::end(uint32_t timeoutMs) {
     g_client = nullptr;
   }
 
-  // A scan stop that outlived stopScan()'s wait still holds its event: give it back
-  // before the stack checks its event pool (ESP-IDF 6 asserts on one left out).
-  if (!g_stopScanQueued.load()) ble_npl_event_deinit(&g_stopScanEvent);
+  // A timed-out stop still owns its event until the host handles it.
+  if (g_stopScanQueued.load()) return false;
+  if (g_stopScanEventInitialized) {
+    ble_npl_event_deinit(&g_stopScanEvent);
+    g_stopScanEventInitialized = false;
+  }
 
   // Free the NimBLE host + BT controller memory back to the heap. Bonds live in
   // NVS and survive this. A deinit that did not complete is retried by the next
@@ -958,8 +960,7 @@ void BleKeyboardHost::stopScan() {
   Serial.printf("[BleHid] scan stop: wasScanning=%d devices=%u\n", NimBLEDevice::getScan()->isScanning() ? 1 : 0,
                 deviceCount_);
 #endif
-  stopScanOnHostTask();
-  scanning_ = false;
+  if (stopScanOnHostTask()) scanning_ = false;
 }
 
 const DiscoveredDevice& BleKeyboardHost::device(uint8_t i) const {

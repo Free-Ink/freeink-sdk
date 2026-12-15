@@ -329,6 +329,39 @@ void EpdBus::createPmLocks() {
 #endif
 }
 
+EpdBus::WaitResult EpdBus::waitActiveLow(const char* tag, uint16_t missingMs, uint16_t timeoutMs) {
+  const unsigned long start = millis();
+  // An idle HIGH by itself cannot confirm completion. Keep sampling throughout
+  // the fallback interval so even a late assertion must finish before returning.
+  bool asserted = isBusy();
+  while (!asserted && millis() - start < missingMs) {
+    delay(millis() - start < 100 ? 1 : 10);
+    asserted = isBusy();
+  }
+  auto result = asserted ? WaitResult::Complete : WaitResult::Missing;
+  if (asserted) {
+    bool longWait = false;
+    do {
+      busyIdle(longWait, LOW, 10);
+      if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
+        longWait = true;
+        if (_busyWaitBeginHook) _busyWaitBeginHook();
+      }
+      if (millis() - start >= timeoutMs && isBusy()) {
+        result = WaitResult::Stuck;
+        break;
+      }
+    } while (isBusy());
+    if (longWait && _busyWaitBeginHook && _busyWaitEndHook) _busyWaitEndHook();
+  }
+  if (tag && Serial) {
+    const char* status = result == WaitResult::Complete ? "complete" :
+                         result == WaitResult::Missing ? "timed (no BUSY)" : "timeout (BUSY low)";
+    Serial.printf("[%lu]   Wait %s: %s (%lu ms)\n", millis(), status, tag, millis() - start);
+  }
+  return result;
+}
+
 void EpdBus::waitBusy(const char* tag) { waitBusy(_busy, tag); }
 
 void EpdBus::waitBusy(BusyPolarity p, const char* tag) {

@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="uc8279c-a4-test-") as directory:
     root = Path(directory)
     for folder in ("driver", "bus", "lut"):
         (root / folder).mkdir()
-    for name in ("Uc8279cA4Driver.cpp", "Uc8279cA4Driver.h", "PanelDriver.h", "UcVcom.h"):
+    for name in ("Uc8279cA4Driver.cpp", "Uc8279cA4Driver.h", "PanelDriver.h", "UcVcom.h", "UcVcom.cpp"):
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8279cA4Luts.h", root / "lut/Uc8279cA4Luts.h")
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")
@@ -41,13 +41,15 @@ inline struct { unsigned short displayWidth=768, displayHeight=552; unsigned dis
 #include <cstdint>
 #include <cstddef>
 #include <vector>
+#include <Arduino.h>
+#include <cassert>
 namespace freeink {
 enum class BusyPolarity { ActiveLow };
 class EpdBus {
   uint8_t command=0;
 public:
   unsigned refreshes=0, powerOffs=0, powerOns=0, deepSleeps=0, panelSettings=0;
-  std::vector<uint8_t> commands, lut23, lut24;
+  std::vector<uint8_t> commands, lut21, lut22, lut23, lut24;
   uint8_t interval=0, vcom=0;
   size_t lutBytes=0;
   std::vector<std::vector<uint8_t>> lut20s;
@@ -73,6 +75,8 @@ public:
   void cmdData(uint8_t c, const uint8_t* p, size_t n) {
     if(c==0x82 && n==1) vcom=*p;
     if(c==0x50 && n==1) interval=*p;
+    if(c==0x21) lut21.assign(p,p+n);
+    if(c==0x22) lut22.assign(p,p+n);
     if(c==0x23) lut23.assign(p,p+n);
     if(c==0x24) lut24.assign(p,p+n);
     if(c==0x20) { lutBytes=n; lut20s.emplace_back(p, p+n); }
@@ -82,7 +86,22 @@ public:
     cmd(c);
     (c==0x10 ? oldPlane : newPlane).assign(size_t(height)*widthBytes,value);
   }
-  void waitBusy(const char*) { ++busyWaits; busyPolls=0; }
+  enum class WaitResult { Complete, Missing, Stuck };
+  WaitResult result = WaitResult::Complete;
+  unsigned duration=0, reads=0;
+  uint8_t sample=0;
+  void readHalfDuplex(uint8_t c, uint8_t* p, size_t n) {
+    assert(command==0x80 && c==0x81 && n==1);
+    ++reads;
+    *p=sample;
+  }
+  void waitBusy(const char*) { fakeMillis()+=duration; }
+  WaitResult waitActiveLow(const char* tag, uint16_t missing, uint16_t timeout) {
+    ++busyWaits;
+    busyPolls=0;
+    fakeMillis()+=result==WaitResult::Missing ? missing : duration;
+    return result;
+  }
   // BUSY reads asserted for this many polls after each refresh command.
   unsigned busyPollsPerRefresh=0, busyWaits=0;
   mutable unsigned busyPolls=0;
@@ -110,10 +129,28 @@ inline void* heap_caps_malloc(size_t n, int) {
   return malloc(n);
 }
 """)
-    # Auto-measure stand-in: what the controller read on a bench unit.
+    # Auto-measure stand-in: three recorded readings whose median is what the
+    # controller read on a bench unit; each refresh records one more.
     (root / "UcVcomFake.cpp").write_text("""#include "driver/UcVcom.h"
 namespace freeink {
-uint8_t ucMeasuredVcomDc(EpdBus&, uint8_t) { return 0x3c; }
+unsigned vcomRecords = 0, sampleIndex = 0, failAt = 0, saves = 0;
+bool saveOk = true;
+bool ucvcom::measureA4(EpdBus&, uint8_t& value, bool manual) {
+  if (!manual) { value=0x3c; return true; }
+  const auto window=A4_WINDOW;
+  constexpr uint8_t samples[] = {0x45, 0x43, 0x44};
+  value = samples[sampleIndex++];
+  return sampleIndex != failAt && validReading(value, 10260, window);
+}
+bool ucvcom::saveCalibration(const uint8_t (&values)[3]) {
+  ++saves;
+  return saveOk && values[0] == 0x44 && values[1] == 0x43 && values[2] == 0x45;
+}
+uint8_t ucVcomFromHistory(uint8_t) { return 0x3c; }
+bool ucvcom::record(uint8_t) {
+  ++vcomRecords;
+  return true;
+}
 }
 """)
     exe = root / "test_uc8279c_a4"
@@ -122,3 +159,7 @@ uint8_t ucMeasuredVcomDc(EpdBus&, uint8_t) { return 0x3c; }
                     str(root / "driver/Uc8279cA4Driver.cpp"), str(root / "UcVcomFake.cpp"), "-o", str(exe)], check=True)
     for failed_buffer in (1, 2):
         subprocess.run([str(exe), str(failed_buffer)], check=True)
+    shutil.copy2(HERE / "a4_nvs.h", root / "nvs.h")
+    subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-Wall", "-I"+str(root),
+                    str(HERE / "test_a4_vcom.cpp"), str(root / "driver/UcVcom.cpp"), "-o", str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)

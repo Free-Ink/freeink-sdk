@@ -161,6 +161,10 @@ class EpdBus {
   void waitBusy(const char* tag = nullptr);
   void waitBusy(BusyPolarity p, const char* tag = nullptr);
 
+  // Active-low commands with a known runtime when the BUSY line never asserts.
+  enum class WaitResult : uint8_t { Complete, Missing, Stuck };
+  WaitResult waitActiveLow(const char* tag, uint16_t missingMs, uint16_t timeoutMs);
+
   // Like waitBusy(), but sleeps the calling task on a BUSY-edge interrupt and
   // wakes exactly on the completion edge instead of polling every 1 ms. For the
   // refresh-completion wait: it confirms the waveform is running (short bounded

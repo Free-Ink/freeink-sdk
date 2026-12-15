@@ -237,6 +237,35 @@ static void testGrayCleanupBaseline() {
 }
 #endif
 
+// The X4's AA gray pass keeps the VCOM the panel's OTP waveform loaded; the X4 Pro, on the same default
+// config and table, still writes the table's.
+static void testX4GrayKeepsPanelVcom() {
+  const auto board = BoardConfig::ACTIVE.board;
+  assert(ssd1677DefaultConfig().grayLut == lut_grayscale);
+  const auto page = frame(61);
+  for (const bool x4 : {true, false}) {
+    BoardConfig::ACTIVE.board = x4 ? BoardConfig::Board::XteinkX4 : BoardConfig::Board::XteinkX4Pro;
+    Ssd1677Driver d;
+    EpdBus bus;
+    d.begin(bus);
+    d.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    bus.clear();
+    d.displayGray(bus, page.data(), false, nullptr, false);
+    assert(lastPlane(bus, 0x32) == Bytes(lut_grayscale, lut_grayscale + 105));
+    assert(lastRegister(bus, 0x04) == lut_grayscale[106]);  // the voltage tail is still written
+    assert(lastRegister(bus, 0x22) == 0xCC);
+    const bool vcomWritten =
+        std::any_of(bus.writes.begin(), bus.writes.end(), [](const auto& w) { return w.command == 0x2C; });
+    assert(vcomWritten == !x4);
+    if (!x4) assert(lastRegister(bus, 0x2C) == lut_grayscale[109]);
+    // The absolute four-tone path keeps writing its table's VCOM on the X4 too.
+    bus.clear();
+    d.displayGray(bus, page.data(), false, nullptr, true);
+    assert(lastRegister(bus, 0x2C) == lut_factory_quality[109]);
+  }
+  BoardConfig::ACTIVE.board = board;
+}
+
 // A driver with no grayscale implementation must never advertise support.
 class BwOnlyDriver : public PanelDriver {
  public:
@@ -2096,6 +2125,7 @@ int main(int argc, char** argv) {
   testStream<Uc8179Driver>(true, 0);
   testStream<Uc8279X4Driver>(false, 120);
   testSsd();
+  testX4GrayKeepsPanelVcom();
   testAsyncFrame<Uc8179Driver>();
   testAsyncFrame<Uc8279X4Driver>();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE

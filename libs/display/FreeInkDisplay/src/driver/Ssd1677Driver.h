@@ -160,7 +160,13 @@ class Ssd1677Driver : public PanelDriver {
  private:
   // Uploads a 110-byte LUT; silentRow (0..4) has its ten phase-level bytes sent
   // as zero, so that code drives nothing.
-  void loadLut(EpdBus& bus, const unsigned char* data, int silentRow);
+  void loadLut(EpdBus& bus, const unsigned char* data, int silentRow, bool writeVcom = true);
+  // The X4's AA gray pass skips the stock table's VCOM byte and runs at the VCOM the last OTP waveform
+  // loaded. Measured on one X4 with a camera: a room-temperature FAST loads 0x10 (0x2D read back), the
+  // table writes 0x30, the value the 90 C waveform loads. At 0x30 the gray refresh added 1.6 camera grey
+  // levels to the previous page's ghost, at 0x10 0.6, and the AA tones looked the same. The X4 Pro and
+  // the X4 Classic use the same table; they are not measured and keep its VCOM.
+  bool grayKeepsPanelVcom() const;
   X4ProTextAa _textAa;
   const unsigned char* _textLut = nullptr;
   uint8_t* _piccoOld = nullptr;

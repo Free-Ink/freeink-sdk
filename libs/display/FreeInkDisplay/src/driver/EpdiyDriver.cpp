@@ -242,7 +242,8 @@ enum class Draw : uint8_t {
   TunedClean,   // one black/white clear cycle, then every pixel from white with the calibration table
   TunedCleanFromFront,  // one black/white clear cycle, then every pixel from white, except that a pixel
                         // turning white is cleared from its recorded level
-  Du,           // changed pixels driven straight to black/white: a few frames, grey lands as its nearest tone
+  Du,           // changed pixels driven straight to black/white, unchanged black and white topped up: a few
+                // frames, grey lands as its nearest tone
 };
 
 // Which pass a B/W request wants. `changed` counts 8-pixel groups of `total`;
@@ -364,7 +365,11 @@ bool drawFront(Draw how, const bool grayApprox = false) {
         return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       }
       case Draw::Du:
-        return epd_hl_update_screen(&g_hl, MODE_DU, temperature);
+        // Every pixel, so the short table's same-color top-ups reach the ones
+        // that did not change: each scanned frame darkens undriven white a
+        // little, most along the panel's edges, and the changed-pixels update
+        // left that to build up (measured on the Metalio E-Ink4-Plus, 12/2026).
+        return epd_hl_update_screen_full(&g_hl, MODE_DU, temperature);
       case Draw::Gc16Reinforced:
         // Only the trimmed table has gentle diagonals; retain differential fallback on allocation failure.
         return fast ? epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature)

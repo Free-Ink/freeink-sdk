@@ -62,7 +62,8 @@ static const EpdWaveform* my_waveform_tuned(){return &tunedWave;}
 static void epd_hl_waveform(void*,const EpdWaveform* wave){selected=wave;}
 static constexpr int MODE_GC16=0,MODE_DU=1;
 static EpdDrawError epd_hl_update_screen(void*,int mode,int){calls+='D';lastMode=mode;return drawError;}
-static EpdDrawError epd_hl_update_screen_full(void*,int mode,int){calls+='F';lastMode=mode;return drawError;}
+// DU runs through the every-pixel update too; 'D' marks it by its mode.
+static EpdDrawError epd_hl_update_screen_full(void*,int mode,int){calls+=mode==MODE_DU?'D':'F';lastMode=mode;return drawError;}
 static EpdDrawError epd_hl_update_screen_from_white(void*,int mode,int){assert(selected);calls+='R';lastMode=mode;return drawError;}
 static EpdDrawError epd_clear_once_checked(){calls+='C';return EPD_DRAW_SUCCESS;}
 static int epd_last_leading_skip(){return 0;}

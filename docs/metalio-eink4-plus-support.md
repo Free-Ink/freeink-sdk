@@ -109,7 +109,7 @@ libs/display/epdiy`.
 |---|---|
 | Full | GC16 on every pixel, unchanged ones included; the table drives a pixel that stays white or black through the other color and back, so no separate clear runs |
 | Half | Same as Full |
-| Fast | DU on changed pixels; a change over a quarter of the screen runs GC16 on the changed pixels, because DU leaves a ghost |
+| Fast | DU: changed pixels driven to black or white, and white that stays white topped up on every frame (each scanned frame darkens undriven white a little, most along the panel's edges); a change over a quarter of the screen runs GC16 on the changed pixels, because DU leaves a ghost |
 | Grayscale overlay | Two extra grey levels (EPDiy levels 3 and 5) written into the front buffer, drawn with GC16 on the changed pixels |
 | 16-level image | `displayGray16Image()`: small fast edits use DU, larger changes use the active gray table, and clean draws drive every pixel |
 

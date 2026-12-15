@@ -63,7 +63,7 @@ static int epd_ambient_temperature(){return 25;}
 static const EpdWaveform* my_waveform_fast(){return &fastWave;}
 static const EpdWaveform* my_waveform_short_du(){return &shortDWave;}
 static void epd_hl_waveform(Hl*,const EpdWaveform* wave){selected=wave;}
-static EpdDrawError epd_hl_update_screen_full(Hl*,int,int){assert(selected==&MY_WAVEFORM);calls+='D';return drawError;}
+static EpdDrawError epd_hl_update_screen_full(Hl*,int mode,int){if(mode==MODE_DU)lastMode=mode;else assert(selected==&MY_WAVEFORM);calls+='D';return drawError;}
 static EpdDrawError epd_hl_update_screen(Hl*,int mode,int){calls+='D';lastMode=mode;return drawError;}
 static EpdDrawError epd_hl_update_screen_from_white(Hl*,int,int){assert(selected==&MY_WAVEFORM);calls+='R';return drawError;}
 static EpdDrawError epd_clear_once_checked(){calls+='C';return clearError;}

@@ -1910,6 +1910,43 @@ void testListCanUseFullTitleWidthWithShortValue() {
   CHECK_EQ(fullWidthDraw.ops[2].rect.width, 424);
 }
 
+// A value too long for the row is the side that gives way: the label keeps its
+// own width, or half the row when it is long too.
+void testListLongValueGivesWayToLabel() {
+  ListItem item{};
+  item.label = "Username";
+  item.value = "a-very-long-user-name-that-cannot-fit-beside-its-label@a-long-mail-host.example.com";
+
+  ListProps props;
+  props.items = &item;
+  props.count = 1;
+  props.rowHeight = 48;
+  props.labelText.maxLines = 2;
+
+  DeviceContext device = makeDevice();
+  InputSnapshot input;
+  FakeDrawTarget draw;
+  InteractionBuffer<4> interactions;
+  Frame<4> frame(draw, device, input, interactions);
+  list(frame, Rect{0, 0, 480, 48}, props);
+
+  // Fill, value, then label. The label has its full single-line width and the
+  // value has the rest of the 464px band, less the gap.
+  const int16_t labelW = draw.measureText(0, item.label, props.labelText).width;
+  CHECK_EQ(draw.ops[2].rect.width, labelW);
+  CHECK_EQ(draw.ops[1].rect.width, 464 - 10 - labelW);
+  CHECK_EQ(draw.ops[1].rect.right(), 472);
+
+  // A long label and a long value share the band half and half.
+  item.label = "A label that is also far too long to fit beside the value on one line";
+  FakeDrawTarget bothLongDraw;
+  InteractionBuffer<4> bothLongInteractions;
+  Frame<4> bothLongFrame(bothLongDraw, device, input, bothLongInteractions);
+  list(bothLongFrame, Rect{0, 0, 480, 48}, props);
+  CHECK_EQ(bothLongDraw.ops[1].rect.width, 464 - 10 - 232);
+  CHECK_EQ(bothLongDraw.ops[2].rect.width, 232);
+}
+
 // RTL mirrors list()'s row layout: icon and label move to the trailing
 // (right) edge, value/toggle move to the leading (left) edge. Verifies both
 // halves of the swap against the same single-row fixture in one pass.
@@ -6252,6 +6289,7 @@ int main() {
   testListNavScrollsClippedListWithinRowEstimate();
   testListNavFittingListKeepsFullWidthTouchRects();
   testListCanUseFullTitleWidthWithShortValue();
+  testListLongValueGivesWayToLabel();
   testListRtlMirrorsIconAndValueSides();
   testListRtlMirrorsToggleSide();
   testListValueIconSlot();

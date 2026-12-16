@@ -187,6 +187,7 @@ PanelGeometry Ssd2677Driver::geometry() const {
 }
 
 void Ssd2677Driver::initPanel(EpdBus& bus) {
+  settlePower(bus);
   if (isSticky()) {
     // Stock reset: RST low 20 ms, then 10 ms before talking to the panel.
     const int8_t rst = bus.pins().rst;
@@ -296,6 +297,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     // (the sleep screen after a wake), not the white the old plane is seeded
     // with. Clean to white first, with every pixel taken as black so each one
     // gets the white drive; the paint below then starts from white.
+    settlePower(bus);
     sendWhiteClear(bus, size);
     refreshWith(bus, lut_picco_se0400_full, true);
     memset(_old, 0xFF, size);
@@ -335,6 +337,7 @@ void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo
   const PanelGeometry g = geometry();
   // Picco reads one contiguous span; Sticky reads one row at a time, bottom first.
   const uint32_t spanSize = isSticky() ? g.widthBytes : g.bufferSize;
+  settlePower(bus);
   bus.cmd(CMD_DATA);
   auto txn = bus.beginTxn();
   uint32_t filled = 0;
@@ -345,7 +348,20 @@ void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo
   if (filled) txn.writeBytes(packedChunk, 2 * filled);
 }
 
+// Waits out a power command that was sent without waiting. Every path that
+// talks to the panel passes through here first.
+void Ssd2677Driver::settlePower(EpdBus& bus) {
+  if (!_powerSettling) return;
+  _powerSettling = false;
+  // BUSY needs a moment to assert after the command. Once it has had that, an
+  // idle line means the command finished; waitBusy would spend 100 ms looking
+  // for an assertion that already came and went.
+  while (millis() - _powerCommandMs < 10) delay(1);
+  if (bus.isBusy()) bus.waitBusy(" SSD2677 power settle");
+}
+
 void Ssd2677Driver::powerOffBetweenFrames(EpdBus& bus) {
+  settlePower(bus);
   if (_needsPowerOn) return;
   bus.cmd(CMD_POWER_OFF);
   bus.data(0x00);
@@ -353,15 +369,33 @@ void Ssd2677Driver::powerOffBetweenFrames(EpdBus& bus) {
   _needsPowerOn = true;
 }
 
-void Ssd2677Driver::powerOn(EpdBus& bus) {
+// Sends power-off and returns; the next panel access waits for it.
+void Ssd2677Driver::powerOffLater(EpdBus& bus) {
+  settlePower(bus);
+  if (_needsPowerOn) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.data(0x00);
+  _powerCommandMs = millis();
+  _powerSettling = true;
+  _needsPowerOn = true;
+}
+
+void Ssd2677Driver::powerOn(EpdBus& bus, bool wait) {
+  settlePower(bus);
   if (_needsPowerOn) {
     bus.cmd(CMD_POWER_ON);
-    bus.waitBusy(" SSD2677 power on");
+    if (wait) {
+      bus.waitBusy(" SSD2677 power on");
+    } else {
+      _powerCommandMs = millis();
+      _powerSettling = true;
+    }
     _needsPowerOn = false;
   }
 }
 
 void Ssd2677Driver::startRefresh(EpdBus& bus, const unsigned char* lut) {
+  settlePower(bus);
   if (lut) {
     bus.cmd(CMD_LUT);
     bus.data(lut, LUT_LEN);
@@ -400,6 +434,8 @@ void Ssd2677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode
     if (fallback != RefreshMode::Fast || _needsInitialFull) display(bus, fb, nullptr, fallback, false);
     _absoluteGray = false;
     _textAa.begin(fb);
+    // The Picco's power-on runs while the caller renders the gray planes.
+    if (!isSticky()) powerOn(bus, /*wait=*/false);
     return;
   }
   _textAa.invalidate();
@@ -469,7 +505,12 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
   (void)lut;
   (void)factoryMode;
   if (_textAa.active()) {
-    if (!_textAa.compose()) { _textAa.invalidate(); _needsInitialFull = true; return; }
+    if (!_textAa.compose()) {
+      _textAa.invalidate();
+      _needsInitialFull = true;
+      if (!isSticky()) powerOffLater(bus);  // beginGrayscale started the power-on
+      return;
+    }
     // Text codes: white plane in the high bit, gray / driven-white plane in the low bit.
     // Sticky: a latched OTP waveform is cleared by reset + init before a RAM
     // table runs, as for its overlay AA. The Picco powers on before the upload.
@@ -492,7 +533,9 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
       return;
     }
     if (isSticky()) _latchedWaveform = LATCH_REINIT;
-    powerOffBetweenFrames(bus);  // stock reader pages power off
+    // Stock reader pages power off. The Picco does not wait for it here.
+    if (isSticky()) powerOffBetweenFrames(bus);
+    else powerOffLater(bus);
     // B/W history: the page's base, with its gray pixels flagged so the next
     // B/W frame drives each of them to its target.
     const uint32_t size = geometry().bufferSize;

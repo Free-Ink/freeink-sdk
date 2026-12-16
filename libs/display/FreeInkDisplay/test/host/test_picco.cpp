@@ -467,7 +467,8 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   s.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
   s.copyGrayscaleLsb(bus, lsb.data());
   s.copyGrayscaleMsb(bus, msb.data());
-  assert(bus.writes.empty());  // nothing presented before the combined pass
+  // Nothing is presented before the combined pass; only the power-on has started.
+  assert(bus.writes.size() == 1 && bus.writes[0].command == 0x04 && bus.waits == 0);
   bool waited = false;
   bus.onRefreshWait = [&] {
     assert(bus.writes.back().command == 0x12);
@@ -529,7 +530,9 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   s.copyGrayscaleMsb(bus, msb.data());
   bus.clear();
   unsigned busyReads = 0;
-  bus.readBusy = [&] { return busyReads++ == 0; };
+  // The first read belongs to the power-on that beginGrayscale started; the
+  // second is the refresh's own pulse.
+  bus.readBusy = [&] { return busyReads++ == 1; };
   bus.onRefreshWait = [] { assert(false && "BUSY pulse already completed"); };
   s.displayGray(bus, base.data(), false, nullptr, false);
   assert(s._textAa.onPanel() && s._needsPowerOn);

@@ -827,7 +827,7 @@ int main(int argc, char** argv) {
     s.displayGray(bus, newFb.data(), false, nullptr, false);
     for (const auto& w : bus.writes)
       if (w.command == 0x20) lut = &w.bytes;
-    assert(*lut == Bytes(lut_picco_se0400_gray, lut_picco_se0400_gray + 535));
+    assert(*lut == Bytes(lut_picco_se0400_gray_reader, lut_picco_se0400_gray_reader + 535));
     assert(lastRegister(bus, 0x02) == 0 && s._needsPowerOn);
     const auto old = Bytes(s._old, s._old + 48000);
     bus.clear();

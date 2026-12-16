@@ -668,12 +668,16 @@ struct SdmmcPins {
 // The I2C fuel-gauge silicon a board carries. Each type has its own register map and
 // init, so BatteryMonitor dispatches on it. Bq27220: TI command registers, no profile
 // upload (LilyGo/X3). Cw2017: CellWise gauge that needs an 80-byte BATINFO battery
-// profile loaded before it reports a valid SoC (Xteink X4 Pro). Cw2015: CellWise gauge
-// with a 64-byte BATINFO profile; probed at runtime, and the board's ADC pin is used
-// when it does not answer (EEGO A4).
+// profile loaded before it reports a valid SoC (Xteink X4 Pro and X4 Classic; which
+// profile: Cw2017Cell). Cw2015: CellWise gauge with a 64-byte BATINFO profile; probed at
+// runtime, and the board's ADC pin is used when it does not answer (EEGO A4).
 // Axp2101: not a gauge chip but a PMIC whose fuel-gauge block reports SoC directly
 // (Waveshare ESP32-S3-ePaper-3.97). Its registers live in Axp2101.h.
 enum class GaugeType : uint8_t { Bq27220, Cw2017, Axp2101, Cw2015 };
+
+// The battery a CW2017 measures. The gauge works out its SoC from the 80-byte BATINFO
+// profile of that battery, so the wrong one gives a plausible but wrong percentage.
+enum class Cw2017Cell : uint8_t { X4Pro, X4Classic };
 
 // The I2C charger IC at batteryGauge.chargerAddr. All report CHRG_STAT in bits
 // [4:3] of a status register (BQ25896 REG0B, SGM41562 and AW32001 REG08); SGM41562
@@ -704,6 +708,7 @@ struct BatteryGaugeConfig {
   // BQ27220 cell capacity for BatteryMonitor::loadDesignCapacity(); 0 = leave it alone.
   uint16_t designCapacityMah = 0;
   ChargerType chargerType = ChargerType::Bq25896;  // register map for chargerAddr
+  Cw2017Cell cw2017Cell = Cw2017Cell::X4Pro;       // which profile a Cw2017 gets; other gauges ignore it
 };
 
 struct InputPins {
@@ -2363,8 +2368,9 @@ constexpr BoardProfile XTEINK_X4_CLASSIC = {
     // Native SDMMC 1-bit: CLK=41 CMD=42 DAT0=40, slot 1. D1/D2/D3 are unused.
     // Its GPIO6 gate is carried by sd.powerEnable above.
     {41, 42, 40, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 1},
-    // CW2017 fuel gauge at I2C 0x63 on the shared bus SDA39/SCL38 400 kHz (same as X4 Pro).
-    {39, 38, 400000, 0x63, 0, 0, GaugeType::Cw2017},
+    // CW2017 fuel gauge at I2C 0x63 on the shared bus SDA39/SCL38 400 kHz (same as X4 Pro),
+    // with a battery profile of its own.
+    {39, 38, 400000, 0x63, 0, 0, GaugeType::Cw2017, 0, ChargerType::Bq25896, Cw2017Cell::X4Classic},
     NO_MIC,
     // Shared I2C bus SDA39/SCL38 @400k: BM8563 RTC (PCF8563-compatible) @0x51, plus a
     // QMI8658 6-axis IMU @0x6B (RE-confirmed: WHO_AM_I reg0==0x05, CTRL1/2/3/7 init on

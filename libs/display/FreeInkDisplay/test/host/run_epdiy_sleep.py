@@ -25,7 +25,7 @@ enum class RefreshMode {Full,Half,Fast};
 static int MY_WAVEFORM,fastWave,shortDWave;
 static int lastMode;
 static bool g_started=true,g_glassMatchesFront=true,g_resyncPending,g_deepInk,g_builtinInk,powerGood=true;
-static bool g_firstFrameAllPixels,g_grayApprox,g_tuned;
+static bool g_firstFrameAllPixels,g_glassFromBeforeBoot,g_grayApprox,g_tuned;
 constexpr uint32_t kLargeChangeDivisor = 4;
 static std::string calls;
 static const EpdWaveform* selected;

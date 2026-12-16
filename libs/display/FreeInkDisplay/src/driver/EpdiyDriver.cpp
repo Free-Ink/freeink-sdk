@@ -46,6 +46,9 @@ bool g_resyncPending = false;
 // pixels that stay white. So the first frame after begin() drives every pixel
 // whatever the wake reason; skipInitialResync() does not cancel it.
 bool g_firstFrameAllPixels = false;
+// True from begin() until a frame succeeds: the glass holds a frame this boot
+// did not draw.
+bool g_glassFromBeforeBoot = false;
 // False after a failed draw: the glass then differs from the front buffer, so
 // an unchanged next frame must still be drawn.
 bool g_glassMatchesFront = false;
@@ -340,11 +343,32 @@ bool drawFront(Draw how, const bool grayApprox = false) {
     waveform = my_waveform_tuned();
 #endif
   epd_hl_waveform(&g_hl, waveform);
+  // Drive every pixel to white with the full GC16 table, keeping the frame.
+  const auto whitePass = [&]() -> enum EpdDrawError {
+    const uint32_t n = static_cast<uint32_t>(epd_width()) * epd_height() / 2;
+    uint8_t* frame = static_cast<uint8_t*>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM));
+    if (!frame) return EPD_DRAW_SUCCESS;
+    memcpy(frame, g_hl.front_fb, n);
+    memset(g_hl.front_fb, 0xFF, n);
+    epd_hl_waveform(&g_hl, &MY_WAVEFORM);
+    const enum EpdDrawError err = epd_hl_update_screen_from_white(&g_hl, MODE_GC16, temperature);
+    epd_hl_waveform(&g_hl, waveform);
+    memcpy(g_hl.front_fb, frame, n);
+    heap_caps_free(frame);
+    return err;
+  };
   const auto run = [&]() -> enum EpdDrawError {
     switch (how) {
       case Draw::Tuned:
         return epd_hl_update_screen_full(&g_hl, MODE_GC16, temperature);
       case Draw::TunedClean: {
+        // The frame from before the boot (the sleep cover) showed through a
+        // clear cycle alone (Metalio E-Ink4-Plus, 12/2026), so it gets the
+        // full table's white pass first, as a boot through the splash does.
+        if (g_glassFromBeforeBoot) {
+          const enum EpdDrawError whiteErr = whitePass();
+          if (whiteErr != EPD_DRAW_SUCCESS) return whiteErr;
+        }
         const enum EpdDrawError cleared = epd_clear_once_checked();
         return cleared == EPD_DRAW_SUCCESS ? epd_hl_update_screen_from_white(&g_hl, MODE_GC16, temperature) : cleared;
       }
@@ -379,16 +403,8 @@ bool drawFront(Draw how, const bool grayApprox = false) {
       case Draw::Gc16Clean: {
         // Drive every pixel to white with the full GC16 table first, as the
         // boot splash does, then draw the frame from white.
-        const uint32_t n = static_cast<uint32_t>(epd_width()) * epd_height() / 2;
-        uint8_t* frame = static_cast<uint8_t*>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM));
-        if (frame) {
-          memcpy(frame, g_hl.front_fb, n);
-          memset(g_hl.front_fb, 0xFF, n);
-          const enum EpdDrawError whiteErr = epd_hl_update_screen_from_white(&g_hl, MODE_GC16, temperature);
-          memcpy(g_hl.front_fb, frame, n);
-          heap_caps_free(frame);
-          if (whiteErr != EPD_DRAW_SUCCESS) return whiteErr;
-        }
+        const enum EpdDrawError whiteErr = whitePass();
+        if (whiteErr != EPD_DRAW_SUCCESS) return whiteErr;
         return epd_hl_update_screen_from_white(&g_hl, MODE_GC16, temperature);
       }
     }
@@ -427,6 +443,7 @@ bool drawFront(Draw how, const bool grayApprox = false) {
   if (err == EPD_DRAW_SUCCESS) g_grayApprox = how == Draw::Du && grayApprox;
   if (g_grayApprox) g_glassMatchesFront = false;
   if (err == EPD_DRAW_SUCCESS) {
+    g_glassFromBeforeBoot = false;
     g_deepInk = how == Draw::Gc16All || how == Draw::Gc16Clean;
     g_builtinInk = how == Draw::Gc16All || how == Draw::Gc16Clean || how == Draw::Gc16Reinforced;
   }
@@ -552,6 +569,7 @@ void EpdiyDriver::begin(EpdBus& bus) {
   epd_hl_set_all_white(&g_hl);
   if (!ensurePassTask()) LOG_ERR(TAG, "pass task unavailable; refreshes stay blocking");
   g_firstFrameAllPixels = true;
+  g_glassFromBeforeBoot = true;
 }
 
 void EpdiyDriver::requestResync(uint8_t settlePasses) {

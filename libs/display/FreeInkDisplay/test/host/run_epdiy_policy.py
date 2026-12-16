@@ -30,7 +30,7 @@ static int MY_WAVEFORM,fastWave,shortDWave,tunedWave;
 static std::string calls;
 static const EpdWaveform* selected;
 static int lastMode;  // MODE_GC16 / MODE_DU of the last panel call
-static bool g_started=true,g_basePending,g_resyncPending,g_firstFrameAllPixels,g_glassMatchesFront=true,g_grayApprox;
+static bool g_started=true,g_basePending,g_resyncPending,g_firstFrameAllPixels,g_glassFromBeforeBoot,g_glassMatchesFront=true,g_grayApprox;
 static unsigned changed;
 static uint32_t expandFrame(const uint8_t*) {return changed;}
 enum EpdDrawError {EPD_DRAW_SUCCESS=0, EPD_DRAW_EMPTY_LINE_QUEUE=1, FAILED=2};
@@ -200,6 +200,9 @@ int main() {
  // once, then from white), not the built-in wave.
  g_firstFrameAllPixels=true;calls.clear();
  assert(driver.displayGray16Image(bus,direct,true,true) && calls=="CR" && !g_firstFrameAllPixels);
+ // The frame from before the boot gets the full table's white pass ahead of the clear cycle.
+ g_firstFrameAllPixels=g_glassFromBeforeBoot=true;calls.clear();
+ assert(driver.displayGray16Image(bus,direct,true,true) && calls=="RCR" && !g_glassFromBeforeBoot);
  // A completed pass and a late worker each contribute exactly one completion.
  semTokens=0;g_passTask=(void*)1;g_passInFlight=false;
  clear();changed=1;

@@ -482,7 +482,8 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   for (const auto& w : bus.writes) {
     refreshes += w.command == 0x12;
     if (w.command == 0x10) packed = &w.bytes;
-    if (w.command == 0x20) assert(w.bytes == Bytes(lut_picco_se0400_text, lut_picco_se0400_text + 535));
+    if (w.command == 0x20)
+      assert(w.bytes == Bytes(lut_picco_se0400_text_early_gray, lut_picco_se0400_text_early_gray + 535));
   }
   // 3 px black (00), 2 px gray (01), 3 px white (11); then all white.
   assert(refreshes == 1 && packed && (*packed)[0] == 0x01 && (*packed)[1] == 0x7F && (*packed)[2] == 0xFF);
@@ -681,10 +682,12 @@ int main(int argc, char** argv) {
       return 0;
     }
     // Stock reader table: 24-frame drives, 1-frame top-ups. Text table: black, gray, held white, white.
-    const int stockDose[] = {1, -24, 24, -1}, textDose[] = {24, 15, -1, -24};
+    // The Picco's own text table moves only the gray row: 6 frames black, 1 white.
+    const int stockDose[] = {1, -24, 24, -1}, textDose[] = {24, 15, -1, -24}, earlyGrayDose[] = {24, 5, -1, -24};
     for (unsigned t = 0; t < 4; ++t) {
       assert(ssd2677LutDose(lut_picco_se0400_fast, t + 1) == stockDose[t]);
       assert(ssd2677LutDose(lut_picco_se0400_text, t + 1) == textDose[t]);
+      assert(ssd2677LutDose(lut_picco_se0400_text_early_gray, t + 1) == earlyGrayDose[t]);
     }
     // Picco's final init command has no per-command wait: keep the final
     // completion wait as well as the reset wait.

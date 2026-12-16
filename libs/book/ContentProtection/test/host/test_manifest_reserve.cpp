@@ -1,3 +1,6 @@
+#include <stdlib.h>
+#include <string.h>
+
 #include <algorithm>
 #include <cstdlib>
 #include <memory>
@@ -152,7 +155,9 @@ void verifyContentStreams() {
 }
 }  // namespace
 
-// Inject failures into parser probes without adding a production test interface.
+// Inject failures into parser probes without adding a production test interface. The C headers
+// ProtectedBook.cpp includes are included at the top: libstdc++'s <stdlib.h>, reached first under this
+// macro, would declare 'using std::manifestTestMalloc'.
 #define malloc manifestTestMalloc
 #include "../../src/ProtectedBook.cpp"
 #undef malloc

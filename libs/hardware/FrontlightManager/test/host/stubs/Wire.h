@@ -12,7 +12,7 @@ struct WireStub {
   int failRegister = -1;
   bool present = true;
   WireStub() { regs[0] = 0x80; }
-  void begin(int, int, uint32_t) {}
+  bool begin(int, int, uint32_t) { return true; }
   void setTimeOut(unsigned) {}
   void beginTransmission(uint8_t addr) {
     address = addr;

@@ -102,6 +102,29 @@ class FreeInkDisplay {
   uint16_t getDisplayWidthBytes() const { return displayWidthBytes; }
   uint32_t getBufferSize() const { return bufferSize; }
 
+  // Absolute 16-level image: `levels` is 4 bpp, 0 = white .. 15 = darkest, two
+  // pixels per byte (high nibble = left pixel), panel-native rows
+  // (getDisplayWidth() / 2 bytes each). The framebuffer is not used. `fast`
+  // asks for less than a full redraw; what that is depends on the panel.
+  // Under setInverted(true) the panel shows the complement of each level.
+  // False when the panel does not take 16-level images. Implemented by the
+  // EPDiy driver and checked on the Metalio E-Ink4-Plus only.
+  // FREEINK_HAS_GRAY16 lets a consumer test for these two calls.
+#define FREEINK_HAS_GRAY16 1
+  bool supportsGray16Image() const;
+  bool displayGray16Image(const uint8_t* levels, bool turnOffScreen = true, bool fast = false);
+  // Deferred variant: like displayBufferAsync(), the refresh is fired and
+  // waited out by the next waitRefreshComplete()/display call. Drivers that
+  // consume the image before returning need no framebuffer-intact window, so
+  // the caller may rebuild the image buffer immediately.
+  bool displayGray16ImageAsync(const uint8_t* levels, bool turnOffScreen = true, bool fast = false);
+  // Calibration hooks: three numbers per level (0 = white .. 15 = darkest),
+  // 16 rows, whose meaning is the panel driver's. setGray16Levels(nullptr)
+  // returns to the built-in levels; getGray16Levels() reads the ones in use,
+  // or the driver's starting point. False when the driver has no such tuning.
+  bool setGray16Levels(const uint8_t (*paths)[3]);
+  bool getGray16Levels(uint8_t (*paths)[3]) const;
+
   // Frame buffer operations
   void clearScreen(uint8_t color = 0xFF) const;
   void drawImage(const uint8_t* imageData, uint16_t x, uint16_t y, uint16_t w, uint16_t h,
@@ -200,6 +223,13 @@ class FreeInkDisplay {
   // can skip overlap scaffolding (e.g. whole-plane grayscale buffers) when
   // there is nothing to overlap.
   bool supportsAsyncRefresh() const;
+  // True when the driver can defer and redraw-safe storage is available or
+  // can be allocated in PSRAM. Allocation can still fail at submission.
+#if defined(EINK_DISPLAY_SINGLE_BUFFER_MODE) && !FREEINK_FB_PSRAM
+  constexpr bool supportsAsyncShadowRefresh() const { return false; }
+#else
+  bool supportsAsyncShadowRefresh() const;
+#endif
   // End-of-frame idle power policy, currently Picco only. Call under the same
   // bus/render lock as drawing, after ALL grayscale uploads and cleanup.
   // Completes pending refreshes, then powers down analog circuitry, not RAM.
@@ -305,6 +335,9 @@ class FreeInkDisplay {
   // Physical-pixel rectangle; restore=true removes the overlay from the retained gray image.
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore = false);
   void skipInitialResync();
+  // The glass shows this B/W frame, e.g. an image left on the panel before a
+  // reboot (see PanelDriver::setGlassFrame).
+  void setGlassFrame(const uint8_t* bwBuffer);
   void beginDisplayWork();
   void abortPostRefresh();
   bool postRefreshAborted() const;

@@ -462,6 +462,15 @@ FreeInkUI draws through a `DrawTarget` — an interface of primitives (`fill`,
   bit is white and a clear bit is black ink. After a frame, push the buffer with
   the display's normal refresh call.
 
+  **16-level panels.** (Covered by host tests only; this path has not been run
+  on a device.) On a display whose `supportsGray16Image()` is true,
+  build with `-DFREEINK_UI_GRAY16=1` and the target can also draw into a 4-bpp
+  frame in `displayGray16Image()`'s layout: gray paints become a flat level and
+  anti-aliased glyphs (4-bpp fonts and runtime TTF glyphs) blend their coverage
+  over what is under them, instead of both being dithered. Attach the buffer with `target.setGray16(frame)`,
+  render the screen, and pass the buffer to `displayGray16Image()`.
+  Call `target.setGray16(nullptr)` before releasing the buffer.
+
 - **`GfxRendererTarget` (`FreeInkUIGfxRenderer.h`) — optional.** An adapter for
   firmwares that already provide CrossPoint's `GfxRenderer` (its fonts, bidi,
   truncation, dithering). It compiles **only** where `<GfxRenderer.h>` is on the
@@ -765,6 +774,13 @@ clearance below so the highlight stays centered. Firmware can tune this geometry
 4px label gap; the digit offset is -6px for `KeyboardProps` and -4px for
 `QwertyKeyboardProps`.
 Negative padding or gap values are treated as zero.
+
+The interaction buffer's `setFlash()` briefly highlights the tapped key
+(focused-style dither by default). Panels whose fast refresh paths cannot
+converge gray ink can pass `std::true_type{}` as the fourth argument to
+`keyboard()`. The flash paints a solid black square with the key's label or icon drawn white over it, so a flash cycle
+only ever drives black/white pixels. Custom components can find the
+flashing element with `Frame::isFlashing(action, value)`.
 
 The keyboard is stateless like every component: Shift and mode ("?123"/"ABC")
 keys only report their actions. With `symbols` set, `shifted` selects the

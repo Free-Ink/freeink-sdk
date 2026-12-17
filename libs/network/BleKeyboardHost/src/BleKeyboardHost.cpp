@@ -24,6 +24,11 @@ BleKeyboardHost& BleKeyboardHost::getInstance() {
 
 #include <NimBLEDevice.h>
 #include <Preferences.h>
+#ifdef USING_NIMBLE_ARDUINO_HEADERS
+#include "nimble/porting/nimble/include/nimble/nimble_port.h"
+#else
+#include "nimble/nimble_port.h"
+#endif
 
 #include <atomic>
 #include <cstring>
@@ -55,10 +60,36 @@ constexpr uint32_t kTeardownConnectWaitMs = kConnectTimeoutMs + 500;
 constexpr uint32_t kMaxTeardownTimeoutMs = 2000;
 constexpr uint32_t kTeardownPollMs = 10;
 constexpr size_t kScanDebugPayloadMax = 31;
+constexpr uint32_t kStopScanWaitMs = 2000;
 
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 
 NimBLEClient* g_client = nullptr;
+
+// Scans stop on the NimBLE host task. The host task adds each queued advertising
+// report to the scan's result list without a lock, so a stop from another task,
+// which clears that list, freed a device twice while reports were still arriving
+// (Metalio Plus, ESP32-S31, a dozen advertisers nearby). Queued in order with the
+// reports, the stop runs after them. g_stopScanQueued: posted and not yet run.
+ble_npl_event g_stopScanEvent;
+bool g_stopScanEventInitialized = false;
+std::atomic<bool> g_stopScanQueued{false};
+
+void stopScanEvent(ble_npl_event*) {
+  NimBLEDevice::getScan()->stop();
+  g_stopScanQueued.store(false);
+}
+
+// Stops the scan on the host task and waits for it. Not for the host task itself.
+bool stopScanOnHostTask(uint32_t timeoutMs = kStopScanWaitMs) {
+  if (!g_stopScanQueued.exchange(true)) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &g_stopScanEvent);
+  const uint32_t start = millis();
+  while (g_stopScanQueued.load()) {
+    if (millis() - start >= timeoutMs) return false;
+    vTaskDelay(1);
+  }
+  return true;
+}
 
 // Connection task: connect() stores a target and notifies it; it runs the
 // blocking connect+pair+discover sequence off the main and NimBLE host tasks.
@@ -448,7 +479,10 @@ void doConnect(const char* addrStr, uint8_t type) {
     self().onConnectFailed("BLE client unavailable");
     return;
   }
-  NimBLEDevice::getScan()->stop();
+  if (!stopScanOnHostTask()) {
+    self().onConnectFailed("Scan stop timed out");
+    return;
+  }
   NimBLEAddress addr(std::string(addrStr), type);
   g_disconnectObserved.store(false);
   if (!g_client->connect(addr)) {
@@ -699,6 +733,8 @@ bool BleKeyboardHost::begin(const char* hostName) {
   g_client->setClientCallbacks(&g_clientCb, false);
 
   xTaskCreate(connTaskFn, "ble-conn", 4096, nullptr, 3, &g_connTask);
+  ble_npl_event_init(&g_stopScanEvent, stopScanEvent, nullptr);
+  g_stopScanEventInitialized = true;
   begun_ = true;
 #if FREEINK_BLE_HID_SCAN_DEBUG
   Serial.println("[BleHid] begin: ok");
@@ -725,7 +761,7 @@ bool BleKeyboardHost::end(uint32_t timeoutMs) {
     g_teardownPending.store(true);
     begun_ = false;
     NimBLEScan* scan = NimBLEDevice::getScan();
-    if (scan && scan->isScanning()) scan->stop();
+    if (scan && scan->isScanning() && !stopScanOnHostTask(budgetMs)) return false;
   }
 
   // If the connection task is inside a connect, pairing or GATT wait, do not
@@ -755,6 +791,13 @@ bool BleKeyboardHost::end(uint32_t timeoutMs) {
     }
     NimBLEDevice::deleteClient(g_client);
     g_client = nullptr;
+  }
+
+  // A timed-out stop still owns its event until the host handles it.
+  if (g_stopScanQueued.load()) return false;
+  if (g_stopScanEventInitialized) {
+    ble_npl_event_deinit(&g_stopScanEvent);
+    g_stopScanEventInitialized = false;
   }
 
   // Free the NimBLE host + BT controller memory back to the heap. Bonds live in
@@ -917,8 +960,7 @@ void BleKeyboardHost::stopScan() {
   Serial.printf("[BleHid] scan stop: wasScanning=%d devices=%u\n", NimBLEDevice::getScan()->isScanning() ? 1 : 0,
                 deviceCount_);
 #endif
-  NimBLEDevice::getScan()->stop();
-  scanning_ = false;
+  if (stopScanOnHostTask()) scanning_ = false;
 }
 
 const DiscoveredDevice& BleKeyboardHost::device(uint8_t i) const {

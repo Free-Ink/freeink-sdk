@@ -1897,6 +1897,55 @@ static void testTextAaAllocationFailure() {
   if constexpr (!std::is_same_v<Driver, Ssd1677Driver>) free(d._grayBase);
 }
 
+// A 16-level image reaches only a driver that takes one, and not while inverted.
+static void testGray16Image() {
+  struct Gray16Driver : Ssd1677Driver {
+    int draws = 0;
+    const uint8_t* levels = nullptr;
+    bool turnOff = false, fast = false, captureFirst = false;
+    uint8_t first = 0;
+    bool supportsGray16Image() const override { return true; }
+    bool displayGray16Image(EpdBus&, const uint8_t* l, bool off, bool f, bool inverted) override {
+      ++draws;
+      levels = l;
+      if (captureFirst) first = l[0] ^ (inverted ? 0xFF : 0);
+      turnOff = off;
+      fast = f;
+      return true;
+    }
+  };
+  const uint8_t image[4] = {};
+  {
+    Ssd1677Driver plain;
+    FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+    display._driver = &plain;
+    display.begin();
+    assert(!display.supportsGray16Image() && !display.displayGray16Image(image));
+    uint8_t paths[16][3] = {};
+    assert(!display.setGray16Levels(paths) && !display.getGray16Levels(paths));
+  }
+  Gray16Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  assert(display.supportsGray16Image());
+  assert(!display.displayGray16Image(nullptr) && driver.draws == 0);
+  assert(display.displayGray16Image(image) && driver.levels == image && driver.turnOff && !driver.fast);
+  assert(display.displayGray16Image(image, false, true) && !driver.turnOff && driver.fast && driver.draws == 2);
+  // Inverted output: levels reach the driver complemented, every pixel is
+  // driven on the first frame after the change, and the caller's image is restored.
+  const size_t imageBytes = static_cast<size_t>(display.getDisplayWidth() / 2) * display.getDisplayHeight();
+  std::vector<uint8_t> big(imageBytes, 0x1E);
+  driver.captureFirst = true;
+  display.setInverted(true);
+  assert(display.supportsGray16Image());
+  assert(display.displayGray16Image(big.data(), true, true) && driver.draws == 3);
+  assert(driver.first == 0xE1 && !driver.fast && big[0] == 0x1E && big[imageBytes - 1] == 0x1E);
+  assert(display.displayGray16Image(big.data(), true, true) && driver.fast && driver.first == 0xE1);
+  display.setInverted(false);
+  assert(display.displayGray16Image(big.data(), true, true) && driver.first == 0x1E && !driver.fast);
+}
+
 // Stock 26120701's text-page VCOM_DC from the panel's default.
 namespace freeink {
 extern uint8_t vcomHistory;
@@ -2032,6 +2081,7 @@ int main(int argc, char** argv) {
     std::puts("Sticky absolute capability, activation, power-down and B/W recovery passed");
     return 0;
   }
+  testGray16Image();
   testTextVcom();
   testTextWaveforms();
   testLegacyTextStrips<Uc8179Driver>();

@@ -119,9 +119,9 @@ int main(int argc, char**) {
   fakeTimer.callback(fakeTimer.arg); // end prevents queued callbacks from driving pin
   assert(!pwmAttached && gpioLevels[44] == LOW);
 
-  BoardConfig::ACTIVE.haptic = {-1, true, 20000};
+  BoardConfig::ACTIVE.haptic = {-1, true, false, 20000};
   assert(!haptic.supported() && !haptic.begin());
-  BoardConfig::ACTIVE.haptic = {44, false, 20000};
+  BoardConfig::ACTIVE.haptic = {44, false, false, 20000};
   assert(haptic.begin() && pwmDuty == 255);
   assert(haptic.pulse(10, 128) && pwmDuty == 127);
   advance(10); assert(pwmDuty == 255);

@@ -379,7 +379,14 @@ void FrontlightManager::applyLm3630a() {
     return code >= 255.0f ? 255 : static_cast<uint8_t>(code + 0.5f);
   };
   const float total = codeToLight(level);
-  const float warmShare = static_cast<float>(_warmPercent) / 100.0f;
+  // Warm share of the light. A straight share leaves the middle of the slider
+  // cooler than it reads: both colours are strongly lit and the blend looks
+  // neutral or greenish up to about 70%. Squaring each side keeps 0, 50 and
+  // 100% where they were and makes 60% about 69% warm, 70% about 84%.
+  const float warmFraction = static_cast<float>(_warmPercent) / 100.0f;
+  const float warmSq = warmFraction * warmFraction;
+  const float coolSq = (1.0f - warmFraction) * (1.0f - warmFraction);
+  const float warmShare = warmSq / (warmSq + coolSq);
   uint8_t warm = _warmPercent == 0 ? 0 : lightToCode(total * warmShare);
   uint8_t cool = _warmPercent == 100 ? 0 : lightToCode(total * (1.0f - warmShare));
   // At low brightness a share can fall below the IC's lowest visible code.

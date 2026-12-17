@@ -1,7 +1,7 @@
 // Picco units with an Awinic AW32001 charger at 0x49 in place of the profile's
 // SGM41562 at 0x03 (crosspoint-reader#4631): status comes from the AW32001's REG08
 // (CHG_STAT [4:3], PG_STAT bit 1), nothing is polled at 0x03 after the first
-// check, and nothing is ever written to the AW32001.
+// check, and configureCharger() only turns the watchdog off and enables charging.
 #include <cstdio>
 #include <vector>
 
@@ -26,10 +26,12 @@ unsigned sgmAttempts = 0;
 unsigned writes = 0;
 }  // namespace
 
-bool hostI2cWrite(const uint8_t addr, const std::vector<uint8_t>&) {
+bool hostI2cWrite(const uint8_t addr, const std::vector<uint8_t>& bytes) {
   if (addr == 0x03) ++sgmAttempts;
+  if (addr != 0x49 || !present || bytes.size() != 2 || bytes[0] >= sizeof(regs)) return false;
   ++writes;
-  return false;  // the AW32001 must never be written; 0x03 never answers
+  regs[bytes[0]] = bytes[1];
+  return true;
 }
 bool hostI2cRead(const uint8_t addr, const uint8_t reg, uint8_t* out, const size_t length) {
   if (addr == 0x03) {
@@ -71,13 +73,27 @@ int main() {
   CHECK(full.chargerStatus == 0x1A);
   CHECK(awReads == 1 && sgmAttempts == 1);
 
-  // Stock SGM41562 init and ship mode are not sent to the AW32001.
+  // Setup: power-on defaults (datasheet reset values) leave charging disabled.
+  // Only the watchdog bits and CEB change; voltage, current and the SGM41562
+  // steps are not written.
+  regs[0x01] = 0xAC;
+  regs[0x02] = 0x0F;
+  regs[0x04] = 0xA3;
+  regs[0x05] = 0x7A;
+  regs[0x06] = 0xC0;
   regs[0x0B] = 0x00;
-  CHECK(!BatteryMonitor::configureCharger());
+  CHECK(BatteryMonitor::configureCharger());
+  CHECK(regs[0x05] == 0x1A);  // watchdog off, other bits kept
+  CHECK(regs[0x01] == 0xA4);  // CEB cleared: charging enabled
+  CHECK(regs[0x02] == 0x0F && regs[0x04] == 0xA3 && regs[0x06] == 0xC0);
+  CHECK(writes == 2);
+  CHECK(BatteryMonitor::configureCharger());  // already set: no writes
+  CHECK(writes == 2);
   CHECK(!BatteryMonitor::enterShipMode());
-  CHECK(writes == 0);
+  CHECK(writes == 2 && regs[0x06] == 0xC0);
 
   present = false;
+  CHECK(!BatteryMonitor::configureCharger());
   CHECK(!bm.isExternalPowerPresent(&known) && !known);
   CHECK(!bm.readStatus().chargingKnown);
 

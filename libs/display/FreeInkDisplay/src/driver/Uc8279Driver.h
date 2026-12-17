@@ -55,6 +55,9 @@ class Uc8279Driver : public PanelDriver {
   // run the OEM XTF_PRE_BW_MID "AA-pre-BW(mid)" settle before the gray planes.
   void displayGrayscaleBase(EpdBus &bus, const uint8_t *fb,
                                   RefreshMode fallback, bool turnOff) override;
+  bool supportsDeferredGrayscaleBase() const override { return true; }
+  bool displayGrayscaleBaseStart(EpdBus &bus, const uint8_t *fb,
+                                 RefreshMode fallback, bool turnOff) override;
   void beginGrayscale(EpdBus &bus, const uint8_t *fb, GrayscaleMode mode,
                             RefreshMode fallback, bool turnOff) override;
   void preconditionGrayscale(EpdBus &bus, uint16_t x, uint16_t y, uint16_t w,
@@ -118,6 +121,8 @@ class Uc8279Driver : public PanelDriver {
   bool _lsbValid = false;
   bool _directGrayPass = false;
   bool _directGrayOnPanel = false;
+  bool _pendingGrayBase = false;
+  bool _pendingGrayBaseBusySeen = false;
 
   // Async split state (see Uc8253X3Driver for the contract).
   bool _pendingRefresh = false;

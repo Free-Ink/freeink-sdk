@@ -1,0 +1,35 @@
+#pragma once
+
+// FreeInk SDK — Metalio E-Ink 4 board profile (ESP32-S3).
+// Included by BoardConfig.h; do not include this directly from firmware.
+// See boards/README.md for the layout.
+
+#include "../../../../include/BoardConfigTypes.h"
+
+namespace BoardConfig {
+
+// Metalio E-Ink 4: pin mapping follows metalio-hw-test v2.0.51 config.h.
+// The supplied GPIO workbook reverses DC/RST; see docs/metalio-eink4-support.md.
+constexpr BoardProfile METALIO_EINK4 = {
+    Board::MetalioEInk4, "metalio_eink4", InputStyle::DigitalButtons,
+    DisplayController::SSD1677, 800, 480,
+    {14, 8, 45, 13, 18, 9, PIN_UNASSIGNED}, 10000000,
+    {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, false, 0},
+    // BOOT = confirm; volume +/- on TCA9555 become up/down in InputManager.
+    {PIN_UNASSIGNED, 0, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 3, false},
+    PIN_UNASSIGNED, PIN_UNASSIGNED, 2.0f, PIN_UNASSIGNED,
+    // Portrait digitizer -> native landscape: x=rawY, y=479-rawX.
+    {TouchController::Cst816s, 41, 42, 1, PIN_UNASSIGNED, 0x15,
+     0, 799, 0, 479, false, 0, true, false, PIN_UNASSIGNED, true, false, true, true},
+    NO_FRONTLIGHT,
+    {AudioOutput::MetalioModule, 6, 43, 7, PIN_UNASSIGNED, PIN_UNASSIGNED, true,
+     PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0, PIN_UNASSIGNED},
+    NO_LEDS, NO_FLIP,
+    // GPIO46 is input-only DAT3, unused in 1-bit mode; requires board pull-up.
+    {38, 40, 39, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 1},
+    {41, 42, 400000, 0x55, 0},
+    {MicInput::MetalioModule, 6, 17, PIN_UNASSIGNED, true},
+    {41, 42, 400000, 0x51, 0, 0x19, 0, RtcType::Pcf8563, ImuType::Sc7a20h}, 1.25f,
+    {}, 0, {}, false, NO_I2C_FRONTLIGHT, {44, true, false, 20000}};
+
+}  // namespace BoardConfig

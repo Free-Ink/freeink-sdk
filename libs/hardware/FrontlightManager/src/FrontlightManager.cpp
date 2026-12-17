@@ -625,6 +625,13 @@ void FrontlightManager::apply() {
 
   const uint32_t full = maxDuty(fl.pwmResolutionBits);
   const bool dual = fl.gpioWarm != BoardConfig::PIN_UNASSIGNED;
+  // Duty that 100% brightness maps to.
+  uint32_t ceiling = full;
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // Metalio (11/2026): full-scale frontlight duty grays the display edges on
+  // some units; their firmware 2.0.80 stops each string at 10%.
+  if (BoardConfig::isMetalioEInk4Plus()) ceiling = full / 10u;
+#endif
 
   // Convert brightness to PWM precision BEFORE splitting it between channels.
   // Splitting integer percentages first loses both fractional parts at low
@@ -633,9 +640,9 @@ void FrontlightManager::apply() {
   uint32_t totalDuty = 0;
   if (_useLevel && _brightnessLevel > 0) {
     const uint32_t n = static_cast<uint32_t>(_brightnessLevel - 1u);
-    totalDuty = 1u + (n * n * (full - 1u)) / (254u * 254u);
+    totalDuty = 1u + (n * n * (ceiling - 1u)) / (254u * 254u);
   } else if (!_useLevel) {
-    totalDuty = perceptualDuty(_brightness, full);
+    totalDuty = perceptualDuty(_brightness, ceiling);
   }
   // Boost-EN floor. On a light whose PWM gates a boost converter's EN pin, an
   // on-time under the boost's start-up window produces NO light, so the dim end

@@ -25,6 +25,7 @@
 #define FREEINK_BOARD_IMU 1
 #define FREEINK_BOARD_HAPTIC 1
 #define FREEINK_BOARD_SD_SDMMC 1
+#define FREEINK_BOARD_I2C_BUS_LOCK 1
 #include "../../../../include/MetalioEInk4Board.h"
 #endif
 

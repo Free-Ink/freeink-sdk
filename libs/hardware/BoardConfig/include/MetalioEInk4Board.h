@@ -1,4 +1,11 @@
-#pragma once
+// BoardConfig.h first, outside the guard: the board's profile header includes this
+// file back from inside BoardConfig.h, and its boot hook calls into it. Whichever
+// of the two a file includes first, this header's body is then defined before the
+// hook. #pragma once would skip the nested include and leave the hook undeclared.
+#include <BoardConfig.h>
+
+#ifndef FREEINK_METALIO_EINK4_BOARD_H
+#define FREEINK_METALIO_EINK4_BOARD_H
 
 // Metalio E-Ink 4, TCA9555 at 0x20 on SDA41/SCL42.
 // Expander indices 8..15 mean P1.0..P1.7, not ESP GPIO numbers.
@@ -178,3 +185,5 @@ inline bool powerOff(uint32_t maxMs = 5000) {
 }
 }  // namespace metalio
 }  // namespace freeink
+
+#endif  // FREEINK_METALIO_EINK4_BOARD_H

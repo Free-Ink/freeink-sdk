@@ -176,6 +176,11 @@
 #ifndef FREEINK_BOARD_RTC
 #define FREEINK_BOARD_RTC 0
 #endif
+// Serialize I2C transfers across tasks (I2cBusLock.h). Off by default: boards turn
+// it on once their background-task I2C use has been tested.
+#ifndef FREEINK_BOARD_I2C_BUS_LOCK
+#define FREEINK_BOARD_I2C_BUS_LOCK 0
+#endif
 #ifndef FREEINK_BOARD_SD_SDMMC
 #define FREEINK_BOARD_SD_SDMMC 0
 #endif

@@ -22,6 +22,7 @@
 #define FREEINK_BOARD_WARMLIGHT 1
 #define FREEINK_BOARD_BATTERY_I2C_GAUGE 1
 #define FREEINK_BOARD_RTC 1
+#define FREEINK_BOARD_I2C_BUS_LOCK 1
 #endif
 
 namespace BoardConfig {

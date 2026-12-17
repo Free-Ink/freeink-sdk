@@ -68,6 +68,7 @@ still override each flag with `-D`.
 | `FREEINK_BOARD_SD_SDMMC`                  | `FREEINK_SD_SDMMC`                                  |
 | `FREEINK_BOARD_FB_PSRAM`                  | `FREEINK_FB_PSRAM` (also on with `BOARD_HAS_PSRAM`) |
 | `FREEINK_BOARD_LOG_TRANSPORT`             | `FREEINK_LOG_TRANSPORT` (see below)                 |
+| `FREEINK_BOARD_I2C_BUS_LOCK`              | `freeink::I2cBusLock` serializes I2C across tasks   |
 | `FREEINK_BOARD_SERIAL_UART0`              | `serialTransport()` is UART0, not USB CDC           |
 | `FREEINK_BOARD_SET_LEVEL_BEFORE_HOLD_RELEASE` | `driveReleasingHold()` sets the level before it drops the GPIO hold |
 

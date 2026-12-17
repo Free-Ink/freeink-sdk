@@ -29,42 +29,154 @@
 
 namespace BoardConfig {
 
-// Murphy M3 audio, recovered from the OEM firmware: ES8388-compatible codec at
-// 7-bit I2C 0x10 on the shared touch bus (SDA=13/SCL=12, 100 kHz), I2S master
-// on BCLK=40/WS=39/DOUT=41/MCLK=42 (DIN unused). GPIO43 is driven HIGH by the
-// stock board init and is preserved here as the enable line (not proven to be
-// audio-specific, but the OEM bring-up notes say keep it high). GPIO46 carries
-// a separate LEDC tone/buzzer path. No separate amp-enable pin.
-constexpr AudioConfig MURPHY_AUDIO = {AudioOutput::I2sEs8388, 40, 39, 41,   42, 43, true,
-                                      PIN_UNASSIGNED,         13, 12, 0x10, 46};
-
 // --- Murphy M3 (CrowPanel 3.7") — UC8253, CHSC6x touch, PWM frontlight --------
+namespace murphy_m3 {
+
+// --- Pins ---------------------------------------------------------------------
+// SPI bus 0: the display. Write-only.
+constexpr int8_t SPI_BUS0_SCLK = 4;
+constexpr int8_t SPI_BUS0_MOSI = 3;
+constexpr int8_t SPI_CS_EPD = 5;
+
+constexpr int8_t GPIO_EPD_DC = 6;
+constexpr int8_t GPIO_EPD_RST = 7;
+constexpr int8_t GPIO_EPD_BUSY = 8;
+
+// SPI bus 1: the SD card. NOTE: these pins are a guess that predates the OEM
+// firmware audio recovery, and they conflict with the proven I2S pins (39/40/41/42)
+// and the shared I2C bus (13). Audio is the verified owner of those pins.
+constexpr int8_t SPI_BUS1_SCLK = 39;
+constexpr int8_t SPI_BUS1_MISO = 13;
+constexpr int8_t SPI_BUS1_MOSI = 40;
+constexpr int8_t SPI_CS_SD = 10;
+
+// Top = up/prev, middle = down/next, bottom = confirm and power (shared). Active-low.
+constexpr int8_t GPIO_BUTTON_UP = 1;
+constexpr int8_t GPIO_BUTTON_DOWN = 2;
+constexpr int8_t GPIO_BUTTON_CONFIRM = 0;
+
+// The stock firmware samples analogRead(9) for battery voltage.
+constexpr int8_t ADC_BATTERY = 9;
+
+// I2C bus shared by touch and the audio codec. The OEM firmware runs it at 100 kHz.
+constexpr int8_t I2C_BUS0_SDA = 13;
+constexpr int8_t I2C_BUS0_SCL = 12;
+
+constexpr int8_t GPIO_TOUCH_INT = 44;
+constexpr int8_t GPIO_TOUCH_RST = 45;
+
+constexpr int8_t PWM_FRONTLIGHT = 48;
+
+// Audio, recovered from the OEM firmware: I2S master (DIN unused). GPIO43 is driven
+// HIGH by the stock board init and is kept as the enable line (not proven to be
+// audio-specific, but the OEM bring-up notes say keep it high). GPIO46 carries a
+// separate LEDC tone/buzzer path. No separate amp-enable pin.
+constexpr int8_t I2S_BUS0_BCLK = 40;
+constexpr int8_t I2S_BUS0_LRCLK = 39;  // WS
+constexpr int8_t I2S_BUS0_DOUT = 41;
+constexpr int8_t I2S_BUS0_MCLK = 42;
+constexpr int8_t GPIO_AUDIO_ENABLE = 43;
+constexpr int8_t PWM_BUZZER = 46;
+
+// --- I2C devices (I2C bus 0) -------------------------------------------------
+constexpr uint8_t I2C_ADDR_CODEC_ES8388 = 0x10;  // ES8388-compatible
+constexpr uint8_t I2C_ADDR_TOUCH_CHSC6X = 0x2E;
+
+// --- Peripherals --------------------------------------------------------------
+constexpr DisplayPins DISPLAY_PINS = {
+    .sclk = SPI_BUS0_SCLK,
+    .mosi = SPI_BUS0_MOSI,
+    .cs = SPI_CS_EPD,
+    .dc = GPIO_EPD_DC,
+    .rst = GPIO_EPD_RST,
+    .busy = GPIO_EPD_BUSY,
+};
+
+constexpr SdPins SD_PINS = {
+    .sclk = SPI_BUS1_SCLK,
+    .miso = SPI_BUS1_MISO,
+    .mosi = SPI_BUS1_MOSI,
+    .cs = SPI_CS_SD,
+    .separateSpi = true,
+};
+
+constexpr InputPins BUTTONS = {
+    .confirm = GPIO_BUTTON_CONFIRM,
+    .up = GPIO_BUTTON_UP,
+    .down = GPIO_BUTTON_DOWN,
+    .power = GPIO_BUTTON_CONFIRM,
+    .powerActiveHigh = false,
+};
+
+constexpr TouchConfig TOUCH = {
+    .controller = TouchController::Chsc6x,
+    .sda = I2C_BUS0_SDA,
+    .scl = I2C_BUS0_SCL,
+    .irq = GPIO_TOUCH_INT,
+    .reset = GPIO_TOUCH_RST,
+    .i2cAddress = I2C_ADDR_TOUCH_CHSC6X,
+    .rawMinX = 24,
+    .rawMaxX = 224,
+    .rawMinY = 24,
+    .rawMaxY = 398,
+    .synthesizeConfirm = false,
+    .irqActiveLow = true,
+    .swapXY = false,
+    .flipX = false,
+    .flipY = false,
+};
+
+constexpr FrontlightConfig FRONTLIGHT = {
+    .gpio = PWM_FRONTLIGHT,
+    .pwmFrequency = 25000,
+    .pwmResolutionBits = 10,
+    .activeHigh = true,
+};
+
+constexpr AudioConfig AUDIO = {
+    .output = AudioOutput::I2sEs8388,
+    .bclk = I2S_BUS0_BCLK,
+    .lrclk = I2S_BUS0_LRCLK,
+    .dout = I2S_BUS0_DOUT,
+    .mclk = I2S_BUS0_MCLK,
+    .enable = GPIO_AUDIO_ENABLE,
+    .enableActiveHigh = true,
+    .codecSda = I2C_BUS0_SDA,
+    .codecScl = I2C_BUS0_SCL,
+    .codecAddr = I2C_ADDR_CODEC_ES8388,
+    .buzzer = PWM_BUZZER,
+};
+
+// Not measured: CrossPoint's historical default.
+constexpr ViewableInsets INSETS = {.top = 9, .right = 3, .bottom = 3, .left = 3};
+
+}  // namespace murphy_m3
+
+// --- Profile ------------------------------------------------------------------
+// Not on this board: LEDs, SDMMC, fuel gauge, mic, I2C sensors, a charge-status
+// pin (not identified), USB detect.
 constexpr BoardProfile MURPHY_M3 = {
-    Board::MurphyM3,
-    "murphy_m3",
-    InputStyle::DigitalFiveKey,
-    DisplayController::UC8253,
+    .board = Board::MurphyM3,
+    .name = "murphy_m3",
+    .inputStyle = InputStyle::DigitalFiveKey,
+    .displayController = DisplayController::UC8253,
     // Framebuffer is landscape 416x240: the panel is a 240x416 controller held
     // rotated 90°, and the Murphy driver rotates each plane into controller RAM.
-    416,
-    240,
-    {4, 3, 5, 6, 7, 8, PIN_UNASSIGNED},
-    0,  // displaySpiHz: 0 -> Murphy UC8253 driver default (4 MHz)
-    {39, 13, 40, 10, PIN_UNASSIGNED, true, 0},
-    {PIN_UNASSIGNED, 0, PIN_UNASSIGNED, PIN_UNASSIGNED, 1, 2, 0, false},
-    9,               // batteryAdc: stock firmware samples analogRead(9) for battery voltage
-    PIN_UNASSIGNED,  // batteryChargeStatus: not identified
-    3.030303f,       // stock firmware scales ADC by 0.0016 / 0.33, implying a 1:0.33 divider
-    PIN_UNASSIGNED,
-    {TouchController::Chsc6x, 13, 12, 44, 45, 0x2e, 24, 224, 24, 398, false, 0, true, false},
-    {48, 25000, 10, true},
-    // NOTE: the SPI SD pin guess above (39/13/40) predates the OEM firmware
-    // audio recovery and conflicts with the proven I2S pins (39/40/41/42) and
-    // shared I2C (13). Audio is the verified owner of those pins.
-    MURPHY_AUDIO,
-    NO_LEDS,
-    NO_FLIP,
-    NO_SDMMC,
-    NO_GAUGE};
+    .displayWidth = 416,
+    .displayHeight = 240,
+    .display = murphy_m3::DISPLAY_PINS,
+    .displaySpiHz = 0,  // Murphy UC8253 driver default (4 MHz)
+    .sd = murphy_m3::SD_PINS,
+    .input = murphy_m3::BUTTONS,
+    .batteryAdc = murphy_m3::ADC_BATTERY,
+    // The stock firmware scales the ADC by 0.0016 / 0.33, implying a 1:0.33 divider.
+    .batteryDividerMultiplier = 3.030303f,
+    .touch = murphy_m3::TOUCH,
+    .frontlight = murphy_m3::FRONTLIGHT,
+    .audio = murphy_m3::AUDIO,
+    .orientation = NO_FLIP,
+    .uiScale = 1.0f,
+    .viewableInsets = murphy_m3::INSETS,
+};
 
 }  // namespace BoardConfig

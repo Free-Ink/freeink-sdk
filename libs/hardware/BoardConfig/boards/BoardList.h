@@ -6,6 +6,10 @@
 // boards/<vendor>/<model>/include/, include it below, and add a FREEINK_BOARDS row
 // for each of its profiles.
 
+// A profile that leaves out a required BoardProfile member (one without a default,
+// see BoardConfigTypes.h) fails to compile, in every build, not only with -Wextra.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wmissing-field-initializers"
 #include "boox/picco/include/BooxPiccoProfile.h"
 #include "eego/a4/include/EegoA4Profile.h"
 #include "lilygo/t5s3/include/LilygoT5S3Profile.h"
@@ -26,6 +30,7 @@
 #include "xteink/x4/include/XteinkX4Profile.h"
 #include "xteink/x4classic/include/XteinkX4ClassicProfile.h"
 #include "xteink/x4pro/include/XteinkX4ProProfile.h"
+#pragma GCC diagnostic pop
 
 // One row per profile: X(device flag, Board enumerator, profile constant).
 // BoardConfig.h generates DEFAULT_DEVICE, selectDevice(), MAX_FRAMEBUFFER_BYTES and

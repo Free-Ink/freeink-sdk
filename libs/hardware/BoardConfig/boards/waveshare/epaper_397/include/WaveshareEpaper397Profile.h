@@ -48,43 +48,133 @@ namespace BoardConfig {
 // waking the board out of deep sleep. The 20 MHz SPI clock stays: page-turn time is
 // panel waveform (407 ms) + gray display (226 ms) against 24 ms of SPI, so the
 // a 40 MHz clock would buy ~10 ms of 910. PENDING: the reused Sticky grayscale LUT.
+namespace ws_epaper_397 {
+
+// --- Pins ---------------------------------------------------------------------
+// SPI bus for the display. Write-only. No power-enable GPIO (ALDO3, see above).
+constexpr int8_t SPI_BUS0_SCLK = 11;
+constexpr int8_t SPI_BUS0_MOSI = 12;
+constexpr int8_t SPI_CS_EPD = 10;
+
+constexpr int8_t GPIO_EPD_DC = 9;
+constexpr int8_t GPIO_EPD_RST = 46;
+constexpr int8_t GPIO_EPD_BUSY = 3;
+
+// SD slot, 4-bit SDMMC.
+constexpr int8_t SDMMC_BUS0_CLK = 16;
+constexpr int8_t SDMMC_BUS0_CMD = 17;
+constexpr int8_t SDMMC_BUS0_D0 = 15;
+constexpr int8_t SDMMC_BUS0_D1 = 7;
+constexpr int8_t SDMMC_BUS0_D2 = 8;
+constexpr int8_t SDMMC_BUS0_D3 = 18;
+
+// All active-low. GPIO38 is NOT a button: it is the AXP2101's active-low interrupt
+// output, which sits LOW for as long as any PMIC interrupt is pending. Mapping it
+// as a key reads as one held down forever. The case-labelled PWR key has not been
+// located yet — see docs/waveshare-epaper-397-support.md.
+constexpr int8_t GPIO_BUTTON_BOOT = 0;
+constexpr int8_t GPIO_BUTTON_UP = 4;
+constexpr int8_t GPIO_BUTTON_OK = 5;
+constexpr int8_t GPIO_BUTTON_DOWN = 6;
+
+// The board's single I2C bus: PMIC, RTC, IMU.
+constexpr int8_t I2C_BUS0_SDA = 41;
+constexpr int8_t I2C_BUS0_SCL = 42;
+constexpr uint32_t I2C_BUS0_HZ = 400000;
+
+// --- I2C devices (I2C bus 0, Wire) -------------------------------------------
+constexpr uint8_t I2C_ADDR_PMIC_AXP2101 = 0x34;
+constexpr uint8_t I2C_ADDR_RTC_PCF85063 = 0x51;
+constexpr uint8_t I2C_ADDR_IMU_QMI8658 = 0x6B;  // the driver probes 0x6A too
+// Also on the bus: SHTC3 at 0x70, which has no EnvironmentSensor backend yet.
+
+// --- Peripherals --------------------------------------------------------------
+constexpr DisplayPins DISPLAY_PINS = {
+    .sclk = SPI_BUS0_SCLK,
+    .mosi = SPI_BUS0_MOSI,
+    .cs = SPI_CS_EPD,
+    .dc = GPIO_EPD_DC,
+    .rst = GPIO_EPD_RST,
+    .busy = GPIO_EPD_BUSY,
+};
+
+// The card is SDMMC (SDMMC below); SdPins carries nothing.
+constexpr SdPins SD_PINS = {
+    .sclk = PIN_UNASSIGNED,
+    .miso = PIN_UNASSIGNED,
+    .mosi = PIN_UNASSIGNED,
+    .cs = PIN_UNASSIGNED,
+    .separateSpi = false,
+};
+
+constexpr SdmmcPins SDMMC = {
+    .clk = SDMMC_BUS0_CLK,
+    .cmd = SDMMC_BUS0_CMD,
+    .d0 = SDMMC_BUS0_D0,
+    .d1 = SDMMC_BUS0_D1,
+    .d2 = SDMMC_BUS0_D2,
+    .d3 = SDMMC_BUS0_D3,
+    .busWidth = 4,
+};
+
+// BOOT is back and also the power key (hold to sleep, press to wake): it is the
+// pin the vendor demo arms as its deep-sleep wake source.
+constexpr InputPins BUTTONS = {
+    .back = GPIO_BUTTON_BOOT,
+    .confirm = GPIO_BUTTON_OK,
+    .up = GPIO_BUTTON_UP,
+    .down = GPIO_BUTTON_DOWN,
+    .power = GPIO_BUTTON_BOOT,
+    .powerActiveHigh = false,
+};
+
+// The AXP2101 PMIC read as a fuel gauge (percent + VBAT + charge state).
+constexpr BatteryGaugeConfig GAUGE = {
+    .i2cSda = I2C_BUS0_SDA,
+    .i2cScl = I2C_BUS0_SCL,
+    .i2cHz = I2C_BUS0_HZ,
+    .gaugeAddr = I2C_ADDR_PMIC_AXP2101,
+    .i2cBus = 0,
+    .gaugeType = GaugeType::Axp2101,
+};
+
+constexpr SensorsConfig SENSORS = {
+    .i2cSda = I2C_BUS0_SDA,
+    .i2cScl = I2C_BUS0_SCL,
+    .i2cHz = I2C_BUS0_HZ,
+    .rtcAddr = I2C_ADDR_RTC_PCF85063,
+    .imuAddr = I2C_ADDR_IMU_QMI8658,
+    .i2cBus = 0,
+    .rtcType = RtcType::Pcf85063,
+    .imuType = ImuType::Qmi8658,
+};
+
+// Not measured: CrossPoint's historical default.
+constexpr ViewableInsets INSETS = {.top = 9, .right = 3, .bottom = 3, .left = 3};
+
+}  // namespace ws_epaper_397
+
+// --- Profile ------------------------------------------------------------------
+// Not on this board: touch, frontlight, LEDs, mic, a battery ADC pin, a
+// charge-status pin or USB detect (the PMIC reports both over I2C). Audio: the
+// ES8311 codec + NS4150B amp are wired but unused by the reader.
 constexpr BoardProfile WS_EPAPER_397 = {
-    Board::WsEpaper397,
-    "ws397",
-    InputStyle::DigitalButtons,
-    DisplayController::SSD1677,
-    800,
-    480,
-    // SCK11 MOSI12 CS10 DC9 RST46 BUSY3; no power-enable GPIO (ALDO3, see above).
-    {11, 12, 10, 9, 46, 3, PIN_UNASSIGNED},
-    20000000,  // displaySpiHz: the vendor demo's 20 MHz (same as the SSD1677 default)
-    // SD is 4-bit SDMMC (sdmmc field below); these SPI pins are unused.
-    {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, false, 0},
-    // back=BOOT(0), confirm=OK(5), no left/right, up=4, down=6. BOOT is also the
-    // power key (hold to sleep, press to wake) — it is the pin the vendor demo
-    // arms as its deep-sleep wake source. All active-low.
-    //
-    // GPIO38 is NOT a button: it is the AXP2101's active-low interrupt output,
-    // which sits LOW for as long as any PMIC interrupt is pending. Mapping it as
-    // a key reads as one held down forever. The case-labelled PWR key has not
-    // been located yet — see docs/waveshare-epaper-397-support.md.
-    {0, 5, PIN_UNASSIGNED, PIN_UNASSIGNED, 4, 6, 0, false},
-    PIN_UNASSIGNED,  // batteryAdc: none — the AXP2101 reports SoC over I2C
-    PIN_UNASSIGNED,  // batteryChargeStatus: PMIC register, not a pin
-    2.0f,
-    PIN_UNASSIGNED,  // usbDetect: PMIC VBUS status, not a pin
-    NO_TOUCH,
-    NO_FRONTLIGHT,
-    NO_AUDIO,  // ES8311 codec + NS4150B amp are wired but unused by the reader
-    NO_LEDS,
-    NO_FLIP,
-    {16, 17, 15, 7, 8, 18, 4},  // SDMMC 4-bit: CLK16 CMD17 D0=15 D1=7 D2=8 D3=18
-    // AXP2101 PMIC at 0x34 on the board's single I2C bus (SDA41/SCL42), read as a
-    // fuel gauge (percent + VBAT + charge state).
-    {41, 42, 400000, 0x34, 0, 0, GaugeType::Axp2101},
-    {MicInput::None, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, true},
-    // Same I2C bus: PCF85063 RTC (0x51) and QMI8658 IMU (0x6B, probed 0x6A too).
-    // The SHTC3 (0x70) has no EnvironmentSensor backend yet, so it stays 0.
-    {41, 42, 400000, 0x51, 0, 0x6B, 0, RtcType::Pcf85063, ImuType::Qmi8658}};
+    .board = Board::WsEpaper397,
+    .name = "ws397",
+    .inputStyle = InputStyle::DigitalButtons,
+    .displayController = DisplayController::SSD1677,
+    .displayWidth = 800,
+    .displayHeight = 480,
+    .display = ws_epaper_397::DISPLAY_PINS,
+    .displaySpiHz = 20000000,  // the vendor demo's 20 MHz (same as the SSD1677 default)
+    .sd = ws_epaper_397::SD_PINS,
+    .input = ws_epaper_397::BUTTONS,
+    .orientation = NO_FLIP,
+    .sdmmc = ws_epaper_397::SDMMC,
+    .batteryGauge = ws_epaper_397::GAUGE,
+    .sensors = ws_epaper_397::SENSORS,
+    .uiScale = 1.0f,
+    .viewableInsets = ws_epaper_397::INSETS,
+};
 
 }  // namespace BoardConfig

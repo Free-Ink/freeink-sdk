@@ -98,10 +98,39 @@ still override each flag with `-D`.
 `#ifndef FREEINK_BOARD_LOG_TRANSPORT`, so that when two selected boards set it,
 the one included first in `BoardList.h` wins.
 
-**2. Profile.** The `BoardProfile` constant(s) in `namespace BoardConfig`, plus any
-constants only this board uses (audio, LED or touch configs). Note where each pin
-and value comes from (schematic, vendor source, firmware dump, hardware test) and
-how confident it is.
+**2. Profile.** The `BoardProfile` constant(s) in `namespace BoardConfig`. Note
+where each pin and value comes from (schematic, vendor source, firmware dump,
+hardware test) and how confident it is. The Xteink headers (`xteink/`) are the
+reference for the layout:
+
+- **A board namespace** (`xteink_x4pro`) holding everything that is only this
+  board's:
+  - **Pins**, one named constant each. The prefix says what the pin is: a bus
+    signal is `<TYPE>_BUS<N>_<SIGNAL>` (`SPI_BUS0_SCLK`, `I2C_BUS0_SDA`,
+    `SDMMC_BUS0_D0`, `I2S_BUS0_DOUT`, `PDM_BUS0_CLK`), named for the bus and not
+    for what is on it. Buses of a type are numbered from 0 on every board, also
+    when there is only one. `SPI_CS_<DEVICE>` is each chip select (`SPI_CS_EPD`,
+    `SPI_CS_SD`), then `ADC_*`, `PWM_*`, and `GPIO_<FUNCTION>` for the rest
+    (`GPIO_EPD_BUSY`, `GPIO_TOUCH_INT`, `GPIO_BUTTON_POWER`). Never use the bare
+    signal name (`I2C_SDA`, `SPI_MOSI`, `SDMMC_CLK`, `I2S_DOUT`): Arduino variant
+    headers define those as macros, and every board header is compiled into
+    every build.
+  - **An I2C address table**, `I2C_ADDR_<FUNCTION>_<PART>` (`I2C_ADDR_GAUGE_CW2017`),
+    listing every device on the board's buses.
+  - **One constant per sub-config** (`DISPLAY_PINS`, `SD_PINS`, `BUTTONS`, `TOUCH`,
+    `GAUGE`, ...), written with designated initializers that use the names above.
+- **The profile** after the namespace, also with designated initializers, made of
+  those constants.
+
+Required and default members. A `BoardProfile` member, or a sub-config member,
+without a default is required: leaving it out is a compile error (`BoardList.h`
+turns on `-Wmissing-field-initializers` for every board header). Defaults exist
+only for what a board may not have, and mean "absent" (`PIN_UNASSIGNED`, address
+0, `NO_TOUCH` and the other `NO_*` values) or "use the driver's own value" (0).
+When the board has the feature, set its values explicitly even where they equal
+the default (`.i2cBus = 0`, `.flipX = false`). Requirements that depend on another
+member are `static_assert`s in `BoardConfig.h` (a `batteryAdc` needs a
+`batteryDividerMultiplier`).
 
 Rules for board headers:
 

@@ -41,73 +41,203 @@ namespace BoardConfig {
 //
 // Pending hardware validation / deeper RE (shipped conservatively here):
 //   * Buttons — up=21 / down=9 confirmed on hardware; GPIO5's role is not.
-//   * Frontlight — it's a 2-channel warm/cool I2C LED driver @0x38 (not PWM, not
-//     the LM3630A the I2cFrontlight backend supports) → NO_FRONTLIGHT until a
-//     driver is added.
 //   * Battery — ADC on GPIO1 (x2 divider) plus an SGM41562 charger @0x03 on the
 //     shared I2C bus for charge state / USB power-good / ship mode (build 2912).
 //   * Slide switch — GPIO6, INPUT_PULLUP, "on" = LOW (switch down), 5 ms debounce
 //     in stock (build 2912).
 //   * Orientation — panel is 800x480 native, device is mounted portrait; the
 //     rotation is applied app-side, so the mount transform ships NO_FLIP.
+namespace boox_picco {
+
+// --- Pins ---------------------------------------------------------------------
+// SPI bus for the display. Write-only (no MISO), no panel power-enable GPIO. From
+// the stock panel constructor (build 2912: CS=0x12, DC=0x11, RST=0x10, BUSY=0x0F,
+// SCLK=0x30, SDA=0x2F). Retail firmware bit-bangs these; the SDK drives HW-SPI on
+// the same pins via the GPIO matrix.
+constexpr int8_t SPI_BUS0_SCLK = 48;
+constexpr int8_t SPI_BUS0_MOSI = 47;
+constexpr int8_t SPI_CS_EPD = 18;
+
+constexpr int8_t GPIO_EPD_DC = 17;
+constexpr int8_t GPIO_EPD_RST = 16;
+constexpr int8_t GPIO_EPD_BUSY = 15;
+
+// SD slot, 4-bit SDMMC. Card detect (CD = GPIO38) is board support.
+constexpr int8_t SDMMC_BUS0_CLK = 41;
+constexpr int8_t SDMMC_BUS0_CMD = 42;
+constexpr int8_t SDMMC_BUS0_D0 = 40;
+constexpr int8_t SDMMC_BUS0_D1 = 39;
+constexpr int8_t SDMMC_BUS0_D2 = 44;
+constexpr int8_t SDMMC_BUS0_D3 = 43;
+// ACTIVE-LOW peripheral rail that also powers the card: stock's power-manager begin
+// (FUN_420094f4) drives it LOW at boot, and its deep-sleep path drives it HIGH
+// (FUN_4200953c). holdPowerRails() turns it on first thing (stock order: before
+// RTC/IMU); the SDMMC mount keeps it on without the X4 Pro-style power cycle, as
+// stock does.
+constexpr int8_t GPIO_SD_POWER = 0;
+
+// Power/wake button (active-low, RTC ext0 wake source). Up and down are
+// hardware-confirmed. GPIO5 is the remaining input from the stock button
+// constructor (2, 5, 21, 9); carried as confirm, physical role unconfirmed.
+constexpr int8_t GPIO_BUTTON_POWER = 2;
+constexpr int8_t GPIO_BUTTON_UP = 21;
+constexpr int8_t GPIO_BUTTON_DOWN = 9;
+constexpr int8_t GPIO_BUTTON_5 = 5;
+constexpr int8_t GPIO_SLIDE_SWITCH = 6;
+
+constexpr int8_t ADC_BATTERY = 1;  // ADC1, 12 dB attenuation in stock
+
+// I2C bus shared by touch, frontlight, charger, RTC and IMU.
+constexpr int8_t I2C_BUS0_SDA = 7;
+constexpr int8_t I2C_BUS0_SCL = 8;
+constexpr uint32_t I2C_BUS0_HZ = 400000;
+
+constexpr int8_t GPIO_TOUCH_INT = 11;  // active-low
+constexpr int8_t GPIO_TOUCH_RST = 10;
+
+// Stock drives it HIGH at boot and gpio_hold_en()s it through deep sleep
+// (FUN_420094f4).
+constexpr int8_t GPIO_POWER_LATCH = 4;
+
+// --- I2C devices (I2C bus 0, Wire) -------------------------------------------
+constexpr uint8_t I2C_ADDR_CHARGER_SGM41562 = 0x03;
+constexpr uint8_t I2C_ADDR_TOUCH_TMA525C = 0x24;
+constexpr uint8_t I2C_ADDR_FRONTLIGHT_DUAL_LED = 0x38;
+constexpr uint8_t I2C_ADDR_RTC_BM8563 = 0x51;
+constexpr uint8_t I2C_ADDR_IMU_QMI8658 = 0x6A;
+
+// --- Peripherals --------------------------------------------------------------
+constexpr DisplayPins DISPLAY_PINS = {
+    .sclk = SPI_BUS0_SCLK,
+    .mosi = SPI_BUS0_MOSI,
+    .cs = SPI_CS_EPD,
+    .dc = GPIO_EPD_DC,
+    .rst = GPIO_EPD_RST,
+    .busy = GPIO_EPD_BUSY,
+};
+
+// The card is SDMMC (SDMMC below); SdPins only carries its power enable.
+constexpr SdPins SD_PINS = {
+    .sclk = PIN_UNASSIGNED,
+    .miso = PIN_UNASSIGNED,
+    .mosi = PIN_UNASSIGNED,
+    .cs = PIN_UNASSIGNED,
+    .powerEnable = GPIO_SD_POWER,
+    .separateSpi = false,
+    .powerActiveHigh = false,
+    .powerCycleOnMount = false,
+};
+
+constexpr SdmmcPins SDMMC = {
+    .clk = SDMMC_BUS0_CLK,
+    .cmd = SDMMC_BUS0_CMD,
+    .d0 = SDMMC_BUS0_D0,
+    .d1 = SDMMC_BUS0_D1,
+    .d2 = SDMMC_BUS0_D2,
+    .d3 = SDMMC_BUS0_D3,
+    .busWidth = 4,
+};
+
+constexpr InputPins BUTTONS = {
+    .confirm = GPIO_BUTTON_5,
+    .up = GPIO_BUTTON_UP,
+    .down = GPIO_BUTTON_DOWN,
+    .power = GPIO_BUTTON_POWER,
+    .powerActiveHigh = false,
+    .toggleSwitch = GPIO_SLIDE_SWITCH,
+};
+
+// Parade TMA525C. Native digitizer is 480x800 portrait on the 800x480 landscape
+// panel, so swapXY maps it to panel axes (like the Sticky). flipY: portrait
+// horizontal was reversed on hardware.
+constexpr TouchConfig TOUCH = {
+    .controller = TouchController::Tma525c,
+    .sda = I2C_BUS0_SDA,
+    .scl = I2C_BUS0_SCL,
+    .irq = GPIO_TOUCH_INT,
+    .reset = GPIO_TOUCH_RST,
+    .i2cAddress = I2C_ADDR_TOUCH_TMA525C,
+    .rawMinX = 0,
+    .rawMaxX = 799,
+    .rawMinY = 0,
+    .rawMaxY = 479,
+    .synthesizeConfirm = false,
+    .irqActiveLow = true,
+    .swapXY = true,
+    .flipX = false,
+    .flipY = true,
+    .hasHomeKey = false,
+};
+
+// No fuel gauge: the battery is read on ADC_BATTERY. The SGM41562 charger gives
+// charge state.
+constexpr BatteryGaugeConfig GAUGE = {
+    .i2cSda = I2C_BUS0_SDA,
+    .i2cScl = I2C_BUS0_SCL,
+    .i2cHz = I2C_BUS0_HZ,
+    .gaugeAddr = 0,
+    .chargerAddr = I2C_ADDR_CHARGER_SGM41562,
+    .i2cBus = 0,
+    .gaugeType = GaugeType::Bq27220,  // unused: no gauge
+    .chargerType = ChargerType::Sgm41562,
+};
+
+// RE-confirmed in build 2912. RTC: 7-byte read from reg 0x02, VL-strip, BCD. IMU:
+// probe 0x6A/0x6B/0x6D, WHO_AM_I reg0 == 0x05, CTRL init.
+constexpr SensorsConfig SENSORS = {
+    .i2cSda = I2C_BUS0_SDA,
+    .i2cScl = I2C_BUS0_SCL,
+    .i2cHz = I2C_BUS0_HZ,
+    .rtcAddr = I2C_ADDR_RTC_BM8563,
+    .imuAddr = I2C_ADDR_IMU_QMI8658,
+    .i2cBus = 0,
+    .rtcType = RtcType::Pcf8563,
+    .imuType = ImuType::Qmi8658,
+};
+
+constexpr PowerConfig POWER = {.latch0 = GPIO_POWER_LATCH};
+
+// Not measured: CrossPoint's historical default.
+constexpr ViewableInsets INSETS = {.top = 9, .right = 3, .bottom = 3, .left = 3};
+
+// Dual-channel warm/cool I2C LED driver, no separate enable GPIO. FrontlightManager's
+// PiccoDualLed backend drives it from the recovered 10x10x4 LUT.
+constexpr I2cFrontlightConfig I2C_FRONTLIGHT = {
+    .controller = I2cFrontlightController::PiccoDualLed,
+    .sda = I2C_BUS0_SDA,
+    .scl = I2C_BUS0_SCL,
+    .i2cHz = I2C_BUS0_HZ,
+    .address = I2C_ADDR_FRONTLIGHT_DUAL_LED,
+};
+
+}  // namespace boox_picco
+
+// --- Profile ------------------------------------------------------------------
+// Not on this board: PWM frontlight (the light is the I2C driver), audio, LEDs, a
+// charge-status pin (charge state comes from the SGM41562), USB detect.
 constexpr BoardProfile PICCO = {
-    Board::Picco,
-    "picco",
-    InputStyle::DigitalButtons,
-    DisplayController::SSD1677,  // SSD1677/SSD2677 auto-detected by the driver over the bus
-    800,
-    480,
-    // SCLK48 MOSI/SDA47 CS18 DC17 RST16 BUSY15; no MISO, no panel power-enable GPIO.
-    // From the stock panel constructor (build 2912: CS=0x12, DC=0x11, RST=0x10,
-    // BUSY=0x0F, SCLK=0x30, SDA=0x2F). Retail firmware bit-bangs these; the SDK
-    // drives HW-SPI on the same pins via the GPIO matrix.
-    {48, 47, 18, 17, 16, 15, PIN_UNASSIGNED},
-    20000000,  // displaySpiHz: the stock firmware's SPI2 device clock (0x1312D00)
-    // SD is 4-bit SDMMC (sdmmc field below); these SPI pins are unused. powerEnable =
-    // GPIO0, an ACTIVE-LOW peripheral rail: stock's power-manager begin (FUN_420094f4)
-    // drives it LOW at boot, and its deep-sleep path drives it HIGH (FUN_4200953c).
-    // holdPowerRails() turns it on first thing (stock order: before RTC/IMU); the
-    // SDMMC mount keeps it on without the X4 Pro-style power cycle, as stock does.
-    {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0, false, 0, false, false},
-    // Buttons: power/wake = GPIO2 (active-low, RTC ext0 wake source). Up = GPIO21 and
-    // Down = GPIO9 (hardware-confirmed). GPIO5 is the remaining input from the stock
-    // button constructor (2, 5, 21, 9); carried as confirm, physical role unconfirmed.
-    // Slide switch on GPIO6.
-    {PIN_UNASSIGNED, 5, PIN_UNASSIGNED, PIN_UNASSIGNED, 21, 9, 2, false, PIN_UNASSIGNED, 6},
-    1,               // batteryAdc: GPIO1 (ADC1, 12 dB attenuation in stock)
-    PIN_UNASSIGNED,  // batteryChargeStatus: no STAT pin; charge state comes from the SGM41562
-    2.0f,
-    PIN_UNASSIGNED,  // usbDetect
-    // Capacitive touch (Parade TMA525C @ I2C 0x24 on the shared bus SDA7/SCL8, RST=10,
-    // INT=11 active-low). Native digitizer is 480x800 portrait on the 800x480
-    // landscape panel, so swapXY maps it to panel axes (like the Sticky).
-    {TouchController::Tma525c, 7, 8, 11, 10, 0x24, 0, 799, 0, 479, false, 0, true, false, PIN_UNASSIGNED, true,
-     false, true},  // swapXY; flipX=false; flipY=true (portrait horizontal was reversed on hardware)
-    NO_FRONTLIGHT,   // no LEDC pins; the frontlight is the I2C driver in i2cFrontlight below
-    NO_AUDIO,
-    NO_LEDS,
-    NO_FLIP,  // portrait rotation is app-side; mount transform pending validation
-    // SDMMC 4-bit: CLK41 CMD42 D0=40 D1=39 D2=44 D3=43 (card-detect CD=38 is board-support).
-    {41, 42, 40, 39, 44, 43, 4},
-    // ADC battery (no fuel gauge) + SGM41562 charger @0x03 on the shared I2C bus.
-    {7, 8, 400000, 0, 0x03, 0, GaugeType::Bq27220, 0, ChargerType::Sgm41562},
-    NO_MIC,
-    // Shared I2C bus SDA7/SCL8 @400k (same bus as touch 0x24 + frontlight 0x38):
-    // BM8563/PCF8563-class RTC @0x51 and a QMI8658 6-axis IMU @0x6A. RE-confirmed in
-    // build 2912 (RTC: 7-byte read from reg 0x02, VL-strip, BCD; IMU: probe 0x6A/0x6B/
-    // 0x6D, WHO_AM_I reg0==0x05, CTRL init). {sda,scl,hz,rtcAddr,tempHum,imuAddr,bus,rtcType,imuType}
-    {7, 8, 400000, 0x51, 0, 0x6A, 0, RtcType::Pcf8563, ImuType::Qmi8658},
-    1.2f,   // uiScale: small 3.97" touch device — bump chrome toward finger size
-    // power.latch0 = GPIO4: stock drives it HIGH at boot and gpio_hold_en()s it through
-    // deep sleep (FUN_420094f4).
-    {4},
-    0,      // displayControllerVariant: not probed
-    {},     // viewableInsets: none measured
-    false,  // batteryChargeStatusActiveHigh
-    // Frontlight: dual-channel warm/cool I2C LED driver @0x38 on the SHARED I2C bus
-    // (SDA7/SCL8, same as touch), no separate enable GPIO. FrontlightManager's
-    // PiccoDualLed backend drives it from the recovered 10x10x4 LUT.
-    {I2cFrontlightController::PiccoDualLed, 7, 8, 400000, 0x38, PIN_UNASSIGNED}};
+    .board = Board::Picco,
+    .name = "picco",
+    .inputStyle = InputStyle::DigitalButtons,
+    .displayController = DisplayController::SSD1677,  // SSD1677/SSD2677 auto-detected by the driver
+    .displayWidth = 800,
+    .displayHeight = 480,
+    .display = boox_picco::DISPLAY_PINS,
+    .displaySpiHz = 20000000,  // the stock firmware's SPI2 device clock (0x1312D00)
+    .sd = boox_picco::SD_PINS,
+    .input = boox_picco::BUTTONS,
+    .batteryAdc = boox_picco::ADC_BATTERY,
+    .batteryDividerMultiplier = 2.0f,
+    .touch = boox_picco::TOUCH,
+    .orientation = NO_FLIP,  // portrait rotation is app-side; mount transform pending validation
+    .sdmmc = boox_picco::SDMMC,
+    .batteryGauge = boox_picco::GAUGE,
+    .sensors = boox_picco::SENSORS,
+    .uiScale = 1.2f,  // small 3.97" touch device: bump chrome toward finger size
+    .power = boox_picco::POWER,
+    .viewableInsets = boox_picco::INSETS,
+    .i2cFrontlight = boox_picco::I2C_FRONTLIGHT,
+};
 
 // The GPIO0 enable carried as sd.powerEnable also feeds peripherals the sensor bus
 // needs. Stock turns it on in its power-manager begin, before the RTC/IMU init

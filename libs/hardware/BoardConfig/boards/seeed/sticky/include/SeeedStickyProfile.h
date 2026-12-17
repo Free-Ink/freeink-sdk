@@ -35,13 +35,6 @@
 
 namespace BoardConfig {
 
-// Sticky has no output codec (PDM mic in only) — just the LEDC buzzer on GPIO48,
-// driven by the Buzzer lib. output=None so hasAudio() stays false; the buzzer
-// field carries the tone pin (mirrors how MURPHY_AUDIO carries its buzzer).
-constexpr AudioConfig STICKY_AUDIO = {AudioOutput::None,    PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED,
-                                      PIN_UNASSIGNED,       PIN_UNASSIGNED, true,           PIN_UNASSIGNED,
-                                      PIN_UNASSIGNED,       PIN_UNASSIGNED, 0,              48};
-
 // --- Sticky (Seeed Sticky) — ESP32-S3R8, SSD1677 + GT911 touch ---------------
 // 3.97" 800x480 B/W e-paper on a 24-pin FPC, controller confirmed SSD1677 by the
 // vendor peripheral demo (pin_config.h: "E-paper SSD1677 (SPI)") — same driver,
@@ -58,76 +51,230 @@ constexpr AudioConfig STICKY_AUDIO = {AudioOutput::None,    PIN_UNASSIGNED, PIN_
 //     bus-sharing / CS arbitration with the panel needs a hardware check.
 //   * PDM mic pins (19/20/38) are from the schematic/spec; no vendor demo uses the
 //     mic, so they're unconfirmed in code.
+namespace seeed_sticky {
+
+// --- Pins ---------------------------------------------------------------------
+// SPI bus, shared by the display and the SD card. The vendor demo's pin_config.h
+// confirms SCLK/MOSI/MISO as the EPD bus pins. SD bus-sharing is inferred (the
+// demo doesn't exercise SD): verify CS/transactions don't collide with the panel
+// on hardware.
+constexpr int8_t SPI_BUS0_SCLK = 13;
+constexpr int8_t SPI_BUS0_MOSI = 14;  // SDI
+constexpr int8_t SPI_BUS0_MISO = 12;
+constexpr int8_t SPI_CS_EPD = 15;
+constexpr int8_t SPI_CS_SD = 8;
+
+constexpr int8_t GPIO_EPD_DC = 16;
+constexpr int8_t GPIO_EPD_RST = 17;
+constexpr int8_t GPIO_EPD_BUSY = 18;
+constexpr int8_t GPIO_EPD_POWER = 47;  // EP_PWR_EN
+
+constexpr int8_t GPIO_SD_POWER = 10;  // SD_PWR_EN
+
+// OK/confirm is the power button (vendor demo: PIN_BTN_OK = PIN_POWER_BTN).
+// back/left/right come from touch. Active-low (10K pull-ups to VDD_3V3, button to
+// GND).
+constexpr int8_t GPIO_BUTTON_OK = 4;
+constexpr int8_t GPIO_BUTTON_UP = 5;
+constexpr int8_t GPIO_BUTTON_DOWN = 6;
+
+// CHARGE_STATE from the BQ25616. There is no battery ADC pin (the fuel gauge reads
+// the battery) and no USB detect: PWR_IN_VOLT (GPIO9 ADC) is board-support, not a
+// digital detect.
+constexpr int8_t GPIO_CHARGE_STATUS = 40;
+
+// I2C bus 0 (Wire): touch.
+constexpr int8_t I2C_BUS0_SDA = 3;
+constexpr int8_t I2C_BUS0_SCL = 2;
+
+constexpr int8_t GPIO_TOUCH_INT = 21;
+constexpr int8_t GPIO_TOUCH_RST = 41;
+constexpr int8_t GPIO_TOUCH_POWER = 42;  // TOUCH_EN
+
+// I2C bus 1 (Wire1, the BFG/MISC bus): fuel gauge, RTC, temperature/humidity, IMU.
+// NOTE: GPIO0 is an ESP32-S3 strapping pin — the board init must not leave a pull
+// state that corrupts boot mode.
+constexpr int8_t I2C_BUS1_SDA = 1;
+constexpr int8_t I2C_BUS1_SCL = 0;
+constexpr uint32_t I2C_BUS1_HZ = 400000;
+
+// No output codec, just an LEDC buzzer (Buzzer lib).
+constexpr int8_t PWM_BUZZER = 48;
+
+// PDM mic (MSM261DDB020); its power enable is active-high via a load switch.
+constexpr int8_t PDM_BUS0_CLK = 19;
+constexpr int8_t PDM_BUS0_DATA = 20;
+constexpr int8_t GPIO_MIC_ENABLE = 38;  // PDM_EN
+
+// PWR_HOLD and PWR_LOCK, driven HIGH first thing in boot (the vendor demo's first
+// init step) — see holdPowerRails().
+constexpr int8_t GPIO_POWER_HOLD = 45;
+constexpr int8_t GPIO_POWER_LOCK = 46;
+
+// EN_BAT_CHGn -> BQ25616 /CE, active-low (confirmed by Seeed's firmware team; native
+// firmware drives it). Without it the pin's JTAG reset-default pull-up disables
+// charging the whole time we're awake (~0.06 A USB input awake vs ~0.5 A once sleep
+// isolates the pad).
+constexpr int8_t GPIO_CHARGE_ENABLE = 39;
+
+// --- I2C devices --------------------------------------------------------------
+// I2C bus 0 (Wire): touch
+constexpr uint8_t I2C_ADDR_TOUCH_GT911 = 0x5D;
+constexpr uint8_t I2C_ADDR_TOUCH_GT911_ALT = 0x14;
+// I2C bus 1 (Wire1): sensors
+constexpr uint8_t I2C_ADDR_TEMP_HUMIDITY_SHT40 = 0x44;
+constexpr uint8_t I2C_ADDR_RTC_PCF8563 = 0x51;
+constexpr uint8_t I2C_ADDR_GAUGE_BQ27220 = 0x55;
+constexpr uint8_t I2C_ADDR_IMU_LSM6DS3 = 0x6A;  // LSM6DS3TR-C
+
+// --- Peripherals --------------------------------------------------------------
+constexpr DisplayPins DISPLAY_PINS = {
+    .sclk = SPI_BUS0_SCLK,
+    .mosi = SPI_BUS0_MOSI,
+    .cs = SPI_CS_EPD,
+    .dc = GPIO_EPD_DC,
+    .rst = GPIO_EPD_RST,
+    .busy = GPIO_EPD_BUSY,
+    .powerEnable = GPIO_EPD_POWER,
+};
+
+// 20 MHz: the SD clock Seeed's stock firmware uses.
+constexpr SdPins SD_PINS = {
+    .sclk = SPI_BUS0_SCLK,
+    .miso = SPI_BUS0_MISO,
+    .mosi = SPI_BUS0_MOSI,
+    .cs = SPI_CS_SD,
+    .powerEnable = GPIO_SD_POWER,
+    .separateSpi = false,
+    .spiHz = 20000000,
+    .powerActiveHigh = true,
+    .powerCycleOnMount = true,
+};
+
+constexpr InputPins BUTTONS = {
+    .confirm = GPIO_BUTTON_OK,
+    .up = GPIO_BUTTON_UP,
+    .down = GPIO_BUTTON_DOWN,
+    .power = GPIO_BUTTON_OK,
+    .powerActiveHigh = false,
+};
+
+// GT911 reports pixel coords, so the raw range is the panel size; standard
+// datasheet frame layout (RST wired -> reset/config dance runs).
+// gt911CoordsAtByte0: this panel's GT911 reports coords at byte 0 (no track-id),
+// like M5Paper — confirmed by raw point dumps during bring-up.
+// Portrait digitizer on a landscape panel: swapXY + flip both maps the sensor
+// frame onto the panel-native frame (confirmed by corner + menu bring-up taps).
+// rawMax* are the panel axes (post-swap).
+constexpr TouchConfig TOUCH = {
+    .controller = TouchController::Gt911,
+    .sda = I2C_BUS0_SDA,
+    .scl = I2C_BUS0_SCL,
+    .irq = GPIO_TOUCH_INT,
+    .reset = GPIO_TOUCH_RST,
+    .i2cAddress = I2C_ADDR_TOUCH_GT911,
+    .rawMinX = 0,
+    .rawMaxX = 799,
+    .rawMinY = 0,
+    .rawMaxY = 479,
+    .synthesizeConfirm = false,
+    .i2cAddressAlt = I2C_ADDR_TOUCH_GT911_ALT,
+    .irqActiveLow = false,
+    .gt911CoordsAtByte0 = true,
+    .powerEnable = GPIO_TOUCH_POWER,
+    .swapXY = true,
+    .flipX = true,
+    .flipY = true,
+    .hasHomeKey = false,
+    .powerEnableActiveHigh = true,
+};
+
+// output = None, so hasAudio() stays false; the buzzer field carries the tone pin.
+// The PDM mic is separate (MIC).
+constexpr AudioConfig AUDIO = {
+    .output = AudioOutput::None,
+    .buzzer = PWM_BUZZER,
+};
+
+// Wire1: the GT911 touch owns Wire on its own bus, so the gauge gets the second
+// I2C controller to avoid a clash. No I2C charger (BQ25616 status is a GPIO).
+constexpr BatteryGaugeConfig GAUGE = {
+    .i2cSda = I2C_BUS1_SDA,
+    .i2cScl = I2C_BUS1_SCL,
+    .i2cHz = I2C_BUS1_HZ,
+    .gaugeAddr = I2C_ADDR_GAUGE_BQ27220,
+    .i2cBus = 1,
+    .gaugeType = GaugeType::Bq27220,
+};
+
+constexpr MicConfig MIC = {
+    .input = MicInput::Pdm,
+    .clk = PDM_BUS0_CLK,
+    .data = PDM_BUS0_DATA,
+    .enable = GPIO_MIC_ENABLE,
+    .enableActiveHigh = true,
+};
+
+// imuSwapXY: the IMU sits 90° rotated vs the X3-frame convention — field report:
+// left/right tilt gestures landed on the up/down axis. Flip signs pending hardware
+// validation of gesture direction.
+constexpr SensorsConfig SENSORS = {
+    .i2cSda = I2C_BUS1_SDA,
+    .i2cScl = I2C_BUS1_SCL,
+    .i2cHz = I2C_BUS1_HZ,
+    .rtcAddr = I2C_ADDR_RTC_PCF8563,
+    .tempHumidityAddr = I2C_ADDR_TEMP_HUMIDITY_SHT40,
+    .imuAddr = I2C_ADDR_IMU_LSM6DS3,
+    .i2cBus = 1,
+    .rtcType = RtcType::Pcf8563,
+    .imuType = ImuType::Lsm6ds3,
+    .imuSwapXY = true,
+    .imuFlipX = false,
+    .imuFlipY = false,
+};
+
+constexpr PowerConfig POWER = {
+    .latch0 = GPIO_POWER_HOLD,
+    .latch1 = GPIO_POWER_LOCK,
+    .chargeEnable = GPIO_CHARGE_ENABLE,
+    .chargeEnableActiveHigh = false,
+};
+
+// Not measured: CrossPoint's historical default.
+constexpr ViewableInsets INSETS = {.top = 9, .right = 3, .bottom = 3, .left = 3};
+
+}  // namespace seeed_sticky
+
+// --- Profile ------------------------------------------------------------------
+// Not on this board: frontlight (the charge LED is board-support), LEDs (the
+// charge-state LED is charger-driven, not an addressable strip), SDMMC (SD is SPI),
+// a battery ADC pin, USB detect.
 constexpr BoardProfile STICKY = {
-    Board::Sticky,
-    "sticky",
-    InputStyle::DigitalConfirmPowerHold,  // shared OK/PWR: click confirms, hold sleeps
-    DisplayController::SSD1677,
-    800,
-    480,
-    {13, 14, 15, 16, 17, 18, 47},  // SCK13 MOSI(SDI)14 CS15 DC16 RST17 BUSY18, EP_PWR_EN47
-    0,  // displaySpiHz: 0 -> SSD1677 driver default (20 MHz). The vendor peripheral demo clocks it
-        // at a conservative 10 MHz; if the SD-shared bus proves flaky on hardware, pin this to 10000000.
-    // SD over SPI, sharing the display's SPI bus: SCLK13 / MOSI14 / MISO12 (the
-    // vendor demo's pin_config.h confirms these as the EPD bus pins), SD_CS8,
-    // SD_PWR_EN10. SD bus-sharing is inferred (the demo doesn't exercise SD) —
-    // verify CS/transactions don't collide with the panel on hardware.
-    // spiHz 20 MHz: the SD clock Seeed's stock firmware uses.
-    {13, 12, 14, 8, 10, false, 20000000},
-    // up5 down6; OK/confirm == power button GPIO4 (vendor demo: PIN_BTN_OK = PIN_POWER_BTN).
-    // back/left/right come from touch. Active-low (10K pull-ups to VDD_3V3, button to GND).
-    {PIN_UNASSIGNED, 4, PIN_UNASSIGNED, PIN_UNASSIGNED, 5, 6, 4, false},
-    PIN_UNASSIGNED,  // batteryAdc: none — uses the I2C fuel gauge below
-    40,              // batteryChargeStatus: CHARGE_STATE GPIO40 (from BQ25616)
-    2.0f,
-    PIN_UNASSIGNED,  // usbDetect: PWR_IN_VOLT (GPIO9 ADC) is board-support, not a digital detect
-    // GT911 touch on its own I2C bus (SDA3 SCL2 INT21 RST41, 0x5D alt 0x14). GT911
-    // reports pixel coords, so raw range == panel size; standard datasheet frame
-    // layout (RST wired -> reset/config dance runs, track-id present).
-    // gt911CoordsAtByte0=true: this panel's GT911 reports coords at byte 0 (no
-    // track-id), like M5Paper — confirmed by raw point dumps during bring-up.
-    // Portrait digitizer on a landscape panel: swapXY + flip both maps the sensor
-    // frame onto the panel-native frame (confirmed by corner + menu bring-up taps).
-    // rawMax* are the panel axes (post-swap). powerEnable=GPIO42 (TOUCH_EN).
-    {TouchController::Gt911, 3, 2, 21, 41, 0x5D, 0, 799, 0, 479, false, 0x14, false, true, 42, true, true, true},
-    NO_FRONTLIGHT,  // e-paper, no frontlight (charge LED is board-support)
-    STICKY_AUDIO,   // no output codec; LEDC buzzer on GPIO48 (Buzzer lib). PDM mic is separate (mic field)
-    NO_LEDS,        // charge-state LED is charger-driven, not an addressable strip
-    NO_FLIP,        // mount orientation pending validation; see note above
-    NO_SDMMC,       // SD is SPI, not 4-bit SDMMC
-    // BQ27220 fuel gauge at 0x55 on the BFG/MISC I2C bus: SDA=GPIO1, SCL=GPIO0.
-    // NOTE: GPIO0 is an ESP32-S3 strapping pin — the board init must not leave a
-    // pull state that corrupts boot mode. No I2C charger (BQ25616 status is GPIO40).
-    // Bus 1 (Wire1): the GT911 touch above owns Wire (SDA3/SCL2); the gauge is on a
-    // separate physical bus, so it gets the second I2C controller to avoid a clash.
-    {1, 0, 400000, 0x55, 0, 1},
-    // Microphone: PDM mic (MSM261DDB020) — PDM_CLK GPIO19, PDM_DATA GPIO20, mic
-    // power/enable (PDM_EN) GPIO38 (active-high via a load switch).
-    {MicInput::Pdm, 19, 20, 38, true},
-    // Sensors on the shared sensor I2C bus (SDA1/SCL0, same as the fuel gauge):
-    // PCF8563 RTC (0x51), SHT40 temp/humidity (0x44), LSM6DS3TR-C IMU (0x6A).
-    // imuSwapXY: the IMU sits 90° rotated vs the X3-frame convention — field
-    // report: left/right tilt gestures landed on the up/down axis. Flip signs
-    // pending hardware validation of gesture direction.
-    {1, 0, 400000, 0x51, 0x44, 0x6A, 1, RtcType::Pcf8563, ImuType::Lsm6ds3, true},
-    1.2f,  // uiScale: touch device, 3.97" 800x480 — bump chrome to finger size
-    // Power latch: PWR_HOLD GPIO45 + PWR_LOCK GPIO46, driven HIGH first thing in
-    // boot (the vendor demo's first init step) — see holdPowerRails().
-    // chargeEnable: EN_BAT_CHGn GPIO39 -> BQ25616 /CE, active-low (confirmed by
-    // Seeed's firmware team; native firmware drives it). Without it the pin's
-    // JTAG reset-default pull-up disables charging the whole time we're awake
-    // (~0.06 A USB input awake vs ~0.5 A once sleep isolates the pad).
-    {45, 46, 39, false},
-    0,                   // displayControllerVariant
-    {},                  // viewableInsets
-    false,               // batteryChargeStatusActiveHigh
-    NO_I2C_FRONTLIGHT,   // i2cFrontlight
-    {},                  // haptic
-    0,                   // headerOffsetY
-    0,                   // cornerRadius
-    0,                   // tabBarOffsetY
-    100,                 // tabBarHeightPct
-    100,                 // tabBarWidthPct
-    68};                 // wifiMaxTxPower: 17 dBm, the cap Seeed's stock firmware applies
+    .board = Board::Sticky,
+    .name = "sticky",
+    .inputStyle = InputStyle::DigitalConfirmPowerHold,  // shared OK/PWR: click confirms, hold sleeps
+    .displayController = DisplayController::SSD1677,
+    .displayWidth = 800,
+    .displayHeight = 480,
+    .display = seeed_sticky::DISPLAY_PINS,
+    // 0 = SSD1677 driver default (20 MHz). The vendor peripheral demo clocks it at a
+    // conservative 10 MHz; if the SD-shared bus proves flaky on hardware, pin this
+    // to 10000000.
+    .displaySpiHz = 0,
+    .sd = seeed_sticky::SD_PINS,
+    .input = seeed_sticky::BUTTONS,
+    .batteryChargeStatus = seeed_sticky::GPIO_CHARGE_STATUS,
+    .touch = seeed_sticky::TOUCH,
+    .audio = seeed_sticky::AUDIO,
+    .orientation = NO_FLIP,  // mount orientation pending validation; see note above
+    .batteryGauge = seeed_sticky::GAUGE,
+    .mic = seeed_sticky::MIC,
+    .sensors = seeed_sticky::SENSORS,
+    .uiScale = 1.2f,  // touch device, 3.97" 800x480 — bump chrome to finger size
+    .power = seeed_sticky::POWER,
+    .viewableInsets = seeed_sticky::INSETS,
+    .batteryChargeStatusActiveHigh = false,
+    .wifiMaxTxPower = 68,  // 17 dBm, the cap Seeed's stock firmware applies
+};
 
 }  // namespace BoardConfig

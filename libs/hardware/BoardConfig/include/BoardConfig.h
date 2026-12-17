@@ -515,6 +515,15 @@ FREEINK_CHECK_TOUCH_DRIVER(1, -, DEFAULT_DEVICE)  // a device missing above stil
 #undef FREEINK_CHECK_TOUCH_DRIVER
 #endif
 
+// Profile members whose requirement depends on another member, which the
+// compiler's missing-member check (boards/BoardList.h) cannot see. Every row is
+// checked, selected or not.
+#define FREEINK_CHECK_PROFILE(device, board, profile)                                         \
+  static_assert(profile.batteryAdc == PIN_UNASSIGNED || profile.batteryDividerMultiplier > 0.0f, \
+                #profile ".batteryAdc is set, so batteryDividerMultiplier is required");
+FREEINK_BOARDS(FREEINK_CHECK_PROFILE)
+#undef FREEINK_CHECK_PROFILE
+
 // Runtime-active profile. Defaults to DEFAULT_DEVICE — identical to the old
 // compile-time behavior when only one device is in the build. A consumer that
 // ships multiple same-MCU devices in one binary calls selectDevice() after its

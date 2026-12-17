@@ -102,7 +102,7 @@ struct DisplayPins {
   int8_t dc;
   int8_t rst;
   int8_t busy;
-  int8_t powerEnable;
+  int8_t powerEnable = PIN_UNASSIGNED;
 };
 
 struct SdPins {
@@ -110,17 +110,18 @@ struct SdPins {
   int8_t miso;
   int8_t mosi;
   int8_t cs;
-  int8_t powerEnable;
+  int8_t powerEnable = PIN_UNASSIGNED;
   bool separateSpi;
-  uint32_t spiHz;  // 0 = use the SD manager default (40 MHz)
-  // Polarity of powerEnable. true (default) = active-high (drive HIGH to power the
-  // card, LOW to cut it) as on most boards. false = active-LOW enable (e.g. X4 Pro's
-  // GPIO5, which gates the card while held LOW); the sleep path must then drive it
-  // HIGH to power the card down. Defaulted so existing initializers stay valid.
+  uint32_t spiHz = 0;  // 0 = use the SD manager default (40 MHz)
+  // Polarity of powerEnable: true = active-high (drive HIGH to power the card, LOW
+  // to cut it). false = active-LOW enable (e.g. X4 Pro's GPIO5, which gates the card
+  // while held LOW); the sleep path then drives it HIGH to power the card down.
+  // Only read when powerEnable is set; a profile that sets powerEnable sets this.
   bool powerActiveHigh = true;
   // SDMMC mount power-cycles powerEnable (off 80 ms, on 120 ms) before each
   // attempt, as the X4 Pro's stock mountSD does. false just holds it on — for
   // boards whose enable also feeds other already-running peripherals (Picco).
+  // Only read for an SDMMC card with powerEnable set; such a profile sets this.
   bool powerCycleOnMount = true;
 };
 
@@ -130,9 +131,9 @@ struct SdmmcPins {
   int8_t clk;
   int8_t cmd;
   int8_t d0;
-  int8_t d1;
-  int8_t d2;
-  int8_t d3;
+  int8_t d1 = PIN_UNASSIGNED;
+  int8_t d2 = PIN_UNASSIGNED;
+  int8_t d3 = PIN_UNASSIGNED;
   uint8_t busWidth;  // 0 = not an SDMMC board (use SdPins/SPI), 1 or 4 = SDMMC
 };
 
@@ -164,26 +165,28 @@ struct BatteryGaugeConfig {
   int8_t i2cScl;
   uint32_t i2cHz;
   uint8_t gaugeAddr;    // BQ27220 = 0x55; CW2017 = 0x63; CW2015 = 0x62; 0 = no I2C gauge (use ADC)
-  uint8_t chargerAddr;  // BQ25896 = 0x6B; SGM41562 = 0x03; 0 = none
-  // Arduino I2C controller index: 0 = Wire, 1 = Wire1. Default 0. Set to 1 on
+  uint8_t chargerAddr = 0;  // BQ25896 = 0x6B; SGM41562 = 0x03; 0 = none
+  // Arduino I2C controller index: 0 = Wire, 1 = Wire1. Set to 1 on
   // boards where the gauge sits on a different physical bus than another I2C
   // peripheral (e.g. Sticky's GT911 touch on Wire/SDA3-SCL2 vs gauge on
   // Wire1/SDA1-SCL0) so they don't fight over one controller. Only honored on
   // multi-bus SoCs (SOC_I2C_NUM > 1); single-bus parts (ESP32-C3) ignore it.
-  uint8_t i2cBus = 0;
-  GaugeType gaugeType = GaugeType::Bq27220;  // register map / init to use
+  uint8_t i2cBus;
+  GaugeType gaugeType;  // register map / init to use
   // BQ27220 cell capacity for BatteryMonitor::loadDesignCapacity(); 0 = leave it alone.
   uint16_t designCapacityMah = 0;
-  ChargerType chargerType = ChargerType::Bq25896;  // register map for chargerAddr
+  // Register map for chargerAddr. Only read when chargerAddr is set; a profile that
+  // sets chargerAddr sets this.
+  ChargerType chargerType = ChargerType::Bq25896;
 };
 
 struct InputPins {
-  int8_t back;
-  int8_t confirm;
-  int8_t left;
-  int8_t right;
-  int8_t up;
-  int8_t down;
+  int8_t back = PIN_UNASSIGNED;
+  int8_t confirm = PIN_UNASSIGNED;
+  int8_t left = PIN_UNASSIGNED;
+  int8_t right = PIN_UNASSIGNED;
+  int8_t up = PIN_UNASSIGNED;
+  int8_t down = PIN_UNASSIGNED;
   int8_t power;
   bool powerActiveHigh;  // true = pressed reads HIGH (INPUT_PULLDOWN); false = active-LOW (INPUT_PULLUP)
   int8_t adcLadderPin = PIN_UNASSIGNED;  // ADC pin for single resistor ladder (e.g. OnePage GPIO4)
@@ -203,7 +206,7 @@ struct TouchConfig {
   uint16_t rawMinX, rawMaxX;  // raw controller range, mapped to display coords
   uint16_t rawMinY, rawMaxY;
   bool synthesizeConfirm;  // emit a CONFIRM button event on tap
-  uint8_t i2cAddressAlt;   // alternate I2C address to probe (GT911 0x14; 0 = none)
+  uint8_t i2cAddressAlt = 0;   // alternate I2C address to probe (GT911 0x14; 0 = none)
   // Asserted level of the irq pin (true = LOW). Reported by
   // InputManager::touchWakeIrqActiveLow() so a host can arm the right level as a
   // light-sleep wake source; the GT911 INT-wake path also refuses to configure a
@@ -212,28 +215,28 @@ struct TouchConfig {
   // GT911 point-frame layout: false = datasheet standard (track-id at 0x8150, so
   // coords start at byte 1); true = coords start at byte 0 (no track-id), as seen
   // on M5Paper's GT911 which boots without a reset/config dance. Ignored (CHSC6x).
-  bool gt911CoordsAtByte0;
+  bool gt911CoordsAtByte0 = false;
   // Touch power-rail enable. PIN_UNASSIGNED on boards whose touch controller is always
   // powered; otherwise driven to its ON level before the reset/probe on boards that
   // gate it (e.g. Sticky's active-high TOUCH_EN, or the X4 Pro's active-low GPIO2).
-  // Default keeps existing initializers valid.
   int8_t powerEnable = PIN_UNASSIGNED;
   // Touch-to-panel mounting correction, applied to the raw coords so the touch
   // frame aligns with the display's NATIVE (panel) frame before orientation
   // mapping. swapXY first (digitizer rotated 90° vs panel, e.g. Sticky's portrait
   // sensor on a landscape panel), then per-axis flip. rawMinX/MaxX/etc describe the
-  // POST-swap (panel) axes. Defaults = aligned. The display orientation is handled
+  // POST-swap (panel) axes. All false = aligned. The display orientation is handled
   // separately by GfxRenderer::tapToLogical, so taps follow rotation automatically.
-  bool swapXY = false;
-  bool flipX = false;
-  bool flipY = false;
+  bool swapXY;
+  bool flipX;
+  bool flipY;
   // Capacitive home key below the panel, reported by the touch controller itself
   // (GT911 "have key" status bit 0x10, surfaced as InputManager::wasHomeKeyPressed()).
   // Lets firmware move "exit to home" off a swipe gesture on boards that have one.
   bool hasHomeKey = false;
-  // Polarity of powerEnable. true (default) = active-high (drive HIGH to power the
-  // controller). false = active-LOW (drive LOW to power it, e.g. X4 Pro's GPIO2). The
-  // reset path drives the ON level; the sleep path drives the OFF level.
+  // Polarity of powerEnable. true = active-high (drive HIGH to power the controller).
+  // false = active-LOW (drive LOW to power it, e.g. X4 Pro's GPIO2). The reset path
+  // drives the ON level; the sleep path drives the OFF level. Only read when
+  // powerEnable is set; a profile that sets powerEnable sets this.
   bool powerEnableActiveHigh = true;
 };
 
@@ -290,7 +293,7 @@ struct I2cFrontlightConfig {
   int8_t scl;
   uint32_t i2cHz;
   uint8_t address;
-  int8_t enable;
+  int8_t enable = PIN_UNASSIGNED;
 };
 constexpr I2cFrontlightConfig NO_I2C_FRONTLIGHT = {I2cFrontlightController::None, PIN_UNASSIGNED, PIN_UNASSIGNED, 0,
                                                    0, PIN_UNASSIGNED};
@@ -298,18 +301,18 @@ constexpr I2cFrontlightConfig NO_I2C_FRONTLIGHT = {I2cFrontlightController::None
 // Audio output description (AudioOutput::None disables it).
 struct AudioConfig {
   AudioOutput output;
-  int8_t bclk;    // I2S bit clock (unused for PWM buzzer)
-  int8_t lrclk;   // I2S word select (unused for PWM buzzer)
-  int8_t dout;    // I2S data out, or the PWM pin for a buzzer
-  int8_t mclk;    // I2S master clock (PIN_UNASSIGNED if not wired)
-  int8_t enable;  // codec power / rail enable pin (PIN_UNASSIGNED if none)
-  bool enableActiveHigh;
-  int8_t ampEnable;  // separate speaker-amp enable (e.g. AW8737A SPK_EN), held
+  int8_t bclk = PIN_UNASSIGNED;    // I2S bit clock (unused for PWM buzzer)
+  int8_t lrclk = PIN_UNASSIGNED;   // I2S word select (unused for PWM buzzer)
+  int8_t dout = PIN_UNASSIGNED;    // I2S data out, or the PWM pin for a buzzer
+  int8_t mclk = PIN_UNASSIGNED;    // I2S master clock (PIN_UNASSIGNED if not wired)
+  int8_t enable = PIN_UNASSIGNED;  // codec power / rail enable pin (PIN_UNASSIGNED if none)
+  bool enableActiveHigh = true;
+  int8_t ampEnable = PIN_UNASSIGNED;  // separate speaker-amp enable (e.g. AW8737A SPK_EN), held
                      // high only while playing; PIN_UNASSIGNED if none. Active-high.
-  int8_t codecSda;   // codec control I2C — may be a shared bus (e.g. touch)
-  int8_t codecScl;
-  uint8_t codecAddr;  // 7-bit codec address, 0 = no control codec
-  int8_t buzzer;      // separate LEDC tone pin (PIN_UNASSIGNED if none)
+  int8_t codecSda = PIN_UNASSIGNED;   // codec control I2C — may be a shared bus (e.g. touch)
+  int8_t codecScl = PIN_UNASSIGNED;
+  uint8_t codecAddr = 0;  // 7-bit codec address, 0 = no control codec
+  int8_t buzzer = PIN_UNASSIGNED;      // separate LEDC tone pin (PIN_UNASSIGNED if none)
 };
 
 struct LedConfig {
@@ -330,8 +333,8 @@ struct MicConfig {
   MicInput input;
   int8_t clk;     // PDM clock (output to mic)
   int8_t data;    // PDM data (input from mic)
-  int8_t enable;  // mic power/enable pin (PIN_UNASSIGNED if none)
-  bool enableActiveHigh;
+  int8_t enable = PIN_UNASSIGNED;  // mic power/enable pin (PIN_UNASSIGNED if none)
+  bool enableActiveHigh = true;
 };
 
 enum class RtcType : uint8_t { None, Pcf8563, Ds3231, Rx8130, Pcf85063 };
@@ -344,10 +347,10 @@ struct SensorsConfig {
   int8_t i2cSda;
   int8_t i2cScl;
   uint32_t i2cHz;
-  uint8_t rtcAddr;           // PCF8563 = 0x51, DS3231 = 0x68; 0 = none
-  uint8_t tempHumidityAddr;  // SHT40 = 0x44; 0 = none
-  uint8_t imuAddr;           // LSM6DS3TR-C = 0x6A, QMI8658 = 0x6B/0x6A, BMI270 = 0x68/0x69; 0 = none
-  uint8_t i2cBus = 0;        // 0 = Wire, 1 = Wire1 on multi-bus SoCs
+  uint8_t rtcAddr = 0;           // PCF8563 = 0x51, DS3231 = 0x68; 0 = none
+  uint8_t tempHumidityAddr = 0;  // SHT40 = 0x44; 0 = none
+  uint8_t imuAddr = 0;           // LSM6DS3TR-C = 0x6A, QMI8658 = 0x6B/0x6A, BMI270 = 0x68/0x69; 0 = none
+  uint8_t i2cBus;        // 0 = Wire, 1 = Wire1 on multi-bus SoCs
   RtcType rtcType = RtcType::None;
   ImuType imuType = ImuType::None;
   // IMU mount correction, applied to raw accel + gyro samples so Imu::read()
@@ -387,111 +390,32 @@ struct PowerConfig {
 };
 
 // Panel rows/columns the device's bezel physically overlaps, in the panel's
-// native portrait frame; firmware keeps content out of them. The default is
-// the value CrossPoint historically hardcoded for every board (tuned on the
-// X4 bezel) — override per profile as boards are measured.
+// native portrait frame; firmware keeps content out of them. Boards not yet
+// measured use {9, 3, 3, 3}, the value CrossPoint historically hardcoded for every
+// board (tuned on the X4 bezel).
 struct ViewableInsets {
-  uint8_t top = 9;
-  uint8_t right = 3;
-  uint8_t bottom = 3;
-  uint8_t left = 3;
+  uint8_t top;
+  uint8_t right;
+  uint8_t bottom;
+  uint8_t left;
 };
 
 // GPIO-driven vibration motor, PWM duty controls drive strength.
 // Frequency is board configuration, not the pattern repetition rate.
 struct HapticConfig {
-  int8_t gpio = PIN_UNASSIGNED;
-  bool activeHigh = true;
+  int8_t gpio;
+  bool activeHigh;
   // An on/off motor line on the board's I/O expander instead of an ESP GPIO;
   // gpio and pwmFrequency are unused. Only the Metalio E-Ink4-Plus (TCA9555
-  // P0.3) implements it; other boards must leave it false.
-  bool viaExpander = false;
-  uint32_t pwmFrequency = 20000;
+  // P0.3) implements it; other boards set it false.
+  bool viaExpander;
+  uint32_t pwmFrequency;
 };
+constexpr HapticConfig NO_HAPTIC = {PIN_UNASSIGNED, true, false, 20000};
 
-struct BoardProfile {
-  Board board;
-  const char* name;
-  InputStyle inputStyle;
-  DisplayController displayController;
-  uint16_t displayWidth;
-  uint16_t displayHeight;
-  DisplayPins display;
-  uint32_t displaySpiHz;  // 0 = use the panel driver's controller-appropriate default
-  SdPins sd;
-  InputPins input;
-  int8_t batteryAdc;
-  int8_t batteryChargeStatus;
-  float batteryDividerMultiplier;
-  int8_t usbDetect;
-  TouchConfig touch;
-  FrontlightConfig frontlight;
-  AudioConfig audio;
-  LedConfig leds;
-  DisplayOrientation orientation;   // panel mount transform (mirrorX/mirrorY)
-  SdmmcPins sdmmc;                  // 4-bit SDMMC wiring (busWidth 0 = use SPI/SdFat)
-  BatteryGaugeConfig batteryGauge;  // I2C fuel gauge (gaugeAddr 0 = use ADC pin)
-  // Microphone (PDM in). Defaulted so existing profiles need no change; a board
-  // with a mic sets it. PIN_UNASSIGNED is -1 — do NOT rely on zero-init here.
-  MicConfig mic = {MicInput::None, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, true};
-  // On-board I2C sensors (RTC / temp+humidity / IMU). Defaulted to "none"; a
-  // board with sensors sets the bus pins + each present sensor's address.
-  SensorsConfig sensors = {PIN_UNASSIGNED, PIN_UNASSIGNED, 0, 0, 0, 0, 0, RtcType::None, ImuType::None};
-  // Multiplier the firmware applies to its whole fixed-pixel layout (fonts,
-  // padding, row and icon sizes) for panels denser than the ~220-235 PPI the
-  // themes were drawn for. 1.0 = the themes' own pixel sizes.
-  float uiScale = 1.0f;
-  // Power-rail latch pins (see PowerConfig). Defaulted so existing profiles
-  // need no change; a board with a latch sets it.
-  PowerConfig power = {};
-  // Panel-controller variant byte, filled in at boot by the display probe when it
-  // matters (UC8279 800x480: VER byte2 LUT_VER, 0x02 vs 0x68 — selects which AA
-  // waveform table the driver uploads). 0 = not probed / not applicable.
-  uint8_t displayControllerVariant = 0;
-  // Bezel-covered edge insets. Defaulted so existing profiles need no change;
-  // a measured board overrides it.
-  ViewableInsets viewableInsets = {};
-  // Polarity of batteryChargeStatus. Default is the MCP73832-style /STAT that
-  // every earlier board uses: open-drain, LOW = charging, read with the internal
-  // pull-up. true = the line is push-pull driven HIGH while charging and carries
-  // no pull (the X4 Pro's GPIO21, recovered from the stock Cw2017PowerHal —
-  // stock configures it input/no-pull and reports the raw level).
-  bool batteryChargeStatusActiveHigh = false;
-  // I2C frontlight (LM3630A). Defaulted so existing profiles need no change;
-  // a board with one sets it (EEGO A4).
-  I2cFrontlightConfig i2cFrontlight = NO_I2C_FRONTLIGHT;
-  HapticConfig haptic = {};
-  // Pixels the firmware lowers its header band's top edge (status line, title)
-  // from the theme's fixed position; the band's bottom edge stays put.
-  // Defaulted so existing profiles need no change.
-  int8_t headerOffsetY = 0;
-  // Radius of the panel's rounded viewable corners. Chrome placed in a corner
-  // (header status line, footer readouts) keeps at least this far from the
-  // side edges; viewableInsets stays the straight-edge clearance.
-  uint8_t cornerRadius = 0;
-  // Bottom tab bar fit to the panel: pixels it moves down, its drawn height as
-  // a percent of the theme's (bottom-aligned in the theme's slot, so the layout
-  // above keeps its size), and the share of the row its tabs spread across
-  // (centered). Defaults keep the theme's layout.
-  int8_t tabBarOffsetY = 0;
-  uint8_t tabBarHeightPct = 100;
-  uint8_t tabBarWidthPct = 100;
-  // WiFi transmit-power ceiling in 0.25 dBm units (esp_wifi_set_max_tx_power),
-  // applied whenever WiFi starts. 0 = the radio's default.
-  uint8_t wifiMaxTxPower = 0;
-  // Polarity of `usbDetect`. Default matches the documented "HIGH = USB present".
-  // False = the pin is driven LOW while a cable is attached, so consumers must
-  // read it with a pull-up and invert.
-  bool usbDetectActiveHigh = true;
-  // Pixels the firmware lowers its bottom status line (toward the screen edge)
-  // from the theme's position.
-  int8_t statusBarOffsetY = 0;
-  // Side clearance for chrome in the bottom corners (status line, footer
-  // readouts) when those corners need more room than cornerRadius. 0 = use
-  // cornerRadius.
-  uint8_t bottomCornerRadius = 0;
-};
-
+// "Absent" values for optional features: the BoardProfile defaults, and what a
+// positional profile writes for a feature its board does not have. Spelled out
+// field by field: `{}` would leave pins at 0 (GPIO0), not PIN_UNASSIGNED.
 constexpr TouchConfig NO_TOUCH = {TouchController::None,
                                   PIN_UNASSIGNED,
                                   PIN_UNASSIGNED,
@@ -504,6 +428,10 @@ constexpr TouchConfig NO_TOUCH = {TouchController::None,
                                   0,
                                   false,
                                   0,
+                                  false,
+                                  false,
+                                  PIN_UNASSIGNED,
+                                  false,
                                   false,
                                   false};
 constexpr FrontlightConfig NO_FRONTLIGHT = {PIN_UNASSIGNED, 0, 0, true};
@@ -521,8 +449,6 @@ constexpr AudioConfig NO_AUDIO = {AudioOutput::None,
                                   PIN_UNASSIGNED};
 constexpr LedConfig NO_LEDS = {PIN_UNASSIGNED, 0, LedColorOrder::GRB, false};
 
-// Defaults matching the BoardProfile member initializers, so a profile can set a
-// trailing field (e.g. uiScale) positionally without spelling out the literals.
 constexpr MicConfig NO_MIC = {MicInput::None, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, true};
 constexpr SensorsConfig NO_SENSORS = {PIN_UNASSIGNED, PIN_UNASSIGNED, 0, 0, 0, 0, 0, RtcType::None, ImuType::None};
 
@@ -532,7 +458,98 @@ constexpr DisplayOrientation MIRROR_X = {true, false};   // horizontal mirror
 constexpr DisplayOrientation MIRROR_Y = {false, true};   // vertical mirror
 constexpr SdmmcPins NO_SDMMC = {
     PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0};
-constexpr BatteryGaugeConfig NO_GAUGE = {PIN_UNASSIGNED, PIN_UNASSIGNED, 0, 0, 0};  // ADC battery
+constexpr BatteryGaugeConfig NO_GAUGE = {PIN_UNASSIGNED, PIN_UNASSIGNED, 0, 0, 0, 0, GaugeType::Bq27220};  // ADC battery
+
+// One board's hardware description.
+//
+// Members without a default are REQUIRED: boards/BoardList.h makes leaving one out
+// a compile error (-Wmissing-field-initializers). Members with a default are the
+// ones a board may not have; the default means "absent" (PIN_UNASSIGNED, address
+// 0, a NO_* feature) or "use the driver's own value" (0). A profile still sets a
+// defaulted member explicitly whenever the board uses it. Profiles in boards/xteink/
+// show the style: designated initializers, in declaration order.
+struct BoardProfile {
+  Board board;
+  const char* name;
+  InputStyle inputStyle;
+  DisplayController displayController;
+  uint16_t displayWidth;
+  uint16_t displayHeight;
+  DisplayPins display;
+  uint32_t displaySpiHz = 0;  // 0 = use the panel driver's controller-appropriate default
+  SdPins sd;
+  InputPins input;
+  int8_t batteryAdc = PIN_UNASSIGNED;
+  int8_t batteryChargeStatus = PIN_UNASSIGNED;
+  // Voltage divider on batteryAdc (battery mV = ADC mV x this). Required when
+  // batteryAdc is set (BoardConfig.h checks it); unused otherwise.
+  float batteryDividerMultiplier = 0.0f;
+  int8_t usbDetect = PIN_UNASSIGNED;
+  TouchConfig touch = NO_TOUCH;
+  FrontlightConfig frontlight = NO_FRONTLIGHT;
+  AudioConfig audio = NO_AUDIO;
+  LedConfig leds = NO_LEDS;
+  DisplayOrientation orientation;               // panel mount transform (mirrorX/mirrorY)
+  SdmmcPins sdmmc = NO_SDMMC;                   // 4-bit SDMMC wiring (busWidth 0 = use SPI/SdFat)
+  BatteryGaugeConfig batteryGauge = NO_GAUGE;  // I2C fuel gauge (gaugeAddr 0 = use ADC pin)
+  // Microphone (PDM in).
+  MicConfig mic = NO_MIC;
+  // On-board I2C sensors (RTC / temp+humidity / IMU): the bus pins plus each
+  // present sensor's address.
+  SensorsConfig sensors = NO_SENSORS;
+  // Multiplier the firmware applies to its whole fixed-pixel layout (fonts,
+  // padding, row and icon sizes) for panels denser than the ~220-235 PPI the
+  // themes were drawn for. 1.0 = the themes' own pixel sizes.
+  float uiScale;
+  // Power-rail latch pins (see PowerConfig).
+  PowerConfig power = {};
+  // Panel-controller variant byte, filled in at boot by the display probe when it
+  // matters (UC8279 800x480: VER byte2 LUT_VER, 0x02 vs 0x68 — selects which AA
+  // waveform table the driver uploads). 0 = not probed / not applicable.
+  uint8_t displayControllerVariant = 0;
+  // Bezel-covered edge insets (see ViewableInsets).
+  ViewableInsets viewableInsets;
+  // Polarity of batteryChargeStatus. false = MCP73832-style /STAT: open-drain, LOW =
+  // charging, read with the internal pull-up. true = the line is push-pull driven
+  // HIGH while charging and carries no pull (the X4 Pro's GPIO21, recovered from the
+  // stock Cw2017PowerHal — stock configures it input/no-pull and reports the raw
+  // level). Only read when batteryChargeStatus is set; a profile that sets
+  // batteryChargeStatus sets this.
+  bool batteryChargeStatusActiveHigh = false;
+  // I2C frontlight (LM3630A on the EEGO A4, the Picco's dual LED driver).
+  I2cFrontlightConfig i2cFrontlight = NO_I2C_FRONTLIGHT;
+  HapticConfig haptic = NO_HAPTIC;
+  // Pixels the firmware lowers its header band's top edge (status line, title)
+  // from the theme's fixed position; the band's bottom edge stays put.
+  int8_t headerOffsetY = 0;
+  // Radius of the panel's rounded viewable corners. Chrome placed in a corner
+  // (header status line, footer readouts) keeps at least this far from the
+  // side edges; viewableInsets stays the straight-edge clearance.
+  uint8_t cornerRadius = 0;
+  // Bottom tab bar fit to the panel: pixels it moves down, its drawn height as
+  // a percent of the theme's (bottom-aligned in the theme's slot, so the layout
+  // above keeps its size), and the share of the row its tabs spread across
+  // (centered). Defaults keep the theme's layout.
+  int8_t tabBarOffsetY = 0;
+  uint8_t tabBarHeightPct = 100;
+  uint8_t tabBarWidthPct = 100;
+  // WiFi transmit-power ceiling in 0.25 dBm units (esp_wifi_set_max_tx_power),
+  // applied whenever WiFi starts. 0 = the radio's default.
+  uint8_t wifiMaxTxPower = 0;
+  // Polarity of `usbDetect`. true = HIGH while USB is present. false = the pin is
+  // driven LOW while a cable is attached, so consumers must read it with a pull-up
+  // and invert. Only read when usbDetect is set; a profile that sets usbDetect sets
+  // this.
+  bool usbDetectActiveHigh = true;
+  // Pixels the firmware lowers its bottom status line (toward the screen edge)
+  // from the theme's position.
+  int8_t statusBarOffsetY = 0;
+  // Side clearance for chrome in the bottom corners (status line, footer
+  // readouts) when those corners need more room than cornerRadius. 0 = use
+  // cornerRadius.
+  uint8_t bottomCornerRadius = 0;
+};
+
 
 // Board power hooks, called by holdPowerRails() for the active board: boardPowerUp
 // first, boardPowerRailsHeld after the latch and charge-enable pins are driven. A

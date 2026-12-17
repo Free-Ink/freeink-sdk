@@ -35,32 +35,113 @@ namespace BoardConfig {
 // the panel rotated sets `ROTATE_180` (or a mirror) here, and the SSD1677 driver
 // applies it in hardware (mirrorX via RAM addressing, mirrorY via gate scan). Any
 // board injects its own mount transform the same way.
-constexpr BoardProfile SILKSCREEN = {Board::Silkscreen,
-                                     "silkscreen",
-                                     InputStyle::XteinkAdcLadder,
-                                     DisplayController::SSD1677,
-                                     800,
-                                     480,
-                                     {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED},
-                                     0,  // displaySpiHz: SSD1677 default (20 MHz)
-                                     // SD on Silkscreen is 4-bit SDMMC. SdFat can't drive SDIO, so SDCardManager
-                                     // mounts an FsVolume on a native esp-idf SDMMC block device (FREEINK_SD_SDMMC);
-                                     // the wiring is in the sdmmc field below. These SPI sd pins are unused.
-                                     {39, 38, 40, 41, PIN_UNASSIGNED, true, 0},
-                                     {0, 1, 2, 3, 4, 5, 3, true},  // power button active-HIGH (INPUT_PULLDOWN) on Silkscreen
-                                     4,                            // batteryAdc GPIO4
-                                     PIN_UNASSIGNED,
-                                     2.0f,
-                                     PIN_UNASSIGNED,
-                                     NO_TOUCH,
-                                     // Primary brightness PWM (GPIO5). Warm/cool/rail/fault pins (GPIO6/7/17/18)
-                                     // are not driven.
-                                     {5, 20000, 8, true},
-                                     NO_AUDIO,
-                                     NO_LEDS,
-                                     NO_FLIP,
-                                     {39, 40, 38, 48, 42, 41, 4},  // SDMMC 4-bit: CLK39 CMD40 D0=38 D1=48 D2=42 D3=41
-                                     NO_GAUGE};
+namespace silkscreen {
+
+// --- Pins ---------------------------------------------------------------------
+// SPI bus for the display. Write-only.
+constexpr int8_t SPI_BUS0_SCLK = 8;
+constexpr int8_t SPI_BUS0_MOSI = 10;
+constexpr int8_t SPI_CS_EPD = 21;
+
+constexpr int8_t GPIO_EPD_DC = 4;
+constexpr int8_t GPIO_EPD_RST = 5;
+constexpr int8_t GPIO_EPD_BUSY = 6;
+
+// SD slot, 4-bit SDMMC. SdFat can't drive SDIO, so SDCardManager mounts an
+// FsVolume on a native esp-idf SDMMC block device (FREEINK_SD_SDMMC).
+constexpr int8_t SDMMC_BUS0_CLK = 39;
+constexpr int8_t SDMMC_BUS0_CMD = 40;
+constexpr int8_t SDMMC_BUS0_D0 = 38;
+constexpr int8_t SDMMC_BUS0_D1 = 48;
+constexpr int8_t SDMMC_BUS0_D2 = 42;
+constexpr int8_t SDMMC_BUS0_D3 = 41;
+
+constexpr int8_t GPIO_BUTTON_POWER = 3;  // active-HIGH (INPUT_PULLDOWN)
+
+constexpr int8_t ADC_BATTERY = 4;
+
+// Primary brightness PWM. The warm/cool/rail/fault pins (GPIO6/7/17/18) are not
+// driven.
+constexpr int8_t PWM_FRONTLIGHT = 5;
+
+// --- Peripherals --------------------------------------------------------------
+constexpr DisplayPins DISPLAY_PINS = {
+    .sclk = SPI_BUS0_SCLK,
+    .mosi = SPI_BUS0_MOSI,
+    .cs = SPI_CS_EPD,
+    .dc = GPIO_EPD_DC,
+    .rst = GPIO_EPD_RST,
+    .busy = GPIO_EPD_BUSY,
+};
+
+// The card runs SDMMC (SDMMC below). This is the SPI-mode view of the same card
+// pins, unused.
+constexpr SdPins SD_PINS = {
+    .sclk = SDMMC_BUS0_CLK,
+    .miso = SDMMC_BUS0_D0,
+    .mosi = SDMMC_BUS0_CMD,
+    .cs = SDMMC_BUS0_D3,
+    .separateSpi = true,
+};
+
+constexpr SdmmcPins SDMMC = {
+    .clk = SDMMC_BUS0_CLK,
+    .cmd = SDMMC_BUS0_CMD,
+    .d0 = SDMMC_BUS0_D0,
+    .d1 = SDMMC_BUS0_D1,
+    .d2 = SDMMC_BUS0_D2,
+    .d3 = SDMMC_BUS0_D3,
+    .busWidth = 4,
+};
+
+// Front buttons on the X4's resistor ladders: back..down are InputManager button
+// IDs (BTN_BACK = 0 ... BTN_DOWN = 5), NOT GPIOs. See xteink_c3::ADC_LADDER_BUTTONS.
+// Power is a real GPIO, active-HIGH here.
+constexpr InputPins BUTTONS = {
+    .back = 0,
+    .confirm = 1,
+    .left = 2,
+    .right = 3,
+    .up = 4,
+    .down = 5,
+    .power = GPIO_BUTTON_POWER,
+    .powerActiveHigh = true,
+};
+
+constexpr FrontlightConfig FRONTLIGHT = {
+    .gpio = PWM_FRONTLIGHT,
+    .pwmFrequency = 20000,
+    .pwmResolutionBits = 8,
+    .activeHigh = true,
+};
+
+// Not measured: CrossPoint's historical default.
+constexpr ViewableInsets INSETS = {.top = 9, .right = 3, .bottom = 3, .left = 3};
+
+}  // namespace silkscreen
+
+// --- Profile ------------------------------------------------------------------
+// Not on this board: touch, audio, LEDs, fuel gauge, mic, I2C sensors, a
+// charge-status pin, USB detect.
+constexpr BoardProfile SILKSCREEN = {
+    .board = Board::Silkscreen,
+    .name = "silkscreen",
+    .inputStyle = InputStyle::XteinkAdcLadder,
+    .displayController = DisplayController::SSD1677,
+    .displayWidth = 800,
+    .displayHeight = 480,
+    .display = silkscreen::DISPLAY_PINS,
+    .displaySpiHz = 0,  // SSD1677 driver default (20 MHz)
+    .sd = silkscreen::SD_PINS,
+    .input = silkscreen::BUTTONS,
+    .batteryAdc = silkscreen::ADC_BATTERY,
+    .batteryDividerMultiplier = 2.0f,
+    .frontlight = silkscreen::FRONTLIGHT,
+    .orientation = NO_FLIP,
+    .sdmmc = silkscreen::SDMMC,
+    .uiScale = 1.0f,
+    .viewableInsets = silkscreen::INSETS,
+};
 [[deprecated("renamed to SILKSCREEN")]] inline constexpr const BoardProfile& DE_LINK = SILKSCREEN;
 
 }  // namespace BoardConfig

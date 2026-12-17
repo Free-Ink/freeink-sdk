@@ -26,34 +26,186 @@
 #define FREEINK_BOARD_HAPTIC 1
 #define FREEINK_BOARD_SD_SDMMC 1
 #define FREEINK_BOARD_I2C_BUS_LOCK 1
+// Driver code (Wire, FreeRTOS): not held to BoardList.h's profile check.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 #include "MetalioEInk4Board.h"
+#pragma GCC diagnostic pop
 #endif
 
 namespace BoardConfig {
 
 // Metalio E-Ink 4: pin mapping follows metalio-hw-test v2.0.51 config.h.
 // The supplied GPIO workbook reverses DC/RST; see docs/metalio-eink4-support.md.
+namespace metalio_eink4 {
+
+// --- Pins ---------------------------------------------------------------------
+// SPI bus for the display. Write-only.
+constexpr int8_t SPI_BUS0_SCLK = 14;
+constexpr int8_t SPI_BUS0_MOSI = 8;
+constexpr int8_t SPI_CS_EPD = 45;
+
+constexpr int8_t GPIO_EPD_DC = 13;
+constexpr int8_t GPIO_EPD_RST = 18;
+constexpr int8_t GPIO_EPD_BUSY = 9;
+
+// SD slot, 1-bit SDMMC. GPIO46 is the input-only DAT3, unused in 1-bit mode; it
+// requires a board pull-up.
+constexpr int8_t SDMMC_BUS0_CLK = 38;
+constexpr int8_t SDMMC_BUS0_CMD = 40;
+constexpr int8_t SDMMC_BUS0_D0 = 39;
+
+// BOOT is confirm. Volume +/- sit on the TCA9555 expander and become up/down in
+// InputManager.
+constexpr int8_t GPIO_BUTTON_BOOT = 0;
+constexpr int8_t GPIO_BUTTON_POWER = 3;
+
+// I2C bus shared by touch, gauge, RTC and IMU (and the TCA9555 expander).
+constexpr int8_t I2C_BUS0_SDA = 41;
+constexpr int8_t I2C_BUS0_SCL = 42;
+constexpr uint32_t I2C_BUS0_HZ = 400000;
+
+constexpr int8_t GPIO_TOUCH_INT = 1;
+
+// I2S to the audio module. The mic shares BCLK as its clock and reads DIN.
+constexpr int8_t I2S_BUS0_BCLK = 6;
+constexpr int8_t I2S_BUS0_LRCLK = 43;  // WS
+constexpr int8_t I2S_BUS0_DOUT = 7;
+constexpr int8_t I2S_BUS0_DIN = 17;
+
+constexpr int8_t PWM_HAPTIC = 44;
+
+// --- I2C devices (I2C bus 0, Wire) -------------------------------------------
+constexpr uint8_t I2C_ADDR_TOUCH_CST816S = 0x15;
+constexpr uint8_t I2C_ADDR_IMU_SC7A20H = 0x19;
+constexpr uint8_t I2C_ADDR_RTC_PCF8563 = 0x51;
+constexpr uint8_t I2C_ADDR_GAUGE_BQ27220 = 0x55;
+// Also on the bus: the TCA9555 expander that switches the main, screen and SD rails
+// (MetalioEInk4Board.h).
+
+// --- Peripherals --------------------------------------------------------------
+constexpr DisplayPins DISPLAY_PINS = {
+    .sclk = SPI_BUS0_SCLK,
+    .mosi = SPI_BUS0_MOSI,
+    .cs = SPI_CS_EPD,
+    .dc = GPIO_EPD_DC,
+    .rst = GPIO_EPD_RST,
+    .busy = GPIO_EPD_BUSY,
+};
+
+// The card is SDMMC (SDMMC below); SdPins carries nothing.
+constexpr SdPins SD_PINS = {
+    .sclk = PIN_UNASSIGNED,
+    .miso = PIN_UNASSIGNED,
+    .mosi = PIN_UNASSIGNED,
+    .cs = PIN_UNASSIGNED,
+    .separateSpi = false,
+};
+
+constexpr SdmmcPins SDMMC = {
+    .clk = SDMMC_BUS0_CLK,
+    .cmd = SDMMC_BUS0_CMD,
+    .d0 = SDMMC_BUS0_D0,
+    .busWidth = 1,
+};
+
+constexpr InputPins BUTTONS = {
+    .confirm = GPIO_BUTTON_BOOT,
+    .power = GPIO_BUTTON_POWER,
+    .powerActiveHigh = false,
+};
+
+// Portrait digitizer -> native landscape: x = rawY, y = 479 - rawX.
+constexpr TouchConfig TOUCH = {
+    .controller = TouchController::Cst816s,
+    .sda = I2C_BUS0_SDA,
+    .scl = I2C_BUS0_SCL,
+    .irq = GPIO_TOUCH_INT,
+    .reset = PIN_UNASSIGNED,
+    .i2cAddress = I2C_ADDR_TOUCH_CST816S,
+    .rawMinX = 0,
+    .rawMaxX = 799,
+    .rawMinY = 0,
+    .rawMaxY = 479,
+    .synthesizeConfirm = false,
+    .irqActiveLow = true,
+    .swapXY = true,
+    .flipX = false,
+    .flipY = true,
+    .hasHomeKey = true,
+};
+
+constexpr AudioConfig AUDIO = {
+    .output = AudioOutput::MetalioModule,
+    .bclk = I2S_BUS0_BCLK,
+    .lrclk = I2S_BUS0_LRCLK,
+    .dout = I2S_BUS0_DOUT,
+};
+
+constexpr BatteryGaugeConfig GAUGE = {
+    .i2cSda = I2C_BUS0_SDA,
+    .i2cScl = I2C_BUS0_SCL,
+    .i2cHz = I2C_BUS0_HZ,
+    .gaugeAddr = I2C_ADDR_GAUGE_BQ27220,
+    .i2cBus = 0,
+    .gaugeType = GaugeType::Bq27220,
+};
+
+constexpr MicConfig MIC = {
+    .input = MicInput::MetalioModule,
+    .clk = I2S_BUS0_BCLK,
+    .data = I2S_BUS0_DIN,
+};
+
+constexpr SensorsConfig SENSORS = {
+    .i2cSda = I2C_BUS0_SDA,
+    .i2cScl = I2C_BUS0_SCL,
+    .i2cHz = I2C_BUS0_HZ,
+    .rtcAddr = I2C_ADDR_RTC_PCF8563,
+    .imuAddr = I2C_ADDR_IMU_SC7A20H,
+    .i2cBus = 0,
+    .rtcType = RtcType::Pcf8563,
+    .imuType = ImuType::Sc7a20h,
+};
+
+// Not measured: CrossPoint's historical default.
+constexpr ViewableInsets INSETS = {.top = 9, .right = 3, .bottom = 3, .left = 3};
+
+constexpr HapticConfig HAPTIC = {
+    .gpio = PWM_HAPTIC,
+    .activeHigh = true,
+    .viaExpander = false,
+    .pwmFrequency = 20000,
+};
+
+}  // namespace metalio_eink4
+
+// --- Profile ------------------------------------------------------------------
+// Not on this board: frontlight, LEDs, a battery ADC pin (the gauge reads the
+// battery), a charge-status pin, USB detect. The power rails are on the TCA9555
+// (see boardPowerUp below), not latch GPIOs.
 constexpr BoardProfile METALIO_EINK4 = {
-    Board::MetalioEInk4, "metalio_eink4", InputStyle::DigitalButtons,
-    DisplayController::SSD1677, 800, 480,
-    {14, 8, 45, 13, 18, 9, PIN_UNASSIGNED}, 10000000,
-    {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, false, 0},
-    // BOOT = confirm; volume +/- on TCA9555 become up/down in InputManager.
-    {PIN_UNASSIGNED, 0, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 3, false},
-    PIN_UNASSIGNED, PIN_UNASSIGNED, 2.0f, PIN_UNASSIGNED,
-    // Portrait digitizer -> native landscape: x=rawY, y=479-rawX.
-    {TouchController::Cst816s, 41, 42, 1, PIN_UNASSIGNED, 0x15,
-     0, 799, 0, 479, false, 0, true, false, PIN_UNASSIGNED, true, false, true, true},
-    NO_FRONTLIGHT,
-    {AudioOutput::MetalioModule, 6, 43, 7, PIN_UNASSIGNED, PIN_UNASSIGNED, true,
-     PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0, PIN_UNASSIGNED},
-    NO_LEDS, NO_FLIP,
-    // GPIO46 is input-only DAT3, unused in 1-bit mode; requires board pull-up.
-    {38, 40, 39, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 1},
-    {41, 42, 400000, 0x55, 0},
-    {MicInput::MetalioModule, 6, 17, PIN_UNASSIGNED, true},
-    {41, 42, 400000, 0x51, 0, 0x19, 0, RtcType::Pcf8563, ImuType::Sc7a20h}, 1.25f,
-    {}, 0, {}, false, NO_I2C_FRONTLIGHT, {44, true, false, 20000}};
+    .board = Board::MetalioEInk4,
+    .name = "metalio_eink4",
+    .inputStyle = InputStyle::DigitalButtons,
+    .displayController = DisplayController::SSD1677,
+    .displayWidth = 800,
+    .displayHeight = 480,
+    .display = metalio_eink4::DISPLAY_PINS,
+    .displaySpiHz = 10000000,
+    .sd = metalio_eink4::SD_PINS,
+    .input = metalio_eink4::BUTTONS,
+    .touch = metalio_eink4::TOUCH,
+    .audio = metalio_eink4::AUDIO,
+    .orientation = NO_FLIP,
+    .sdmmc = metalio_eink4::SDMMC,
+    .batteryGauge = metalio_eink4::GAUGE,
+    .mic = metalio_eink4::MIC,
+    .sensors = metalio_eink4::SENSORS,
+    .uiScale = 1.25f,
+    .viewableInsets = metalio_eink4::INSETS,
+    .haptic = metalio_eink4::HAPTIC,
+};
 
 #if FREEINK_DEVICE_METALIO_EINK4
 // Power up the TCA9555 expander, which switches the main, screen and SD rails.

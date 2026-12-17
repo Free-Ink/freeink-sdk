@@ -26,70 +26,154 @@
 namespace BoardConfig {
 
 // --- Murphy M4 — ESP32-S3R8, SSD1677 (480x800 portrait), FT6336U touch, dual frontlight ---
-// Touch wiring below follows the CrossPoint-derived Murphy Reader v1.2.16
-// implementation recovered from its ESP-IDF image. GPIO10 is the independent
-// SD power gate and GPIO4 is the display clock; neither is part of touch I2C.
-// Confirmed pins: display MOSI=3 SCK=4 CS=5 DC=6 RST=7 BUSY=8, SD CLK=16 CMD=15
-// D0=17 D1=18 D2=11 D3=14 power=10(active LOW), touch SDA=10 SCL=4 INT=44 power=45(active LOW).
+// Touch wiring follows the CrossPoint-derived Murphy Reader v1.2.16 implementation
+// recovered from its ESP-IDF image.
+namespace murphy_m4 {
+
+// --- Pins ---------------------------------------------------------------------
+// SPI bus for the display. Write-only.
+constexpr int8_t SPI_BUS0_SCLK = 4;
+constexpr int8_t SPI_BUS0_MOSI = 3;
+constexpr int8_t SPI_CS_EPD = 5;
+
+constexpr int8_t GPIO_EPD_DC = 6;
+constexpr int8_t GPIO_EPD_RST = 7;
+constexpr int8_t GPIO_EPD_BUSY = 8;
+
+// SD slot, 4-bit SDMMC, with an independent power gate (active LOW).
+constexpr int8_t SDMMC_BUS0_CLK = 16;
+constexpr int8_t SDMMC_BUS0_CMD = 15;
+constexpr int8_t SDMMC_BUS0_D0 = 17;
+constexpr int8_t SDMMC_BUS0_D1 = 18;
+constexpr int8_t SDMMC_BUS0_D2 = 11;
+constexpr int8_t SDMMC_BUS0_D3 = 14;
+constexpr int8_t GPIO_SD_POWER = 10;
+
+// Top = up/prev, middle = down/next, bottom = confirm and power (shared, as on the
+// M3). Active-low.
+constexpr int8_t GPIO_BUTTON_UP = 1;
+constexpr int8_t GPIO_BUTTON_DOWN = 2;
+constexpr int8_t GPIO_BUTTON_CONFIRM = 0;
+
+// Measured with a 2:1 divider on hardware.
+constexpr int8_t ADC_BATTERY = 9;
+
+// Touch I2C (Murphy Reader v1.2.16).
+constexpr int8_t I2C_BUS0_SDA = 13;
+constexpr int8_t I2C_BUS0_SCL = 12;
+
+constexpr int8_t GPIO_TOUCH_INT = 44;     // active LOW
+constexpr int8_t GPIO_TOUCH_POWER = 45;   // active LOW (PMOS)
+constexpr int8_t GPIO_TOUCH_RST = GPIO_EPD_RST;  // shares GPIO7 with the panel reset
+
+// Dual-channel frontlight, 25 kHz / 10-bit PWM, active-HIGH.
+constexpr int8_t PWM_FRONTLIGHT_COOL = 47;
+constexpr int8_t PWM_FRONTLIGHT_WARM = 48;
+
+// --- I2C devices (I2C bus 0) -------------------------------------------------
+constexpr uint8_t I2C_ADDR_TOUCH_FT6336U = 0x2E;
+
+// --- Peripherals --------------------------------------------------------------
+constexpr DisplayPins DISPLAY_PINS = {
+    .sclk = SPI_BUS0_SCLK,
+    .mosi = SPI_BUS0_MOSI,
+    .cs = SPI_CS_EPD,
+    .dc = GPIO_EPD_DC,
+    .rst = GPIO_EPD_RST,
+    .busy = GPIO_EPD_BUSY,
+};
+
+// The card is SDMMC (SDMMC below); SdPins carries only its power gate.
+constexpr SdPins SD_PINS = {
+    .sclk = PIN_UNASSIGNED,
+    .miso = PIN_UNASSIGNED,
+    .mosi = PIN_UNASSIGNED,
+    .cs = PIN_UNASSIGNED,
+    .powerEnable = GPIO_SD_POWER,
+    .separateSpi = false,
+    .powerActiveHigh = false,
+    .powerCycleOnMount = true,
+};
+
+constexpr SdmmcPins SDMMC = {
+    .clk = SDMMC_BUS0_CLK,
+    .cmd = SDMMC_BUS0_CMD,
+    .d0 = SDMMC_BUS0_D0,
+    .d1 = SDMMC_BUS0_D1,
+    .d2 = SDMMC_BUS0_D2,
+    .d3 = SDMMC_BUS0_D3,
+    .busWidth = 4,
+};
+
+constexpr InputPins BUTTONS = {
+    .confirm = GPIO_BUTTON_CONFIRM,
+    .up = GPIO_BUTTON_UP,
+    .down = GPIO_BUTTON_DOWN,
+    .power = GPIO_BUTTON_CONFIRM,
+    .powerActiveHigh = false,
+};
+
+// The sensor is portrait (X 0-479, Y 0-799) on a landscape panel: swapXY.
+constexpr TouchConfig TOUCH = {
+    .controller = TouchController::Ft6336u,
+    .sda = I2C_BUS0_SDA,
+    .scl = I2C_BUS0_SCL,
+    .irq = GPIO_TOUCH_INT,
+    .reset = GPIO_TOUCH_RST,
+    .i2cAddress = I2C_ADDR_TOUCH_FT6336U,
+    .rawMinX = 0,
+    .rawMaxX = 799,
+    .rawMinY = 0,
+    .rawMaxY = 479,
+    .synthesizeConfirm = false,
+    .irqActiveLow = true,
+    .powerEnable = GPIO_TOUCH_POWER,
+    .swapXY = true,
+    .flipX = false,
+    .flipY = true,
+    .hasHomeKey = false,
+    .powerEnableActiveHigh = false,
+};
+
+constexpr FrontlightConfig FRONTLIGHT = {
+    .gpio = PWM_FRONTLIGHT_COOL,
+    .pwmFrequency = 25000,
+    .pwmResolutionBits = 10,
+    .activeHigh = true,
+    .gpioWarm = PWM_FRONTLIGHT_WARM,
+};
+
+// Not measured: CrossPoint's historical default.
+constexpr ViewableInsets INSETS = {.top = 9, .right = 3, .bottom = 3, .left = 3};
+
+}  // namespace murphy_m4
+
+// --- Profile ------------------------------------------------------------------
+// Not on this board: audio, LEDs, fuel gauge, mic, I2C sensors, a charge-status
+// pin, USB detect (native USB, no detect GPIO).
 constexpr BoardProfile MURPHY_M4 = {
-    Board::MurphyM4,
-    "murphy_m4",
-    InputStyle::DigitalFiveKey,
-    DisplayController::SSD1677,
+    .board = Board::MurphyM4,
+    .name = "murphy_m4",
+    .inputStyle = InputStyle::DigitalFiveKey,
+    .displayController = DisplayController::SSD1677,
     // The GDEQ0426T82 panel has 800 source lines and 480 gate lines — landscape
     // regardless of physical housing orientation. SSD1677 gate count = height-1 =
     // 479, matching the factory firmware. The M4 physically mounts this landscape
     // panel in a portrait housing; a software rotation will be added later.
-    800,
-    480,
-    // SSD1677 SPI: SCLK=4 (shared with I2C SCL), MOSI=3, CS=5, DC=6, RST=7, BUSY=8
-    {4, 3, 5, 6, 7, 8, PIN_UNASSIGNED},
-    20000000,  // 20 MHz — conservative start; SSD1677 supports up to 40 MHz
-    // SD power via GPIO10 active-LOW. SPI pins unused; SDMMC wiring below.
-    {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 10, false, 0, false},
-    // {back, confirm, left, right, up, down, power, powerActiveHigh}
-    // top=GPIO1(up/prev), middle=GPIO2(down/next), bottom=GPIO0(confirm+power shared, same as M3)
-    {PIN_UNASSIGNED, 0, PIN_UNASSIGNED, PIN_UNASSIGNED, 1, 2, 0, false},
-    9,               // battery ADC, measured with a 2:1 divider on hardware
-    PIN_UNASSIGNED,  // batteryChargeStatus
-    2.0f,
-    PIN_UNASSIGNED,  // usbDetect: native USB, no dedicated detect GPIO
-    // Murphy Reader v1.2.16: SDA=GPIO13, SCL=GPIO12, address=0x2E.
-    // INT=44 (active LOW), touch power=GPIO45 (active LOW, PMOS)
-    // Physical sensor is portrait (X:0-479, Y:0-799), landscape panel: swapXY=true.
-    // {ctrl,sda,scl,irq,rst,addr,minX,maxX,minY,maxY,synthConfirm,altAddr,irqActiveLow,gt911Byte0,
-    //  powerEnable,swapXY,flipX,flipY,hasHomeKey,powerEnableActiveHigh}
-    {TouchController::Ft6336u,
-     13,
-     12,
-     44,
-     7,
-     0x2E,
-     0,
-     799,
-     0,
-     479,
-     false,
-     0,
-     true,
-     false,
-     45,
-     true,
-     false,
-     true,
-     false,
-     false},
-    // Dual-channel frontlight: cool=GPIO47, warm=GPIO48, 25 kHz / 10-bit PWM, active-HIGH
-    {47, 25000, 10, true, 48},
-    NO_AUDIO,
-    NO_LEDS,
-    NO_FLIP,
-    // 4-bit SDMMC: CLK=16, CMD=15, D0=17, D1=18, D2=11, D3=14
-    {16, 15, 17, 18, 11, 14, 4},
-    NO_GAUGE,
-    NO_MIC,
-    NO_SENSORS,
-    1.2f,  // uiScale: touch device
+    .displayWidth = 800,
+    .displayHeight = 480,
+    .display = murphy_m4::DISPLAY_PINS,
+    .displaySpiHz = 20000000,  // conservative start; SSD1677 supports up to 40 MHz
+    .sd = murphy_m4::SD_PINS,
+    .input = murphy_m4::BUTTONS,
+    .batteryAdc = murphy_m4::ADC_BATTERY,
+    .batteryDividerMultiplier = 2.0f,
+    .touch = murphy_m4::TOUCH,
+    .frontlight = murphy_m4::FRONTLIGHT,
+    .orientation = NO_FLIP,
+    .sdmmc = murphy_m4::SDMMC,
+    .uiScale = 1.2f,  // touch device
+    .viewableInsets = murphy_m4::INSETS,
 };
 
 }  // namespace BoardConfig

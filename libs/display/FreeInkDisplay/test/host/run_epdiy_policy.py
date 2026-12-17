@@ -20,7 +20,8 @@ code=r'''
 #include <string>
 #include <cstdlib>
 #define MALLOC_CAP_SPIRAM 0
-static void* heap_caps_malloc(size_t n,int){return malloc(n);}
+static bool failAlloc;
+static void* heap_caps_malloc(size_t n,int){return failAlloc?nullptr:malloc(n);}
 static void heap_caps_free(void* p){free(p);}
 struct EpdBus {};
 struct PanelGeometry { uint16_t width; uint16_t height; uint16_t widthBytes; uint32_t bufferSize; };
@@ -33,7 +34,7 @@ static int lastMode;  // MODE_GC16 / MODE_DU of the last panel call
 static bool g_started=true,g_basePending,g_resyncPending,g_firstFrameAllPixels,g_glassFromBeforeBoot,g_glassMatchesFront=true,g_grayApprox;
 static unsigned changed;
 static uint32_t expandFrame(const uint8_t*) {return changed;}
-enum EpdDrawError {EPD_DRAW_SUCCESS=0, EPD_DRAW_EMPTY_LINE_QUEUE=1, FAILED=2};
+enum EpdDrawError {EPD_DRAW_SUCCESS=0, EPD_DRAW_EMPTY_LINE_QUEUE=1, FAILED=2, EPD_DRAW_FAILED_ALLOC=0x10};
 static EpdDrawError drawError=EPD_DRAW_SUCCESS;
 #define LOG_INF(tag, ...) ((void)std::printf(__VA_ARGS__))
 #define LOG_ERR(tag, ...) ((void)0)
@@ -90,7 +91,8 @@ static SemaphoreHandle_t xSemaphoreCreateBinary(){return (void*)2;}
 static void vSemaphoreDelete(SemaphoreHandle_t){}
 static BaseType_t xSemaphoreTake(SemaphoreHandle_t h,int){if(h==(void*)1)return 1;  // g_powerLock: always held
  if(delayedCompletion && --delayedCompletion==0) ++semTokens;
- if(semTokens<=0)return 0;--semTokens;return 1;}
+ if(semTokens<=0)return 0;
+ --semTokens;return 1;}
 static void xSemaphoreGive(SemaphoreHandle_t h){if(h==(void*)1)return;if(semTokens<1)++semTokens;}
 static void completeQueuedPass(){xSemaphoreGive((void*)2);}
 static void xTaskNotifyGive(TaskHandle_t){}
@@ -203,6 +205,10 @@ int main() {
  // The frame from before the boot gets the full table's white pass ahead of the clear cycle.
  g_firstFrameAllPixels=g_glassFromBeforeBoot=true;calls.clear();
  assert(driver.displayGray16Image(bus,direct,true,true) && calls=="RCR" && !g_glassFromBeforeBoot);
+ // No memory for the white pass: the frame fails and stays owed its cleanup.
+ g_firstFrameAllPixels=g_glassFromBeforeBoot=true;failAlloc=true;calls.clear();
+ assert(!driver.displayGray16Image(bus,direct,true,true) && calls=="" && g_glassFromBeforeBoot && g_firstFrameAllPixels);
+ failAlloc=false;assert(driver.displayGray16Image(bus,direct,true,true) && calls=="RCR");
  // A completed pass and a late worker each contribute exactly one completion.
  semTokens=0;g_passTask=(void*)1;g_passInFlight=false;
  clear();changed=1;

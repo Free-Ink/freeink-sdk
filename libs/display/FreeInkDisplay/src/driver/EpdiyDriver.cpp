@@ -347,7 +347,7 @@ bool drawFront(Draw how, const bool grayApprox = false) {
   const auto whitePass = [&]() -> enum EpdDrawError {
     const uint32_t n = static_cast<uint32_t>(epd_width()) * epd_height() / 2;
     uint8_t* frame = static_cast<uint8_t*>(heap_caps_malloc(n, MALLOC_CAP_SPIRAM));
-    if (!frame) return EPD_DRAW_SUCCESS;
+    if (!frame) return EPD_DRAW_FAILED_ALLOC;
     memcpy(frame, g_hl.front_fb, n);
     memset(g_hl.front_fb, 0xFF, n);
     epd_hl_waveform(&g_hl, &MY_WAVEFORM);
@@ -424,6 +424,9 @@ bool drawFront(Draw how, const bool grayApprox = false) {
       if (clean) g_firstFrameAllPixels = true;
     }
   }
+  // No memory for the white pass: nothing was drawn, so the next frame still
+  // owes the clean pass.
+  if (err == EPD_DRAW_FAILED_ALLOC && clean) g_firstFrameAllPixels = true;
   // The rails drop kPowerHoldUs after the last frame (see kPowerHoldUs).
   if (!g_powerOffTimer || esp_timer_start_once(g_powerOffTimer, kPowerHoldUs) != ESP_OK) powerOffLocked();
   static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "GC16 clean", "tuned", "tuned clean",

@@ -61,6 +61,16 @@ int main() {
   assert(Wire.writes.size() == writesBeforeRecovery + 2);
   motor.stop();
   assert(!motorOn());
+
+  // A refused off edge is retried from the timer until the expander takes it.
+  assert(motor.pulse(35) && motorOn());
+  Wire.failExpander = true;
+  advance(21);
+  advance(10);
+  assert(motorOn() && !motor.isPlaying());
+  Wire.failExpander = false;
+  advance(10);
+  assert(!motorOn() && !motor.isPlaying());
   motor.setIntensity(255);
 
   // Adjacent full-drive steps have no scheduled quiet gap to enforce.

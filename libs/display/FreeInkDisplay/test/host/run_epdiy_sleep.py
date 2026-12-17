@@ -29,7 +29,7 @@ static bool g_firstFrameAllPixels,g_glassFromBeforeBoot,g_grayApprox,g_tuned;
 constexpr uint32_t kLargeChangeDivisor = 4;
 static std::string calls;
 static const EpdWaveform* selected;
-enum EpdDrawError {EPD_DRAW_SUCCESS=0, EPD_DRAW_EMPTY_LINE_QUEUE=1, FAILED=2};
+enum EpdDrawError {EPD_DRAW_SUCCESS=0, EPD_DRAW_EMPTY_LINE_QUEUE=1, FAILED=2, EPD_DRAW_FAILED_ALLOC=0x10};
 static EpdDrawError clearError=EPD_DRAW_SUCCESS,drawError=EPD_DRAW_SUCCESS;
 #define LOG_INF(tag, ...) ((void)std::printf(__VA_ARGS__))
 #define LOG_ERR(...) ((void)0)

@@ -881,11 +881,11 @@ struct ViewableInsets {
 struct HapticConfig {
   int8_t gpio = PIN_UNASSIGNED;
   bool activeHigh = true;
-  uint32_t pwmFrequency = 20000;
   // An on/off motor line on the board's I/O expander instead of an ESP GPIO;
   // gpio and pwmFrequency are unused. Only the Metalio E-Ink4-Plus (TCA9555
   // P0.3) implements it; other boards must leave it false.
   bool viaExpander = false;
+  uint32_t pwmFrequency = 20000;
 };
 
 struct BoardProfile {
@@ -1844,7 +1844,7 @@ constexpr BoardProfile METALIO_EINK4 = {
     {41, 42, 400000, 0x55, 0},
     {MicInput::MetalioModule, 6, 17, PIN_UNASSIGNED, true},
     {41, 42, 400000, 0x51, 0, 0x19, 0, RtcType::Pcf8563, ImuType::Sc7a20h}, 1.25f,
-    {}, 0, {}, false, NO_I2C_FRONTLIGHT, {44, true, 20000}};
+    {}, 0, {}, false, NO_I2C_FRONTLIGHT, {44, true, false, 20000}};
 
 // --- Onyx Picco / BOOX Tiles — ESP32-S3 (16MB flash, 8MB octal PSRAM), SSD1677/2677 ---
 // Ultra-compact 3.97" 800x480 mono e-reader. Everything below was recovered from
@@ -1980,7 +1980,7 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     false,              // batteryChargeStatusActiveHigh: n/a
     NO_I2C_FRONTLIGHT,  // the frontlight is LEDC, above
     // Vibration motor: TCA9555 P0.3, active high, on/off only.
-    {PIN_UNASSIGNED, true, 0, true},
+    {PIN_UNASSIGNED, true, true, 0},
     0,    // headerOffsetY
     0,    // cornerRadius
     0,    // tabBarOffsetY

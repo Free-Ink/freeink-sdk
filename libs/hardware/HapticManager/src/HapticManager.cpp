@@ -28,6 +28,8 @@ struct State {
 #if FREEINK_DEVICE_METALIO_EINK4_PLUS
   // Earliest off boundary after the last successful on write, in pattern time.
   uint64_t expanderQuietDue = UINT64_MAX;
+  // Off writes retried since the expander last refused one.
+  uint8_t offRetries = 0;
 #endif
 };
 
@@ -126,13 +128,26 @@ bool off(State& s) {
 bool stopLocked(State& s) {
   s.playing = false;
   if (s.timer) esp_timer_stop(s.timer);
-  return off(s);
+  const bool stopped = off(s);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  // A refused off write leaves the expander driving the motor. Retry from the
+  // timer every 10 ms for up to a second.
+  if (!stopped && viaExpander(s) && s.timer && s.offRetries < 100 && esp_timer_start_once(s.timer, 10000) == ESP_OK) {
+    ++s.offRetries;
+  } else {
+    s.offRetries = 0;
+  }
+#endif
+  return stopped;
 }
 
 // Resolve against elapsed time rather than replaying expired steps if the timer
 // task runs late. A queued callback from an older request sees the new timeline,
 // so it cannot turn off or advance a replacement pattern prematurely.
 bool serviceLocked(State& s) {
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (!s.playing && s.offRetries) stopLocked(s);
+#endif
   if (!s.playing) return false;
   const uint64_t elapsed = static_cast<uint64_t>(esp_timer_get_time() - s.startedAt);
   if (elapsed >= s.patternUs * s.repeats) return stopLocked(s);

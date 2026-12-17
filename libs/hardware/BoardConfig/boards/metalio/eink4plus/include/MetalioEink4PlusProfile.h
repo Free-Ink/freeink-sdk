@@ -1,10 +1,36 @@
 #pragma once
 
 // FreeInk SDK — Metalio E-Ink4-Plus board profile (ESP32-S31).
-// Included by BoardConfig.h; do not include this directly from firmware.
+// Included through boards/BoardList.h; firmware includes BoardConfig.h.
 // See boards/README.md for the layout.
 
 #include "../../../../include/BoardConfigTypes.h"
+
+// --- Build composition --------------------------------------------------------
+// Selected with -DFREEINK_DEVICE_METALIO_EINK4_PLUS=1. When selected, this board states its MCU
+// family, panel drivers and FREEINK_BOARD_* facts; BoardConfig.h derives the
+// build's FREEINK_CAP_* / FREEINK_TOUCH_* defaults from them.
+#ifndef FREEINK_DEVICE_METALIO_EINK4_PLUS
+#define FREEINK_DEVICE_METALIO_EINK4_PLUS 0
+#endif
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+#define FREEINK_MCU_S31 1
+#define FREEINK_DRIVER_EPDIY 1
+#define FREEINK_BOARD_TOUCH 1
+// The profile names its FT6336U, but InputManager runs it on the CST816S poll
+// path (same 0x02 point frame, plus its bezel keys and second contact), so the
+// Plus also enables the CST816S driver.
+#define FREEINK_BOARD_TOUCH_FT6336U 1
+#define FREEINK_BOARD_TOUCH_CST816S 1
+#define FREEINK_BOARD_FRONTLIGHT 1
+#define FREEINK_BOARD_WARMLIGHT 1
+#define FREEINK_BOARD_BATTERY_I2C_GAUGE 1
+#define FREEINK_BOARD_RTC 1
+#define FREEINK_BOARD_IMU 1
+#define FREEINK_BOARD_HAPTIC 1
+#define FREEINK_BOARD_SD_SDMMC 1
+#include "../../../../include/MetalioEInk4PlusBoard.h"
+#endif
 
 namespace BoardConfig {
 

@@ -1,10 +1,31 @@
 #pragma once
 
 // FreeInk SDK — M5Stack PaperColor board profile (ESP32-S3).
-// Included by BoardConfig.h; do not include this directly from firmware.
+// Included through boards/BoardList.h; firmware includes BoardConfig.h.
 // See boards/README.md for the layout.
 
 #include "../../../../include/BoardConfigTypes.h"
+
+// --- Build composition --------------------------------------------------------
+// Selected with -DFREEINK_DEVICE_M5=1. When selected, this board states its MCU
+// family, panel drivers and FREEINK_BOARD_* facts; BoardConfig.h derives the
+// build's FREEINK_CAP_* / FREEINK_TOUCH_* defaults from them.
+#ifndef FREEINK_DEVICE_M5
+#define FREEINK_DEVICE_M5 0
+#endif
+#if FREEINK_DEVICE_M5
+#define FREEINK_MCU_S3 1
+#define FREEINK_BOARD_COLOR 1
+#define FREEINK_BOARD_AUDIO 1
+#define FREEINK_BOARD_LED 1
+// Two interchangeable display backends: the hand-rolled ED2208 driver (default)
+// or M5's official M5GFX/M5Unified path (-DFREEINK_M5_OFFICIAL=1).
+#if defined(FREEINK_M5_OFFICIAL) && FREEINK_M5_OFFICIAL
+#define FREEINK_DRIVER_M5_OFFICIAL 1
+#else
+#define FREEINK_DRIVER_ED2208 1
+#endif
+#endif
 
 namespace BoardConfig {
 

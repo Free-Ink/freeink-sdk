@@ -1,10 +1,35 @@
 #pragma once
 
 // FreeInk SDK — Seeed Sticky board profile (ESP32-S3).
-// Included by BoardConfig.h; do not include this directly from firmware.
+// Included through boards/BoardList.h; firmware includes BoardConfig.h.
 // See boards/README.md for the layout.
 
 #include "../../../../include/BoardConfigTypes.h"
+
+// --- Build composition --------------------------------------------------------
+// Selected with -DFREEINK_DEVICE_STICKY=1. When selected, this board states its MCU
+// family, panel drivers and FREEINK_BOARD_* facts; BoardConfig.h derives the
+// build's FREEINK_CAP_* / FREEINK_TOUCH_* defaults from them.
+#ifndef FREEINK_DEVICE_STICKY
+#define FREEINK_DEVICE_STICKY 0
+#endif
+#if FREEINK_DEVICE_STICKY
+#define FREEINK_MCU_S3 1
+#define FREEINK_DRIVER_SSD1677 1
+#define FREEINK_BOARD_TOUCH 1
+#define FREEINK_BOARD_TOUCH_GT911 1
+#define FREEINK_BOARD_BATTERY_I2C_GAUGE 1
+#define FREEINK_BOARD_MIC 1
+#define FREEINK_BOARD_RTC 1
+#define FREEINK_BOARD_TEMP_HUMIDITY 1
+#define FREEINK_BOARD_IMU 1
+#define FREEINK_BOARD_BUZZER 1
+// Log transport hint; when several selected boards set one, the first in
+// boards/BoardList.h wins.
+#ifndef FREEINK_BOARD_LOG_TRANSPORT
+#define FREEINK_BOARD_LOG_TRANSPORT FREEINK_LOG_TRANSPORT_ROM_PRINTF
+#endif
+#endif
 
 namespace BoardConfig {
 

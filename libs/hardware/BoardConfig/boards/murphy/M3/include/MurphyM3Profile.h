@@ -1,10 +1,31 @@
 #pragma once
 
 // FreeInk SDK — Murphy M3 board profile (ESP32-S3).
-// Included by BoardConfig.h; do not include this directly from firmware.
+// Included through boards/BoardList.h; firmware includes BoardConfig.h.
 // See boards/README.md for the layout.
 
 #include "../../../../include/BoardConfigTypes.h"
+
+// --- Build composition --------------------------------------------------------
+// Selected with -DFREEINK_DEVICE_MURPHY=1. When selected, this board states its MCU
+// family, panel drivers and FREEINK_BOARD_* facts; BoardConfig.h derives the
+// build's FREEINK_CAP_* / FREEINK_TOUCH_* defaults from them.
+#ifndef FREEINK_DEVICE_MURPHY
+#define FREEINK_DEVICE_MURPHY 0
+#endif
+#if FREEINK_DEVICE_MURPHY
+#define FREEINK_MCU_S3 1
+#define FREEINK_DRIVER_UC8253_MURPHY 1
+#define FREEINK_BOARD_TOUCH 1
+#define FREEINK_BOARD_TOUCH_CHSC6X 1
+#define FREEINK_BOARD_FRONTLIGHT 1
+#define FREEINK_BOARD_AUDIO 1
+#define FREEINK_BOARD_BUZZER 1
+#endif
+// Experimental four-level gray on the Murphy M3 panel. See Uc8253MurphyDriver.h.
+#ifndef FREEINK_MURPHY_GRAY
+#define FREEINK_MURPHY_GRAY 0
+#endif
 
 namespace BoardConfig {
 

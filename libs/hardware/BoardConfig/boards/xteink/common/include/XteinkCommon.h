@@ -1,7 +1,7 @@
 #pragma once
 
 // FreeInk SDK — values shared by every Xteink board profile.
-// Included by BoardConfig.h; do not include this directly from firmware.
+// Included through boards/BoardList.h; firmware includes BoardConfig.h.
 // See boards/README.md for the layout.
 
 #include "../../../../include/BoardConfigTypes.h"

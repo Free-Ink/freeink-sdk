@@ -29,106 +29,38 @@
 // inference from board macros — pick your device(s) by setting the flag(s). The
 // coherence check below errors if none (or an incompatible mix) is selected.
 
-// Normalize device flags to 0/1.
-#ifndef FREEINK_DEVICE_X4
-#define FREEINK_DEVICE_X4 0
-#endif
-#ifndef FREEINK_DEVICE_X3
-#define FREEINK_DEVICE_X3 0
-#endif
-#ifndef FREEINK_DEVICE_X4PRO
-#define FREEINK_DEVICE_X4PRO 0
-#endif
-#ifndef FREEINK_DEVICE_X4CLASSIC
-#define FREEINK_DEVICE_X4CLASSIC 0
-#endif
-#ifndef FREEINK_DEVICE_M5
-#define FREEINK_DEVICE_M5 0
-#endif
-#ifndef FREEINK_DEVICE_MURPHY
-#define FREEINK_DEVICE_MURPHY 0
-#endif
-// Silkscreen was called "de-link" before; the old flag still selects it.
-#if !defined(FREEINK_DEVICE_SILKSCREEN) && defined(FREEINK_DEVICE_DELINK) && FREEINK_DEVICE_DELINK
-#define FREEINK_DEVICE_SILKSCREEN 1
-#endif
-#ifndef FREEINK_DEVICE_SILKSCREEN
-#define FREEINK_DEVICE_SILKSCREEN 0
-#endif
-#ifndef FREEINK_DEVICE_LILYGO
-#define FREEINK_DEVICE_LILYGO 0
-#endif
-#ifndef FREEINK_DEVICE_M5PAPER
-#define FREEINK_DEVICE_M5PAPER 0
-#endif
-#ifndef FREEINK_DEVICE_STICKY
-#define FREEINK_DEVICE_STICKY 0
-#endif
-#ifndef FREEINK_DEVICE_PAPERMONO
-#define FREEINK_DEVICE_PAPERMONO 0
-#endif
-#ifndef FREEINK_DEVICE_PAPERS3
-#define FREEINK_DEVICE_PAPERS3 0
-#endif
-#ifndef FREEINK_DEVICE_MURPHY_M4
-#define FREEINK_DEVICE_MURPHY_M4 0
-#endif
-// Experimental four-level gray on the Murphy M3 panel. See Uc8253MurphyDriver.h.
-#ifndef FREEINK_MURPHY_GRAY
-#define FREEINK_MURPHY_GRAY 0
-#endif
-#ifndef FREEINK_DEVICE_EEGO_A4
-#define FREEINK_DEVICE_EEGO_A4 0
-#endif
-#ifndef FREEINK_DEVICE_ONEPAGE
-#define FREEINK_DEVICE_ONEPAGE 0
-#endif
-#ifndef FREEINK_DEVICE_WS397
-#define FREEINK_DEVICE_WS397 0
-#endif
-#ifndef FREEINK_DEVICE_PICCO
-#define FREEINK_DEVICE_PICCO 0
-#endif
-
-#ifndef FREEINK_DEVICE_METALIO_EINK4
-#define FREEINK_DEVICE_METALIO_EINK4 0
-#endif
-#if FREEINK_DEVICE_METALIO_EINK4
-#include "MetalioEInk4Board.h"
-#endif
-#ifndef FREEINK_DEVICE_METALIO_EINK4_PLUS
-#define FREEINK_DEVICE_METALIO_EINK4_PLUS 0
-#endif
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-#include "MetalioEInk4PlusBoard.h"
-#endif
-#ifndef FREEINK_DEVICE_E1001
-#define FREEINK_DEVICE_E1001 0
-#endif
+// Each board header in boards/ (listed in boards/BoardList.h) normalizes its own
+// FREEINK_DEVICE_<NAME> flag to 0/1 and, when that flag is set, states what the
+// board needs: its MCU family, its panel drivers, and FREEINK_BOARD_* facts
+// (touch controller, frontlight, RTC, ...). The sections below turn those into
+// this build's flags; a build overrides any default with -D as before.
+#include "../boards/BoardList.h"
 
 // --- 2) Coherence: exactly one MCU family, at least one device ---------------
-#if !(FREEINK_DEVICE_X4 || FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_M5 || \
-      FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_SILKSCREEN || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_M5PAPER ||               \
-      FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_PAPERS3 || FREEINK_DEVICE_MURPHY_M4 ||         \
-      FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_ONEPAGE || FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || \
-      FREEINK_DEVICE_PICCO || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_E1001)
-#error \
-    "FreeInk: no device selected. Pass at least one -DFREEINK_DEVICE_<NAME> (X4, X3, X4PRO, X4CLASSIC, M5, MURPHY, SILKSCREEN, LILYGO, M5PAPER, STICKY, PAPERMONO, PAPERS3, MURPHY_M4, EEGO_A4, ONEPAGE, WS397, METALIO_EINK4, PICCO, METALIO_EINK4_PLUS, E1001) in your build env — see platformio.sample.ini."
-#endif
 // Each device belongs to one MCU family; a binary targets exactly one. X3/X4 are
 // ESP32-C3; M5 PaperColor/Murphy/Silkscreen/LilyGo are ESP32-S3; M5Paper v1.1 is the
 // classic ESP32 (ESP32-D0WDQ6); OnePage is ESP32-C61; Metalio E-Ink4-Plus is
 // ESP32-S31. The families differ in deep-sleep wakeup, SPI peripheral count, and
 // toolchain, so they never share a binary.
-#define FREEINK_MCU_C3 (FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4)
-#define FREEINK_MCU_C61 (FREEINK_DEVICE_ONEPAGE)
-#define FREEINK_MCU_S3                                                                                    \
-  (FREEINK_DEVICE_M5 || FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_SILKSCREEN || FREEINK_DEVICE_LILYGO ||        \
-   FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_PAPERMONO ||  \
-   FREEINK_DEVICE_PAPERS3 || FREEINK_DEVICE_MURPHY_M4 || FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || \
-   FREEINK_DEVICE_PICCO || FREEINK_DEVICE_E1001)
-#define FREEINK_MCU_ESP32 (FREEINK_DEVICE_M5PAPER)
-#define FREEINK_MCU_S31 (FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#ifndef FREEINK_MCU_C3
+#define FREEINK_MCU_C3 0
+#endif
+#ifndef FREEINK_MCU_C61
+#define FREEINK_MCU_C61 0
+#endif
+#ifndef FREEINK_MCU_S3
+#define FREEINK_MCU_S3 0
+#endif
+#ifndef FREEINK_MCU_ESP32
+#define FREEINK_MCU_ESP32 0
+#endif
+#ifndef FREEINK_MCU_S31
+#define FREEINK_MCU_S31 0
+#endif
+#if (FREEINK_MCU_C3 + FREEINK_MCU_C61 + FREEINK_MCU_S3 + FREEINK_MCU_ESP32 + FREEINK_MCU_S31) == 0
+#error \
+    "FreeInk: no device selected. Pass at least one -DFREEINK_DEVICE_<NAME> in your build env — the boards are listed in boards/BoardList.h; see platformio.sample.ini."
+#endif
 #if (FREEINK_MCU_C3 + FREEINK_MCU_C61 + FREEINK_MCU_S3 + FREEINK_MCU_ESP32 + FREEINK_MCU_S31) != 1
 #error \
     "FreeInk: all selected devices must share one MCU family — ESP32-C3 (X3/X4), ESP32-C61 (OnePage), ESP32-S3 (M5/Murphy/Silkscreen/LilyGo/Sticky/X4Pro), ESP32 (M5Paper), or ESP32-S31 (Metalio E-Ink4-Plus). Build one binary per family."
@@ -141,16 +73,10 @@
 // X4 Pro is a distinct ESP32-S3 device (NOT the C3 X4): its 800x480 panel may
 // use SSD1677, UC8179, or UC8279, recovered from OEM firmware and hardware
 // references — see docs/xteink-x4pro-support.md.
-#if FREEINK_DEVICE_X4 || FREEINK_DEVICE_SILKSCREEN || FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4PRO || \
-    FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_MURPHY_M4 || FREEINK_DEVICE_ONEPAGE || FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || \
-    FREEINK_DEVICE_PICCO
-#define FREEINK_DRIVER_SSD1677 1
-#else
+#ifndef FREEINK_DRIVER_SSD1677
 #define FREEINK_DRIVER_SSD1677 0
 #endif
-#if FREEINK_DEVICE_X3
-#define FREEINK_DRIVER_UC8253_X3 1
-#else
+#ifndef FREEINK_DRIVER_UC8253_X3
 #define FREEINK_DRIVER_UC8253_X3 0
 #endif
 // UltraChip controller variants. Newer batches of several Xteink panels ship an
@@ -166,83 +92,126 @@
 // probe (0x70 VER readback; NVS hw_calib/screenType is diagnostics-only) and the
 // matching driver is selected before display begin(). Link each driver wherever
 // a batch might carry it.
-#if FREEINK_DEVICE_X3
-#define FREEINK_DRIVER_UC8279 1
-#else
+#ifndef FREEINK_DRIVER_UC8279
 #define FREEINK_DRIVER_UC8279 0
 #endif
-#if FREEINK_DEVICE_X4 || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC
-#define FREEINK_DRIVER_UC8179 1
-#define FREEINK_DRIVER_UC8279_X4 1
-#else
+#ifndef FREEINK_DRIVER_UC8179
 #define FREEINK_DRIVER_UC8179 0
+#endif
+#ifndef FREEINK_DRIVER_UC8279_X4
 #define FREEINK_DRIVER_UC8279_X4 0
 #endif
 // M5 PaperColor has two interchangeable display backends: the fast hand-rolled
 // ED2208 driver (default), or M5's official M5GFX/M5Unified path (opt in with
 // -DFREEINK_M5_OFFICIAL=1, which pulls the M5 libraries — see platformio.sample).
-#if FREEINK_DEVICE_M5 && defined(FREEINK_M5_OFFICIAL) && FREEINK_M5_OFFICIAL
-#define FREEINK_DRIVER_M5_OFFICIAL 1
+#ifndef FREEINK_DRIVER_ED2208
 #define FREEINK_DRIVER_ED2208 0
-#elif FREEINK_DEVICE_M5
-#define FREEINK_DRIVER_ED2208 1
-#define FREEINK_DRIVER_M5_OFFICIAL 0
-#else
-#define FREEINK_DRIVER_ED2208 0
+#endif
+#ifndef FREEINK_DRIVER_M5_OFFICIAL
 #define FREEINK_DRIVER_M5_OFFICIAL 0
 #endif
-#if FREEINK_DEVICE_MURPHY
-#define FREEINK_DRIVER_UC8253_MURPHY 1
-#else
+#ifndef FREEINK_DRIVER_UC8253_MURPHY
 #define FREEINK_DRIVER_UC8253_MURPHY 0
 #endif
 // LilyGo T5 S3 and M5Stack PaperS3: raw-parallel ED047TC1 via LovyanGFX (M5GFX).
 // External-bus driver; each board injects its own bus pins/power in an
 // LgfxEpdConfig (PaperS3's rails are plain GPIOs, LilyGo's ride a PMIC+expander).
-#if FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_PAPERS3
-#define FREEINK_DRIVER_LGFX_EPD 1
-#else
+#ifndef FREEINK_DRIVER_LGFX_EPD
 #define FREEINK_DRIVER_LGFX_EPD 0
 #endif
 // M5Paper v1.1: ED047TC1 behind an IT8951E timing controller (its own framebuffer
 // SRAM, 16-bit-word SPI with MISO reads). The driver owns its SPI end to end.
-#if FREEINK_DEVICE_M5PAPER
-#define FREEINK_DRIVER_IT8951 1
-#else
+#ifndef FREEINK_DRIVER_IT8951
 #define FREEINK_DRIVER_IT8951 0
 #endif
-#if FREEINK_DEVICE_PAPERMONO
-#define FREEINK_DRIVER_PAPER_MONO 1
-#else
+#ifndef FREEINK_DRIVER_PAPER_MONO
 #define FREEINK_DRIVER_PAPER_MONO 0
 #endif
 // EEGO Reader A4: UC8279C (768x552), UC81xx KW-family sibling of the UC8279 X4 driver.
 // Seeed reTerminal E1001: 7.5" 800x480 UC8179, own compact driver (not the X4-family one).
-#if FREEINK_DEVICE_E1001
-#define FREEINK_DRIVER_UC8179_E1001 1
-#else
+#ifndef FREEINK_DRIVER_UC8179_E1001
 #define FREEINK_DRIVER_UC8179_E1001 0
 #endif
-#if FREEINK_DEVICE_EEGO_A4
-#define FREEINK_DRIVER_UC8279C 1
-#else
+#ifndef FREEINK_DRIVER_UC8279C
 #define FREEINK_DRIVER_UC8279C 0
 #endif
 // Metalio E-Ink4-Plus: raw-parallel E0470A14-AF (1216x684) driven by the EPDiy
 // core (libs/display/epdiy submodule, LGPL-3.0) on the S31 LCD peripheral. External bus.
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-#define FREEINK_DRIVER_EPDIY 1
-#else
+#ifndef FREEINK_DRIVER_EPDIY
 #define FREEINK_DRIVER_EPDIY 0
 #endif
 
 // --- 4) Derive default capabilities (override with -DFREEINK_CAP_*=0/1) -------
+// FREEINK_BOARD_* facts no selected board set are 0.
+#ifndef FREEINK_BOARD_AUDIO
+#define FREEINK_BOARD_AUDIO 0
+#endif
+#ifndef FREEINK_BOARD_BATTERY_I2C_GAUGE
+#define FREEINK_BOARD_BATTERY_I2C_GAUGE 0
+#endif
+#ifndef FREEINK_BOARD_BUZZER
+#define FREEINK_BOARD_BUZZER 0
+#endif
+#ifndef FREEINK_BOARD_COLOR
+#define FREEINK_BOARD_COLOR 0
+#endif
+#ifndef FREEINK_BOARD_FB_PSRAM
+#define FREEINK_BOARD_FB_PSRAM 0
+#endif
+#ifndef FREEINK_BOARD_FRONTLIGHT
+#define FREEINK_BOARD_FRONTLIGHT 0
+#endif
+#ifndef FREEINK_BOARD_HAPTIC
+#define FREEINK_BOARD_HAPTIC 0
+#endif
+#ifndef FREEINK_BOARD_IMU
+#define FREEINK_BOARD_IMU 0
+#endif
+#ifndef FREEINK_BOARD_LED
+#define FREEINK_BOARD_LED 0
+#endif
+#ifndef FREEINK_BOARD_MIC
+#define FREEINK_BOARD_MIC 0
+#endif
+#ifndef FREEINK_BOARD_RTC
+#define FREEINK_BOARD_RTC 0
+#endif
+#ifndef FREEINK_BOARD_SD_SDMMC
+#define FREEINK_BOARD_SD_SDMMC 0
+#endif
+#ifndef FREEINK_BOARD_TEMP_HUMIDITY
+#define FREEINK_BOARD_TEMP_HUMIDITY 0
+#endif
+#ifndef FREEINK_BOARD_TOUCH
+#define FREEINK_BOARD_TOUCH 0
+#endif
+#ifndef FREEINK_BOARD_TOUCH_CHSC6X
+#define FREEINK_BOARD_TOUCH_CHSC6X 0
+#endif
+#ifndef FREEINK_BOARD_TOUCH_CST816S
+#define FREEINK_BOARD_TOUCH_CST816S 0
+#endif
+#ifndef FREEINK_BOARD_TOUCH_FT5X06
+#define FREEINK_BOARD_TOUCH_FT5X06 0
+#endif
+#ifndef FREEINK_BOARD_TOUCH_FT6336U
+#define FREEINK_BOARD_TOUCH_FT6336U 0
+#endif
+#ifndef FREEINK_BOARD_TOUCH_GSLX680
+#define FREEINK_BOARD_TOUCH_GSLX680 0
+#endif
+#ifndef FREEINK_BOARD_TOUCH_GT911
+#define FREEINK_BOARD_TOUCH_GT911 0
+#endif
+#ifndef FREEINK_BOARD_TOUCH_TMA525C
+#define FREEINK_BOARD_TOUCH_TMA525C 0
+#endif
+#ifndef FREEINK_BOARD_WARMLIGHT
+#define FREEINK_BOARD_WARMLIGHT 0
+#endif
 // Every device whose profile has a touch controller. Adding a touch device or
 // controller: follow the checklist in docs/adding-a-touch-controller.md.
-#define FREEINK_TOUCH_DEVICE_SELECTED                                                                   \
-  (FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_M5PAPER || FREEINK_DEVICE_STICKY || \
-   FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_PAPERS3 || FREEINK_DEVICE_MURPHY_M4 || \
-   FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_PICCO || FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#define FREEINK_TOUCH_DEVICE_SELECTED FREEINK_BOARD_TOUCH
 #ifndef FREEINK_CAP_TOUCH
 #define FREEINK_CAP_TOUCH FREEINK_TOUCH_DEVICE_SELECTED
 #endif
@@ -259,34 +228,26 @@
 #ifndef FREEINK_TOUCH_ALL_DRIVERS
 #define FREEINK_TOUCH_ALL_DRIVERS (!FREEINK_TOUCH_DEVICE_SELECTED)
 #endif
-#ifndef FREEINK_TOUCH_CHSC6X  // Murphy M3
-#define FREEINK_TOUCH_CHSC6X (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_DEVICE_MURPHY))
+#ifndef FREEINK_TOUCH_CHSC6X
+#define FREEINK_TOUCH_CHSC6X (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_BOARD_TOUCH_CHSC6X))
 #endif
-#ifndef FREEINK_TOUCH_GT911  // LilyGo T5 S3, M5Paper v1.1, PaperS3, Sticky, X4 Pro
-#define FREEINK_TOUCH_GT911                                                                              \
-  (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_M5PAPER || \
-                         FREEINK_DEVICE_PAPERS3 || FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4PRO))
+#ifndef FREEINK_TOUCH_GT911
+#define FREEINK_TOUCH_GT911 (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_BOARD_TOUCH_GT911))
 #endif
-#ifndef FREEINK_TOUCH_FT5X06  // Paper Mono (its FT6336 on the FT5x06 register set)
-#define FREEINK_TOUCH_FT5X06 (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_DEVICE_PAPERMONO))
+#ifndef FREEINK_TOUCH_FT5X06
+#define FREEINK_TOUCH_FT5X06 (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_BOARD_TOUCH_FT5X06))
 #endif
-#ifndef FREEINK_TOUCH_FT6336U  // Murphy M4
-// The Metalio E-Ink4-Plus profile names its FT6336U, but InputManager runs it
-// on the CST816S poll path (same 0x02 frame, plus its bezel keys and second
-// contact), so the Plus also enables FREEINK_TOUCH_CST816S below.
-#define FREEINK_TOUCH_FT6336U \
-  (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_DEVICE_MURPHY_M4 || FREEINK_DEVICE_METALIO_EINK4_PLUS))
+#ifndef FREEINK_TOUCH_FT6336U
+#define FREEINK_TOUCH_FT6336U (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_BOARD_TOUCH_FT6336U))
 #endif
-#ifndef FREEINK_TOUCH_GSLX680  // EEGO A4
-#define FREEINK_TOUCH_GSLX680 (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_DEVICE_EEGO_A4))
+#ifndef FREEINK_TOUCH_GSLX680
+#define FREEINK_TOUCH_GSLX680 (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_BOARD_TOUCH_GSLX680))
 #endif
-// The Plus's FT6336U sends the same 0x02 point frame and uses this path's cover keys.
-#ifndef FREEINK_TOUCH_CST816S  // Metalio E-Ink 4 (and the Plus's poll path)
-#define FREEINK_TOUCH_CST816S \
-  (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS))
+#ifndef FREEINK_TOUCH_CST816S
+#define FREEINK_TOUCH_CST816S (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_BOARD_TOUCH_CST816S))
 #endif
-#ifndef FREEINK_TOUCH_TMA525C  // Onyx Picco
-#define FREEINK_TOUCH_TMA525C (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_DEVICE_PICCO))
+#ifndef FREEINK_TOUCH_TMA525C
+#define FREEINK_TOUCH_TMA525C (FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_BOARD_TOUCH_TMA525C))
 #endif
 // GT911 INT as a light-sleep wake source (InputManager::touchWakeIrqPin). OPT-IN
 // (default off), not board-derived. Inert unless FREEINK_TOUCH_GT911 is also set:
@@ -297,10 +258,7 @@
 #ifndef FREEINK_CAP_FRONTLIGHT
 // EEGO A4's frontlight is an I2C LED driver (viaI2cLed), not LEDC PWM — the
 // FrontlightManager I2C backend drives it.
-#define FREEINK_CAP_FRONTLIGHT                                                                        \
-  (FREEINK_DEVICE_SILKSCREEN || FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_X4PRO || \
-   FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_MURPHY_M4 || FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_PICCO || \
-   FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#define FREEINK_CAP_FRONTLIGHT FREEINK_BOARD_FRONTLIGHT
 #endif
 // Warm/cool color-temperature frontlight: a second warm PWM channel on top of
 // the brightness one (FrontlightConfig::gpioWarm). Sub-capability of
@@ -308,9 +266,7 @@
 // builds (Paper Mono, Silkscreen, Murphy, LilyGo). Within a multi-device build
 // the profile's gpioWarm stays the runtime truth (hasColorTemperature()).
 #ifndef FREEINK_CAP_WARMLIGHT
-#define FREEINK_CAP_WARMLIGHT \
-  (FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_MURPHY_M4 || FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_PICCO || \
-   FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#define FREEINK_CAP_WARMLIGHT FREEINK_BOARD_WARMLIGHT
 #endif
 // USB Mass Storage ("USB Transfer" mode): exposes the SD card to a host over
 // USB-MSC. OPT-IN (default off), NOT board-derived, so a board enables it in
@@ -373,54 +329,44 @@
 // ACTIVE.batteryGauge.gaugeAddr != 0) — required because X3 (gauge) and X4 (ADC)
 // share one C3 binary.
 #ifndef FREEINK_BATTERY_I2C_GAUGE
-#define FREEINK_BATTERY_I2C_GAUGE                                                            \
-  (FREEINK_DEVICE_X3 || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4PRO || \
-   FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_PICCO || \
-   FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#define FREEINK_BATTERY_I2C_GAUGE FREEINK_BOARD_BATTERY_I2C_GAUGE
 #endif
 #ifndef FREEINK_CAP_COLOR
-#define FREEINK_CAP_COLOR (FREEINK_DEVICE_M5)
+#define FREEINK_CAP_COLOR FREEINK_BOARD_COLOR
 #endif
 #ifndef FREEINK_CAP_AUDIO
-#define FREEINK_CAP_AUDIO (FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_M5 || FREEINK_DEVICE_METALIO_EINK4)
+#define FREEINK_CAP_AUDIO FREEINK_BOARD_AUDIO
 #endif
 // Microphone capture (PDM or module I2S). Separate from FREEINK_CAP_AUDIO (output): the
 // Sticky has a PDM mic but no output codec. The Microphone lib compiles its
 // capture path only when this is set; otherwise it links stub bodies.
 #ifndef FREEINK_CAP_MIC
-#define FREEINK_CAP_MIC (FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_METALIO_EINK4)
+#define FREEINK_CAP_MIC FREEINK_BOARD_MIC
 #endif
 // On-board I2C sensors. Each lib (Rtc / EnvironmentSensor / Imu) compiles its
 // I2C driver only when its flag is set; otherwise it links stub bodies.
 #ifndef FREEINK_CAP_RTC
-#define FREEINK_CAP_RTC                                                                             \
-  (FREEINK_DEVICE_X3 || FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || \
-   FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_PAPERS3 || FREEINK_DEVICE_LILYGO || FREEINK_DEVICE_EEGO_A4 || \
-   FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_PICCO || FREEINK_DEVICE_METALIO_EINK4_PLUS || \
-   FREEINK_DEVICE_E1001)
+#define FREEINK_CAP_RTC FREEINK_BOARD_RTC
 #endif
 #ifndef FREEINK_CAP_TEMP_HUMIDITY
-#define FREEINK_CAP_TEMP_HUMIDITY (FREEINK_DEVICE_STICKY)
+#define FREEINK_CAP_TEMP_HUMIDITY FREEINK_BOARD_TEMP_HUMIDITY
 #endif
 #ifndef FREEINK_CAP_IMU
-#define FREEINK_CAP_IMU \
-  (FREEINK_DEVICE_X3 || FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || \
-   FREEINK_DEVICE_PICCO || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#define FREEINK_CAP_IMU FREEINK_BOARD_IMU
 #endif
 // Consumer-triggered vibration output; independent of audio and input events.
 #ifndef FREEINK_CAP_HAPTIC
-#define FREEINK_CAP_HAPTIC (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#define FREEINK_CAP_HAPTIC FREEINK_BOARD_HAPTIC
 #endif
 // LEDC PWM buzzer (tone beeper). The Buzzer lib drives the AudioConfig.buzzer
 // pin; on for boards that wire one (Sticky GPIO48, Murphy GPIO46, PaperS3
 // GPIO21). Separate from FREEINK_CAP_AUDIO — a buzzer is a tone device, not a
 // WAV/codec output.
 #ifndef FREEINK_CAP_BUZZER
-#define FREEINK_CAP_BUZZER \
-  (FREEINK_DEVICE_STICKY || FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_PAPERS3)
+#define FREEINK_CAP_BUZZER FREEINK_BOARD_BUZZER
 #endif
 #ifndef FREEINK_CAP_LED
-#define FREEINK_CAP_LED (FREEINK_DEVICE_M5 || FREEINK_DEVICE_PAPERMONO)
+#define FREEINK_CAP_LED FREEINK_BOARD_LED
 #endif
 #ifndef FREEINK_CAP_NET_TLS13
 #if defined(FREEINK_NET_WOLFSSL)
@@ -439,7 +385,7 @@
 // (The prebuilt Arduino-ESP32 libs disable BSS-in-PSRAM, so this is a runtime
 // heap allocation, not EXT_RAM_BSS_ATTR.)
 #ifndef FREEINK_FB_PSRAM
-#if defined(BOARD_HAS_PSRAM) || FREEINK_DEVICE_M5PAPER || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_PICCO
+#if defined(BOARD_HAS_PSRAM) || FREEINK_BOARD_FB_PSRAM
 #define FREEINK_FB_PSRAM 1
 #else
 #define FREEINK_FB_PSRAM 0
@@ -452,10 +398,7 @@
 // must define USE_BLOCK_DEVICE_INTERFACE=1 for the SdFat FsVolume these mount on.
 // Override with -DFREEINK_SD_SDMMC=0/1.
 #ifndef FREEINK_SD_SDMMC
-#define FREEINK_SD_SDMMC                                                                            \
-  (FREEINK_DEVICE_SILKSCREEN || FREEINK_DEVICE_X4PRO || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_PAPERMONO || \
-   FREEINK_DEVICE_MURPHY_M4 || FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_PICCO || \
-   FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#define FREEINK_SD_SDMMC FREEINK_BOARD_SD_SDMMC
 #endif
 
 // Serial log transport hint for consumer firmware. Boards can share the same MCU
@@ -465,10 +408,8 @@
 #define FREEINK_LOG_TRANSPORT_USB_CDC_WRITE 1
 #define FREEINK_LOG_TRANSPORT_ROM_PRINTF 2
 #ifndef FREEINK_LOG_TRANSPORT
-#if FREEINK_DEVICE_LILYGO
-#define FREEINK_LOG_TRANSPORT FREEINK_LOG_TRANSPORT_USB_CDC_WRITE
-#elif FREEINK_DEVICE_STICKY
-#define FREEINK_LOG_TRANSPORT FREEINK_LOG_TRANSPORT_ROM_PRINTF
+#ifdef FREEINK_BOARD_LOG_TRANSPORT
+#define FREEINK_LOG_TRANSPORT FREEINK_BOARD_LOG_TRANSPORT
 #else
 #define FREEINK_LOG_TRANSPORT FREEINK_LOG_TRANSPORT_SERIAL
 #endif
@@ -494,113 +435,40 @@ inline HardwareSerial& serialTransport() { return Serial0; }
 inline auto& serialTransport() { return Serial; }
 #endif
 
-}  // namespace BoardConfig
-
-// --- Board profiles ------------------------------------------------------------
-// One directory per board: boards/<vendor>/<model>/include/*Profile.h defines
-// that board's profile(s) and its board-only constants in namespace BoardConfig.
-// All are included unconditionally, so every profile name is visible to every
-// build (MAX_FRAMEBUFFER_BYTES and host tests name unselected boards). Adding a
-// board: add its include here, then the per-device lists in this file. See
-// boards/README.md.
-#include "../boards/boox/picco/include/BooxPiccoProfile.h"
-#include "../boards/eego/a4/include/EegoA4Profile.h"
-#include "../boards/lilygo/t5s3/include/LilygoT5S3Profile.h"
-#include "../boards/m5stack/Paper/include/M5StackPaperProfile.h"
-#include "../boards/m5stack/PaperColor/include/M5StackPaperColorProfile.h"
-#include "../boards/m5stack/PaperMono/include/M5StackPaperMonoProfile.h"
-#include "../boards/m5stack/PaperS3/include/M5StackPaperS3Profile.h"
-#include "../boards/metalio/eink4/include/MetalioEink4Profile.h"
-#include "../boards/metalio/eink4plus/include/MetalioEink4PlusProfile.h"
-#include "../boards/murphy/M3/include/MurphyM3Profile.h"
-#include "../boards/murphy/M4/include/MurphyM4Profile.h"
-#include "../boards/oshw/onepagereader/include/OnepageReaderProfile.h"
-#include "../boards/oshw/silkscreen/include/SilkscreenReaderProfile.h"
-#include "../boards/seeed/reTerminalE1001/include/SeeedReTerminalE1001Profile.h"
-#include "../boards/seeed/sticky/include/SeeedStickyProfile.h"
-#include "../boards/waveshare/epaper_397/include/WaveshareEpaper397Profile.h"
-#include "../boards/xteink/x3/include/XteinkX3Profile.h"
-#include "../boards/xteink/x4/include/XteinkX4Profile.h"
-#include "../boards/xteink/x4classic/include/XteinkX4ClassicProfile.h"
-#include "../boards/xteink/x4pro/include/XteinkX4ProProfile.h"
-
-namespace BoardConfig {
 
 // Largest framebuffer (bytes) over the devices compiled into this build, derived
 // from the profiles above. The display facade sizes its static framebuffer to
 // this so one binary holds whichever panel is runtime-selected; a single-device
-// build gets exactly that panel's size. Adding a device adds one term here — no
-// device names leak into the display code.
+// build gets exactly that panel's size. Every row of FREEINK_BOARDS is a term, so
+// no device names leak into the display code.
 constexpr uint32_t cmax(uint32_t a, uint32_t b) { return a > b ? a : b; }
 constexpr uint32_t panelBytes(const BoardProfile& p) {
   return static_cast<uint32_t>(p.displayWidth / 8) * p.displayHeight;
 }
-constexpr uint32_t MAX_FRAMEBUFFER_BYTES = cmax(
-    cmax(cmax(FREEINK_DEVICE_X4 ? panelBytes(XTEINK_X4) : 0u, FREEINK_DEVICE_X3 ? panelBytes(XTEINK_X3) : 0u),
-         cmax(FREEINK_DEVICE_M5 ? panelBytes(M5STACK_PAPER_COLOR) : 0u,
-              FREEINK_DEVICE_MURPHY ? panelBytes(MURPHY_M3) : 0u)),
-    cmax(cmax(cmax(FREEINK_DEVICE_SILKSCREEN ? panelBytes(SILKSCREEN) : 0u,
-                   FREEINK_DEVICE_LILYGO ? panelBytes(LILYGO_T5S3) : 0u),
-              cmax(FREEINK_DEVICE_M5PAPER ? panelBytes(M5PAPER_V11) : 0u,
-                   cmax(FREEINK_DEVICE_X4PRO ? panelBytes(XTEINK_X4_PRO) : 0u,
-                        FREEINK_DEVICE_X4CLASSIC ? panelBytes(XTEINK_X4_CLASSIC) : 0u))),
-         cmax(cmax(FREEINK_DEVICE_STICKY ? panelBytes(STICKY) : 0u,
-                   FREEINK_DEVICE_PAPERMONO ? panelBytes(PAPER_MONO) : 0u),
-              cmax(cmax(FREEINK_DEVICE_PAPERS3 ? panelBytes(M5PAPER_S3) : 0u,
-                        FREEINK_DEVICE_MURPHY_M4 ? panelBytes(MURPHY_M4) : 0u),
-                   cmax(cmax(FREEINK_DEVICE_EEGO_A4 ? panelBytes(EEGO_A4) : 0u,
-                             FREEINK_DEVICE_ONEPAGE ? panelBytes(ONEPAGE) : 0u),
-                        cmax(FREEINK_DEVICE_WS397 ? panelBytes(WS_EPAPER_397) : 0u,
-                             cmax(FREEINK_DEVICE_METALIO_EINK4 ? panelBytes(METALIO_EINK4) : 0u,
-                                  cmax(FREEINK_DEVICE_PICCO ? panelBytes(PICCO) : 0u,
-                                       cmax(FREEINK_DEVICE_METALIO_EINK4_PLUS ? panelBytes(METALIO_EINK4_PLUS) : 0u,
-                                            FREEINK_DEVICE_E1001 ? panelBytes(SEEED_E1001) : 0u)))))))));
+constexpr uint32_t maxOf(std::initializer_list<uint32_t> values) {
+  uint32_t m = 0;
+  for (const uint32_t v : values) m = cmax(m, v);
+  return m;
+}
+#define FREEINK_PANEL_BYTES_IF_SELECTED(selected, board, profile) (selected) ? panelBytes(profile) : 0u,
+constexpr uint32_t MAX_FRAMEBUFFER_BYTES = maxOf({FREEINK_BOARDS(FREEINK_PANEL_BYTES_IF_SELECTED) 0u});
+#undef FREEINK_PANEL_BYTES_IF_SELECTED
 
 // Compile-time default device — the profile ACTIVE starts as. With a single
 // device in the build this is the only device; with several same-MCU devices it
 // is the boot default until the consumer calls selectDevice().
-#if FREEINK_DEVICE_METALIO_EINK4
-constexpr BoardProfile DEFAULT_DEVICE = METALIO_EINK4;
-#elif FREEINK_DEVICE_METALIO_EINK4_PLUS
-constexpr BoardProfile DEFAULT_DEVICE = METALIO_EINK4_PLUS;
-#elif FREEINK_DEVICE_E1001
-constexpr BoardProfile DEFAULT_DEVICE = SEEED_E1001;
-#elif FREEINK_DEVICE_WS397
-constexpr BoardProfile DEFAULT_DEVICE = WS_EPAPER_397;
-#elif FREEINK_DEVICE_PICCO
-constexpr BoardProfile DEFAULT_DEVICE = PICCO;
-#elif FREEINK_DEVICE_ONEPAGE
-constexpr BoardProfile DEFAULT_DEVICE = ONEPAGE;
-#elif FREEINK_DEVICE_PAPERMONO
-constexpr BoardProfile DEFAULT_DEVICE = PAPER_MONO;
-#elif FREEINK_DEVICE_EEGO_A4
-constexpr BoardProfile DEFAULT_DEVICE = EEGO_A4;
-#elif FREEINK_DEVICE_M5
-constexpr BoardProfile DEFAULT_DEVICE = M5STACK_PAPER_COLOR;
-#elif FREEINK_DEVICE_MURPHY_M4
-constexpr BoardProfile DEFAULT_DEVICE = MURPHY_M4;
-#elif FREEINK_DEVICE_MURPHY
-constexpr BoardProfile DEFAULT_DEVICE = MURPHY_M3;
-#elif FREEINK_DEVICE_SILKSCREEN
-constexpr BoardProfile DEFAULT_DEVICE = SILKSCREEN;
-#elif FREEINK_DEVICE_LILYGO
-constexpr BoardProfile DEFAULT_DEVICE = LILYGO_T5S3;
-#elif FREEINK_DEVICE_M5PAPER
-constexpr BoardProfile DEFAULT_DEVICE = M5PAPER_V11;
-#elif FREEINK_DEVICE_PAPERS3
-constexpr BoardProfile DEFAULT_DEVICE = M5PAPER_S3;
-#elif FREEINK_DEVICE_STICKY
-constexpr BoardProfile DEFAULT_DEVICE = STICKY;
-#elif FREEINK_DEVICE_X4PRO
-constexpr BoardProfile DEFAULT_DEVICE = XTEINK_X4_PRO;
-#elif FREEINK_DEVICE_X4CLASSIC
-constexpr BoardProfile DEFAULT_DEVICE = XTEINK_X4_CLASSIC;
-#elif FREEINK_DEVICE_X3 && !FREEINK_DEVICE_X4
-constexpr BoardProfile DEFAULT_DEVICE = XTEINK_X3;  // X3-only binary
-#else
-// X4-only or the dual X3+X4 C3 binary: boot as X4, runtime-swap to X3 on detect.
-constexpr BoardProfile DEFAULT_DEVICE = XTEINK_X4;
-#endif
+// It is the first selected row of FREEINK_BOARDS (boards/BoardList.h): the
+// dual X3+X4 binary boots as X4, an X3-only binary as X3.
+// A selected board without a row would otherwise boot as the XTEINK_X4 fallback
+// below. This catches a single-device build; in a multi-device build a board
+// without a row cannot be picked by selectDevice() (it returns false).
+#define FREEINK_ROW_SELECTED(selected, board, profile) (selected) ||
+static_assert(FREEINK_BOARDS(FREEINK_ROW_SELECTED) false,
+              "FreeInk: no selected FREEINK_DEVICE_* has a FREEINK_BOARDS row in boards/BoardList.h");
+#undef FREEINK_ROW_SELECTED
+#define FREEINK_DEFAULT_IF_SELECTED(selected, board, profile) (selected) ? profile:
+constexpr BoardProfile DEFAULT_DEVICE = FREEINK_BOARDS(FREEINK_DEFAULT_IF_SELECTED) XTEINK_X4;
+#undef FREEINK_DEFAULT_IF_SELECTED
 
 // True when this build compiles InputManager's driver for `c` (FREEINK_TOUCH_*).
 constexpr bool touchDriverCompiled(TouchController c) {
@@ -626,34 +494,15 @@ constexpr bool touchDriverCompiled(TouchController c) {
 }
 
 // Every profile selectDevice() can make ACTIVE in this build must find its touch
-// driver compiled in. A device listed here with a touchless profile still gets
-// its line, so a profile that later gains a controller is checked too. Builds
+// driver compiled in. Every row of FREEINK_BOARDS is checked, touchless profiles
+// too, so a profile that later gains a controller is checked as well. Builds
 // with FREEINK_CAP_TOUCH=0 drop touch outright (InputManager::hasTouch() is false).
 #if FREEINK_CAP_TOUCH
-#define FREEINK_CHECK_TOUCH_DRIVER(device, profile)                         \
+#define FREEINK_CHECK_TOUCH_DRIVER(device, board, profile)                \
   static_assert(!(device) || touchDriverCompiled(profile.touch.controller), \
-                #profile ".touch.controller has no InputManager driver in this build (see FREEINK_TOUCH_*)")
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_X4, XTEINK_X4);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_X3, XTEINK_X3);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_X3, XTEINK_X3_UC8279);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_M5, M5STACK_PAPER_COLOR);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_MURPHY, MURPHY_M3);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_MURPHY_M4, MURPHY_M4);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_SILKSCREEN, SILKSCREEN);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_LILYGO, LILYGO_T5S3);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_M5PAPER, M5PAPER_V11);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_STICKY, STICKY);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_X4PRO, XTEINK_X4_PRO);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_X4CLASSIC, XTEINK_X4_CLASSIC);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_PAPERMONO, PAPER_MONO);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_PAPERS3, M5PAPER_S3);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_EEGO_A4, EEGO_A4);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_ONEPAGE, ONEPAGE);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_METALIO_EINK4, METALIO_EINK4);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_WS397, WS_EPAPER_397);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_PICCO, PICCO);
-FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_METALIO_EINK4_PLUS, METALIO_EINK4_PLUS);
-FREEINK_CHECK_TOUCH_DRIVER(1, DEFAULT_DEVICE);  // a device missing above still boots as this
+                #profile ".touch.controller has no InputManager driver in this build (see FREEINK_TOUCH_*)");
+FREEINK_BOARDS(FREEINK_CHECK_TOUCH_DRIVER)
+FREEINK_CHECK_TOUCH_DRIVER(1, -, DEFAULT_DEVICE)  // a device missing above still boots as this
 #undef FREEINK_CHECK_TOUCH_DRIVER
 #endif
 
@@ -670,109 +519,16 @@ inline void releaseSdRail();   // defined below; used by holdPowerRails()
 // leaves ACTIVE unchanged) if `which` was not included via -DFREEINK_DEVICE_*.
 inline bool selectDevice(Board which) {
   switch (which) {
-#if FREEINK_DEVICE_X4
-    case Board::XteinkX4:
-      ACTIVE = XTEINK_X4;
-      break;
-#endif
-#if FREEINK_DEVICE_X3
-    case Board::XteinkX3:
-      ACTIVE = XTEINK_X3;
-      break;
-    case Board::XteinkX3Uc8279:
-      ACTIVE = XTEINK_X3_UC8279;
-      break;
-#endif
-#if FREEINK_DEVICE_M5
-    case Board::M5StackPaperColor:
-      ACTIVE = M5STACK_PAPER_COLOR;
-      break;
-#endif
-#if FREEINK_DEVICE_MURPHY
-    case Board::MurphyM3:
-      ACTIVE = MURPHY_M3;
-      break;
-#endif
-#if FREEINK_DEVICE_MURPHY_M4
-    case Board::MurphyM4:
-      ACTIVE = MURPHY_M4;
-      break;
-#endif
-#if FREEINK_DEVICE_SILKSCREEN
-    case Board::Silkscreen:
-      ACTIVE = SILKSCREEN;
-      break;
-#endif
-#if FREEINK_DEVICE_LILYGO
-    case Board::LilyGoT5S3:
-      ACTIVE = LILYGO_T5S3;
-      break;
-#endif
-#if FREEINK_DEVICE_M5PAPER
-    case Board::M5PaperV11:
-      ACTIVE = M5PAPER_V11;
-      break;
-#endif
-#if FREEINK_DEVICE_STICKY
-    case Board::Sticky:
-      ACTIVE = STICKY;
-      break;
-#endif
-#if FREEINK_DEVICE_X4PRO
-    case Board::XteinkX4Pro:
-      ACTIVE = XTEINK_X4_PRO;
-      break;
-#endif
-#if FREEINK_DEVICE_X4CLASSIC
-    case Board::XteinkX4Classic:
-      ACTIVE = XTEINK_X4_CLASSIC;
-      break;
-#endif
-#if FREEINK_DEVICE_PAPERMONO
-    case Board::PaperMono:
-      ACTIVE = PAPER_MONO;
-      return true;
-#endif
-#if FREEINK_DEVICE_PAPERS3
-    case Board::M5PaperS3:
-      ACTIVE = M5PAPER_S3;
-      break;
-#endif
-#if FREEINK_DEVICE_EEGO_A4
-    case Board::EegoA4:
-      ACTIVE = EEGO_A4;
-      break;
-#endif
-#if FREEINK_DEVICE_ONEPAGE
-    case Board::OnePage:
-      ACTIVE = ONEPAGE;
-      break;
-#endif
-#if FREEINK_DEVICE_METALIO_EINK4
-    case Board::MetalioEInk4:
-      ACTIVE = METALIO_EINK4;
-      break;
-#endif
-#if FREEINK_DEVICE_WS397
-    case Board::WsEpaper397:
-      ACTIVE = WS_EPAPER_397;
-      break;
-#endif
-#if FREEINK_DEVICE_PICCO
-    case Board::Picco:
-      ACTIVE = PICCO;
-      break;
-#endif
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-    case Board::MetalioEInk4Plus:
-      ACTIVE = METALIO_EINK4_PLUS;
-      break;
-#endif
-#if FREEINK_DEVICE_E1001
-    case Board::SeeedE1001:
-      ACTIVE = SEEED_E1001;
-      break;
-#endif
+#define FREEINK_SELECT_CASE(selected, board, profile) \
+  case Board::board:                                 \
+    if constexpr (selected) {                        \
+      ACTIVE = profile;                              \
+      break;                                         \
+    } else {                                         \
+      return false;                                  \
+    }
+    FREEINK_BOARDS(FREEINK_SELECT_CASE)
+#undef FREEINK_SELECT_CASE
     default:
       return false;
   }

@@ -1,0 +1,127 @@
+# Board headers
+
+Each supported board has a header in this directory that declares what the board
+needs to be built for and defines its `BoardProfile`. Firmware does not include
+these files: it includes `BoardConfig.h`, which pulls them all in through
+[`BoardList.h`](BoardList.h).
+
+```
+boards/
+  BoardList.h                        every board header, and the FREEINK_BOARDS list
+  <vendor>/<model>/include/          the board's header: <Vendor><Model>Profile.h
+  <vendor>/common/include/           values shared by one vendor's boards
+```
+
+File names are unique across all boards (`XteinkX4ProProfile.h`, not
+`Profile.h`).
+
+## What a board header contains
+
+A board header has two parts. [`XteinkX4ProProfile.h`](xteink/x4pro/include/XteinkX4ProProfile.h)
+is a typical example.
+
+**1. Build composition.** The header normalizes its own device flag to 0/1. When
+the flag is set, it declares the board's MCU family, the panel drivers it may run,
+and its board facts:
+
+```c
+#ifndef FREEINK_DEVICE_X4PRO
+#define FREEINK_DEVICE_X4PRO 0
+#endif
+#if FREEINK_DEVICE_X4PRO
+#define FREEINK_MCU_S3 1
+#define FREEINK_DRIVER_SSD1677 1
+#define FREEINK_DRIVER_UC8179 1
+#define FREEINK_DRIVER_UC8279_X4 1
+#define FREEINK_BOARD_TOUCH 1
+#define FREEINK_BOARD_TOUCH_GT911 1
+#define FREEINK_BOARD_FRONTLIGHT 1
+#define FREEINK_BOARD_WARMLIGHT 1
+#define FREEINK_BOARD_BATTERY_I2C_GAUGE 1
+#define FREEINK_BOARD_RTC 1
+#define FREEINK_BOARD_SD_SDMMC 1
+#endif
+```
+
+Define only what the board has; anything a board leaves out is 0. `BoardConfig.h`
+turns the facts of all selected boards into the build's flags, and a build can
+still override each flag with `-D`.
+
+| Board fact                                | Sets the default of                                 |
+| ----------------------------------------- | --------------------------------------------------- |
+| `FREEINK_MCU_C3` / `C61` / `S3` / `ESP32` | the MCU family (exactly one per build)              |
+| `FREEINK_DRIVER_<DRIVER>`                 | compiles that panel driver in                       |
+| `FREEINK_BOARD_TOUCH`                     | `FREEINK_CAP_TOUCH`                                 |
+| `FREEINK_BOARD_TOUCH_<CONTROLLER>`        | `FREEINK_TOUCH_<CONTROLLER>` (the touch driver)     |
+| `FREEINK_BOARD_FRONTLIGHT`                | `FREEINK_CAP_FRONTLIGHT`                            |
+| `FREEINK_BOARD_WARMLIGHT`                 | `FREEINK_CAP_WARMLIGHT`                             |
+| `FREEINK_BOARD_AUDIO`                     | `FREEINK_CAP_AUDIO`                                 |
+| `FREEINK_BOARD_MIC`                       | `FREEINK_CAP_MIC`                                   |
+| `FREEINK_BOARD_BUZZER`                    | `FREEINK_CAP_BUZZER`                                |
+| `FREEINK_BOARD_HAPTIC`                    | `FREEINK_CAP_HAPTIC`                                |
+| `FREEINK_BOARD_LED`                       | `FREEINK_CAP_LED`                                   |
+| `FREEINK_BOARD_COLOR`                     | `FREEINK_CAP_COLOR`                                 |
+| `FREEINK_BOARD_RTC`                       | `FREEINK_CAP_RTC`                                   |
+| `FREEINK_BOARD_IMU`                       | `FREEINK_CAP_IMU`                                   |
+| `FREEINK_BOARD_TEMP_HUMIDITY`             | `FREEINK_CAP_TEMP_HUMIDITY`                         |
+| `FREEINK_BOARD_BATTERY_I2C_GAUGE`         | `FREEINK_BATTERY_I2C_GAUGE`                         |
+| `FREEINK_BOARD_SD_SDMMC`                  | `FREEINK_SD_SDMMC`                                  |
+| `FREEINK_BOARD_FB_PSRAM`                  | `FREEINK_FB_PSRAM` (also on with `BOARD_HAS_PSRAM`) |
+| `FREEINK_BOARD_LOG_TRANSPORT`             | `FREEINK_LOG_TRANSPORT` (see below)                 |
+
+`BoardConfig.h` documents what each of these flags does, where it derives them.
+`FREEINK_BOARD_LOG_TRANSPORT` carries a value, not 1. Define it inside
+`#ifndef FREEINK_BOARD_LOG_TRANSPORT`, so that when two selected boards set it,
+the one included first in `BoardList.h` wins.
+
+**2. Profile.** The `BoardProfile` constant(s) in `namespace BoardConfig`, plus any
+constants only this board uses (audio, LED or touch configs). Note where each pin
+and value comes from (schematic, vendor source, firmware dump, hardware test) and
+how confident it is.
+
+Rules for board headers:
+
+- Include `../../../../include/BoardConfigTypes.h` (and any vendor `common` header)
+  with a relative path. Never include `BoardConfig.h`.
+- Board headers are read before `BoardConfig.h` derives its flags. Do not test a
+  derived flag such as `FREEINK_CAP_*` or `FREEINK_SD_SDMMC` in an `#if` here.
+- Profiles are defined whether or not their device is selected, so every profile
+  name is visible in every build (tests and `MAX_FRAMEBUFFER_BYTES` use them). An
+  unused `constexpr` profile costs no flash.
+
+## `BoardList.h`
+
+`BoardList.h` includes every board header and lists each profile once:
+
+```c
+#define FREEINK_BOARDS(X) \
+  ...
+  X(FREEINK_DEVICE_X4PRO, XteinkX4Pro, XTEINK_X4_PRO) \
+  ...
+```
+
+`BoardConfig.h` generates `DEFAULT_DEVICE`, `selectDevice()`,
+`MAX_FRAMEBUFFER_BYTES` and the touch-driver checks from these rows. A board with
+two profiles under one flag (the X3's UC8253 and UC8279d runs) has two rows. When
+a build selects several devices, the first selected row is the boot default, so a
+board that should win goes above the boards it shares a binary with.
+
+Every profile needs a row. A device built alone without one fails to build; in a
+build with other devices, a missing row only shows at runtime, when
+`selectDevice()` returns false for that board.
+
+## Adding a board
+
+1. Copy the header of a similar board to
+   `boards/<vendor>/<model>/include/<Vendor><Model>Profile.h`, then set its device
+   flag, build composition and profile.
+2. Add a `Board` enumerator in [`include/BoardConfigTypes.h`](../include/BoardConfigTypes.h).
+3. In [`BoardList.h`](BoardList.h), include the header and add a `FREEINK_BOARDS` row
+   for each profile.
+4. Add a build env with `-DFREEINK_DEVICE_<NAME>=1` (see `platformio.sample.ini`).
+5. Run the host suites that compile `BoardConfig.h`; see
+   [docs/testing.md](../../../../docs/testing.md).
+
+A board that needs a new panel driver or touch controller has more steps; see
+"Adding a new device" in the [root README](../../../../README.md) and
+[docs/adding-a-touch-controller.md](../../../../docs/adding-a-touch-controller.md).

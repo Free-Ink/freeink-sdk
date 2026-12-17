@@ -1,10 +1,26 @@
 #pragma once
 
 // FreeInk SDK — M5Stack PaperS3 board profile (ESP32-S3).
-// Included by BoardConfig.h; do not include this directly from firmware.
+// Included through boards/BoardList.h; firmware includes BoardConfig.h.
 // See boards/README.md for the layout.
 
 #include "../../../../include/BoardConfigTypes.h"
+
+// --- Build composition --------------------------------------------------------
+// Selected with -DFREEINK_DEVICE_PAPERS3=1. When selected, this board states its MCU
+// family, panel drivers and FREEINK_BOARD_* facts; BoardConfig.h derives the
+// build's FREEINK_CAP_* / FREEINK_TOUCH_* defaults from them.
+#ifndef FREEINK_DEVICE_PAPERS3
+#define FREEINK_DEVICE_PAPERS3 0
+#endif
+#if FREEINK_DEVICE_PAPERS3
+#define FREEINK_MCU_S3 1
+#define FREEINK_DRIVER_LGFX_EPD 1
+#define FREEINK_BOARD_TOUCH 1
+#define FREEINK_BOARD_TOUCH_GT911 1
+#define FREEINK_BOARD_RTC 1
+#define FREEINK_BOARD_BUZZER 1
+#endif
 
 namespace BoardConfig {
 

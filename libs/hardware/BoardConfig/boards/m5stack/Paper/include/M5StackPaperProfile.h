@@ -1,10 +1,25 @@
 #pragma once
 
 // FreeInk SDK — M5Paper v1.1 board profile (ESP32).
-// Included by BoardConfig.h; do not include this directly from firmware.
+// Included through boards/BoardList.h; firmware includes BoardConfig.h.
 // See boards/README.md for the layout.
 
 #include "../../../../include/BoardConfigTypes.h"
+
+// --- Build composition --------------------------------------------------------
+// Selected with -DFREEINK_DEVICE_M5PAPER=1. When selected, this board states its MCU
+// family, panel drivers and FREEINK_BOARD_* facts; BoardConfig.h derives the
+// build's FREEINK_CAP_* / FREEINK_TOUCH_* defaults from them.
+#ifndef FREEINK_DEVICE_M5PAPER
+#define FREEINK_DEVICE_M5PAPER 0
+#endif
+#if FREEINK_DEVICE_M5PAPER
+#define FREEINK_MCU_ESP32 1
+#define FREEINK_DRIVER_IT8951 1
+#define FREEINK_BOARD_TOUCH 1
+#define FREEINK_BOARD_TOUCH_GT911 1
+#define FREEINK_BOARD_FB_PSRAM 1
+#endif
 
 namespace BoardConfig {
 

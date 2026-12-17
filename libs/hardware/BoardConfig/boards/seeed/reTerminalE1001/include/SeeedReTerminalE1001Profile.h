@@ -1,10 +1,23 @@
 #pragma once
 
 // FreeInk SDK — Seeed reTerminal E1001 board profile (ESP32-S3).
-// Included by BoardConfig.h; do not include this directly from firmware.
+// Included through boards/BoardList.h; firmware includes BoardConfig.h.
 // See boards/README.md for the layout.
 
 #include "../../../../include/BoardConfigTypes.h"
+
+// --- Build composition --------------------------------------------------------
+// Selected with -DFREEINK_DEVICE_E1001=1. When selected, this board states its MCU
+// family, panel drivers and FREEINK_BOARD_* facts; BoardConfig.h derives the
+// build's FREEINK_CAP_* / FREEINK_TOUCH_* defaults from them.
+#ifndef FREEINK_DEVICE_E1001
+#define FREEINK_DEVICE_E1001 0
+#endif
+#if FREEINK_DEVICE_E1001
+#define FREEINK_MCU_S3 1
+#define FREEINK_DRIVER_UC8179_E1001 1
+#define FREEINK_BOARD_RTC 1
+#endif
 
 namespace BoardConfig {
 

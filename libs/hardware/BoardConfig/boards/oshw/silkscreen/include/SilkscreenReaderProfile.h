@@ -1,10 +1,27 @@
 #pragma once
 
 // FreeInk SDK — Silkscreen board profile (ESP32-S3).
-// Included by BoardConfig.h; do not include this directly from firmware.
+// Included through boards/BoardList.h; firmware includes BoardConfig.h.
 // See boards/README.md for the layout.
 
 #include "../../../../include/BoardConfigTypes.h"
+
+// --- Build composition --------------------------------------------------------
+// Selected with -DFREEINK_DEVICE_SILKSCREEN=1. When selected, this board states its MCU
+// family, panel drivers and FREEINK_BOARD_* facts; BoardConfig.h derives the
+// build's FREEINK_CAP_* / FREEINK_TOUCH_* defaults from them.
+#if !defined(FREEINK_DEVICE_SILKSCREEN) && defined(FREEINK_DEVICE_DELINK) && FREEINK_DEVICE_DELINK
+#define FREEINK_DEVICE_SILKSCREEN 1  // the board's former name
+#endif
+#ifndef FREEINK_DEVICE_SILKSCREEN
+#define FREEINK_DEVICE_SILKSCREEN 0
+#endif
+#if FREEINK_DEVICE_SILKSCREEN
+#define FREEINK_MCU_S3 1
+#define FREEINK_DRIVER_SSD1677 1
+#define FREEINK_BOARD_FRONTLIGHT 1
+#define FREEINK_BOARD_SD_SDMMC 1
+#endif
 
 namespace BoardConfig {
 

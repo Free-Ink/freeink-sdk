@@ -120,8 +120,10 @@ public:
     // One-time charger setup at boot. SGM41562 (Onyx Picco): replays the stock
     // firmware's init (FUN_4200a2d0) — including the 4.35 V charge voltage for the
     // Picco's high-voltage cell — and only when REG0B reads 0, as stock does.
-    // Returns false (and changes nothing) on other boards, on a Picco whose charger
-    // is an AW32001, or if the charger can't be reached.
+    // AW32001 (some Picco units): turns its watchdog off and enables charging,
+    // which it powers up with disabled; its charge voltage and current are left
+    // at their power-on defaults. Returns false (and changes nothing) on other
+    // boards, or if the charger can't be reached.
     static bool configureCharger();
 
 private:

@@ -379,35 +379,71 @@ void FrontlightManager::applyLm3630a() {
     return code >= 255.0f ? 255 : static_cast<uint8_t>(code + 0.5f);
   };
   const float total = codeToLight(level);
-  // Warm share of the light. A straight share leaves the middle of the slider
-  // cooler than it reads: both colours are strongly lit and the blend looks
-  // neutral or greenish up to about 70%. Squaring each side keeps 0, 50 and
-  // 100% where they were and makes 60% about 69% warm, 70% about 84%.
+  // Warm share of the light. kWarmCurve 1 is a straight share; above 1 the
+  // middle of the slider leans toward the nearer end while 0, 50 and 100% stay
+  // where they are.
+  constexpr float kWarmCurve = 1.5f;
   const float warmFraction = static_cast<float>(_warmPercent) / 100.0f;
-  const float warmSq = warmFraction * warmFraction;
-  const float coolSq = (1.0f - warmFraction) * (1.0f - warmFraction);
-  const float warmShare = warmSq / (warmSq + coolSq);
-  uint8_t warm = _warmPercent == 0 ? 0 : lightToCode(total * warmShare);
-  uint8_t cool = _warmPercent == 100 ? 0 : lightToCode(total * (1.0f - warmShare));
-  // At low brightness a share can fall below the IC's lowest visible code.
-  // Give that light to the other channel so the total still matches.
-  if (warm == 0 && cool == 0) {
-    (_warmPercent >= 50 ? warm : cool) = std::max<uint8_t>(4, lightToCode(total));
-  } else if (warm == 0) {
-    cool = lightToCode(total);
-  } else if (cool == 0) {
-    warm = lightToCode(total);
+  const float warmPow = powf(warmFraction, kWarmCurve);
+  const float coolPow = powf(1.0f - warmFraction, kWarmCurve);
+  float warmShare = warmPow / (warmPow + coolPow);
+
+  // Each bank has its own full-scale current: 5 mA + 0.75 mA per step
+  // (SNVS974B), 17 mA at the step configureLm3630a() sets. The lowest visible
+  // code at 17 mA is too bright to split a dim total between two colours, so a
+  // small share runs its bank at 5 mA, where the same light needs a higher
+  // code. That keeps both colours lit down to the lowest brightness.
+  constexpr uint8_t kFullCurrent = 0x10, kLowCurrent = 0x00;
+  constexpr float kLowScale = 5.0f / 17.0f;
+  const float lowBelow = codeToLight(64.0f);
+  // The smallest share a lit colour gets at this brightness. Spread the slider
+  // over what is left, so every position between the ends is a different
+  // blend; only 0 and 100% are a single colour. The floor is code 16, not the
+  // lowest visible code 4: below it the steps are coarse enough to see as
+  // jumps while dragging the slider.
+  constexpr float kBlendFloorCode = 16.0f;
+  const float floorShare = 1.03f * kLowScale * codeToLight(kBlendFloorCode) / total;
+  if (_warmPercent > 0 && _warmPercent < 100 && floorShare < 0.5f) {
+    warmShare = floorShare + (1.0f - 2.0f * floorShare) * warmShare;
   }
-  // The IC ignores brightness codes 1..3; preserve a visible nonzero request.
-  if (warm != 0 && warm < 4) warm = 4;
-  if (cool != 0 && cool < 4) cool = 4;
+  struct Drive {
+    uint8_t code;
+    uint8_t current;
+  };
+  const auto drive = [&](const float light) -> Drive {
+    if (light < lowBelow) return {lightToCode(light / kLowScale), kLowCurrent};
+    return {lightToCode(light), kFullCurrent};
+  };
+  Drive warm = _warmPercent == 0 ? Drive{0, kFullCurrent} : drive(total * warmShare);
+  Drive cool = _warmPercent == 100 ? Drive{0, kFullCurrent} : drive(total * (1.0f - warmShare));
+  // A share can still fall below the lowest visible code. Give that light to
+  // the other channel so the total still matches.
+  if (warm.code == 0 && cool.code == 0) {
+    Drive& only = _warmPercent >= 50 ? warm : cool;
+    only = drive(total);
+    if (only.code < 4) only.code = 4;  // the IC ignores codes 1..3
+  } else if (warm.code == 0) {
+    cool = drive(total);
+  } else if (cool.code == 0) {
+    warm = drive(total);
+  }
 
   lm3630aUpdate(0x00, 0x80, 0x00);  // leave software sleep
   delay(2);
-  lm3630aWrite(0x03, warm);
-  lm3630aWrite(0x04, cool);
-  lm3630aUpdate(0x00, 0x04, warm >= 4 ? 0x04 : 0x00);
-  lm3630aUpdate(0x00, 0x02, cool >= 4 ? 0x02 : 0x00);
+  // Write each bank so the step in between is dimmer, never brighter: the
+  // current first when it drops, the code first when it rises.
+  const auto writeBank = [&](const uint8_t codeReg, const uint8_t currentReg, const Drive& d) {
+    uint8_t now = 0;
+    const bool known = lm3630aRead(currentReg, now);
+    const bool dropping = known && d.current < (now & 0x1f);
+    if (dropping) lm3630aUpdate(currentReg, 0x1f, d.current);
+    lm3630aWrite(codeReg, d.code);
+    if (!dropping && (!known || (now & 0x1f) != d.current)) lm3630aUpdate(currentReg, 0x1f, d.current);
+  };
+  writeBank(0x03, 0x05, warm);
+  writeBank(0x04, 0x06, cool);
+  lm3630aUpdate(0x00, 0x04, warm.code >= 4 ? 0x04 : 0x00);
+  lm3630aUpdate(0x00, 0x02, cool.code >= 4 ? 0x02 : 0x00);
 }
 #endif
 

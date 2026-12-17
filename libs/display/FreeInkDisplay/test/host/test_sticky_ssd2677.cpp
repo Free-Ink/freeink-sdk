@@ -31,6 +31,32 @@ static int count(const EpdBus& bus, uint8_t command) {
   return n;
 }
 
+static void expectPackedRows(Ssd2677Driver& driver) {
+  const PanelGeometry g = driver.geometry();
+  Bytes high(g.bufferSize), low(g.bufferSize);
+  for (uint32_t i = 0; i < g.bufferSize; ++i) {
+    high[i] = static_cast<uint8_t>(i >> 8);
+    low[i] = static_cast<uint8_t>(i);
+  }
+  EpdBus bus;
+  driver.sendPacked(bus, high.data(), low.data());
+  assert(bus.writes.size() == 1 && bus.writes[0].command == 0x10 && bus.writes[0].transactions == 1);
+  const auto& packed = bus.writes[0].bytes;
+  assert(!bus.transaction && packed.size() == g.bufferSize * 2);
+  size_t dest = 0;
+  for (int row = g.height - 1; row >= 0; --row) {
+    for (uint16_t x = 0; x < g.widthBytes; ++x) {
+      const size_t source = row * g.widthBytes + x;
+      uint16_t expected = 0;
+      for (int bit = 7; bit >= 0; --bit) {
+        expected = (expected << 2) | (((high[source] >> bit) & 1) << 1) | ((low[source] >> bit) & 1);
+      }
+      assert(packed[dest] == expected >> 8 && packed[dest + 1] == (expected & 0xFF));
+      dest += 2;
+    }
+  }
+}
+
 int main(int argc, char** argv) {
   const bool originalPanel = argc > 1 && !strcmp(argv[1], "ssd1677");
   // An SSD2677 answers CMD 0x70 with 0x07 first; the probe restarts the shared
@@ -147,6 +173,7 @@ int main(int argc, char** argv) {
   assert(*lastData(bus, 0x61) == Bytes({0x03, 0x20, 0x02, 0xA8}));
   assert(*lastData(bus, 0x30) == Bytes({0x08}) && *lastData(bus, 0xE9) == Bytes({0x01}));
   assert(count(bus, 0x83) == 0 && count(bus, 0x20) == 0 && "no window, no LUT upload");
+  expectPackedRows(static_cast<Ssd2677Driver&>(s));
 
   // First paint is forced FULL: OTP full waveform latched, old == new, power off.
   Bytes page(48000, 0xFF);

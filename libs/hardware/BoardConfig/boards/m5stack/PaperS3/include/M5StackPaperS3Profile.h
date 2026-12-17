@@ -37,7 +37,7 @@ constexpr AudioConfig M5_PAPERS3_AUDIO = {AudioOutput::None,    PIN_UNASSIGNED, 
 // (LovyanGFX Panel_EPD/Bus_EPD via m5stack/M5GFX). Unlike the LilyGo there is no
 // PMIC/expander: the EPD rails are plain GPIOs (OE=45, PWR=46) that Bus_EPD's
 // stock power sequence drives itself, so the board's LgfxEpdConfig
-// (m5PaperS3LgfxConfig, libs/hardware/BoardPaperS3) carries real pins and no
+// (m5PaperS3LgfxConfig, BoardPaperS3 library in this directory) carries real pins and no
 // power hooks. Pin map cross-checked M5GFX autodetect (board_M5PaperS3) +
 // M5Unified + the official docs; where the docs pinmap disagrees (it labels G45
 // "PWR" and omits G16/G46), M5GFX — the working vendor driver — wins.

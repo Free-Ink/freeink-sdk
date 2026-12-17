@@ -9,12 +9,12 @@
 
 // Metalio E-Ink4-Plus (ESP32-S31), TCA9555 at 0x20 on SDA0/SCL1. Pins follow the
 // vendor's config.h for board rev 1.3/1.4. Expander indices 8..15 mean P1.0..P1.7,
-// not ESP GPIO numbers. The EPD glue (libs/hardware/MetalioPlusBoard) drives the
+// not ESP GPIO numbers. The EPD glue (MetalioPlusEpdBoard.h, this directory) drives the
 // TPS65185 lines through setOutputs() so this header is the expander's one owner.
 #include <Arduino.h>
 #include <Wire.h>
 #include <mutex>
-#include "I2cBusLock.h"
+#include "../../../../include/I2cBusLock.h"
 
 namespace freeink {
 namespace metalioplus {

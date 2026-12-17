@@ -8,12 +8,33 @@ these files: it includes `BoardConfig.h`, which pulls them all in through
 ```
 boards/
   BoardList.h                        every board header, and the FREEINK_BOARDS list
-  <vendor>/<model>/include/          the board's header: <Vendor><Model>Profile.h
-  <vendor>/common/include/           values shared by one vendor's boards
+  <vendor>/<model>/include/          the board's header: <Vendor><Model>Profile.h,
+                                     plus headers only this board uses
+  <vendor>/<model>/src/              sources only this board uses (see below)
+  <vendor>/common/include/           code and values shared by one vendor's boards
 ```
 
 File names are unique across all boards (`XteinkX4ProProfile.h`, not
 `Profile.h`).
+
+## Board-only headers and sources
+
+Chip and bring-up code that only one board (or one vendor) uses lives next to
+its profile, for example `PaperMonoBoard.h`, `MetalioAudio.h` and `Axp2101.h`.
+Every `boards/<vendor>/<model>/include/` directory is on the include path of
+every library that depends on BoardConfig (added by `board_includes.py`, and
+by `test/host/include_flags.py` for host tests), so these headers are included
+by bare name: `#include <PaperMonoBoard.h>`. A new board directory needs no
+build change. This is why file names must be unique across boards.
+
+BoardConfig itself compiles no sources (`"srcFilter": ["-<*>"]`). A board whose
+code needs sources is its own PlatformIO library: a `library.json` in the board
+directory with the usual `src/` and `include/` beside it. Firmware for that board
+adds it to `lib_deps`, for example
+`BoardPaperS3=symlink://freeink-sdk/libs/hardware/BoardConfig/boards/m5stack/PaperS3`.
+It stays a separate library because PlatformIO's default dependency scan ignores
+`#if`: compiling board sources in BoardConfig would pull their dependencies
+(InputManager, FreeInkDisplay) into every build.
 
 ## What a board header contains
 

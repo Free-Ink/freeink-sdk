@@ -416,9 +416,13 @@
 #endif
 
 // Bidirectional serial transport exposed by the board's physical USB-C port.
-// Most boards route it through Arduino's selected Serial implementation, while
-// Sticky's on-board WCH bridge is wired to UART0 instead of native USB CDC.
-#if FREEINK_DEVICE_STICKY
+// Most boards route it through Arduino's selected Serial implementation; a board
+// whose USB-C port reaches UART0 through an on-board USB-UART bridge (Sticky's
+// WCH bridge) sets FREEINK_BOARD_SERIAL_UART0 instead.
+#ifndef FREEINK_BOARD_SERIAL_UART0
+#define FREEINK_BOARD_SERIAL_UART0 0
+#endif
+#if FREEINK_BOARD_SERIAL_UART0
 #define FREEINK_SERIAL_HAS_TX_TIMEOUT 0
 #else
 #define FREEINK_SERIAL_HAS_TX_TIMEOUT (ARDUINO_USB_CDC_ON_BOOT)
@@ -429,7 +433,7 @@
 
 namespace BoardConfig {
 
-#if FREEINK_DEVICE_STICKY
+#if FREEINK_BOARD_SERIAL_UART0
 inline HardwareSerial& serialTransport() { return Serial0; }
 #else
 inline auto& serialTransport() { return Serial; }
@@ -540,23 +544,15 @@ inline bool selectDevice(Board which) {
   return true;
 }
 
-inline bool isM5StackPaperColor() { return ACTIVE.board == Board::M5StackPaperColor; }
-inline bool isMurphyM3() { return ACTIVE.board == Board::MurphyM3; }
-inline bool isSilkscreen() { return ACTIVE.board == Board::Silkscreen; }
+// is<Board>() for every FREEINK_BOARDS row, e.g. isPicco(), isSticky(), isXteinkX4Pro().
+#define FREEINK_IS_BOARD(selected, id, profile) \
+  inline bool is##id() { return ACTIVE.board == Board::id; }
+FREEINK_BOARDS(FREEINK_IS_BOARD)
+#undef FREEINK_IS_BOARD
+// Short names kept for existing callers.
+inline bool isX4Pro() { return isXteinkX4Pro(); }
+inline bool isX4Classic() { return isXteinkX4Classic(); }
 [[deprecated("renamed to isSilkscreen()")]] inline bool isDeLink() { return isSilkscreen(); }
-inline bool isM5PaperV11() { return ACTIVE.board == Board::M5PaperV11; }
-inline bool isM5PaperS3() { return ACTIVE.board == Board::M5PaperS3; }
-inline bool isSticky() { return ACTIVE.board == Board::Sticky; }
-inline bool isX4Pro() { return ACTIVE.board == Board::XteinkX4Pro; }
-inline bool isX4Classic() { return ACTIVE.board == Board::XteinkX4Classic; }
-inline bool isPaperMono() { return ACTIVE.board == Board::PaperMono; }
-inline bool isEegoA4() { return ACTIVE.board == Board::EegoA4; }
-inline bool isMetalioEInk4() { return ACTIVE.board == Board::MetalioEInk4; }
-inline bool isMetalioEInk4Plus() { return ACTIVE.board == Board::MetalioEInk4Plus; }
-inline bool isOnePage() { return ACTIVE.board == Board::OnePage; }
-inline bool isWsEpaper397() { return ACTIVE.board == Board::WsEpaper397; }
-inline bool isPicco() { return ACTIVE.board == Board::Picco; }
-inline bool isSeeedE1001() { return ACTIVE.board == Board::SeeedE1001; }
 inline bool hasTouch() { return ACTIVE.touch.controller != TouchController::None; }
 inline bool hasHomeKey() { return ACTIVE.touch.hasHomeKey; }
 // Front Left/Right keys. Their absence means a side rocker (three side keys +
@@ -595,13 +591,16 @@ inline bool latchConflictsWithBus(int8_t pin) {
 }
 
 // Release any pad hold left by deep sleep and drive `pin` to `level` as an output.
-// Picco: the level and mode are set while the hold still freezes the pad, so a
-// held pin goes straight to `level`. Releasing first lets it float and dip LOW
-// before reaching `level`, which drops the keep-alive latch and cuts power on wake.
+// With FREEINK_BOARD_SET_LEVEL_BEFORE_HOLD_RELEASE (Picco) the level and mode are
+// set while the hold still freezes the pad, so a held pin goes straight to
+// `level`; releasing first lets it float and dip LOW before reaching `level`.
+#ifndef FREEINK_BOARD_SET_LEVEL_BEFORE_HOLD_RELEASE
+#define FREEINK_BOARD_SET_LEVEL_BEFORE_HOLD_RELEASE 0
+#endif
 inline void driveReleasingHold(int8_t pin, uint8_t level) {
   if (pin < 0) return;
   const auto g = static_cast<gpio_num_t>(pin);
-#if FREEINK_DEVICE_PICCO
+#if FREEINK_BOARD_SET_LEVEL_BEFORE_HOLD_RELEASE
   gpio_set_level(g, level);
   pinMode(pin, OUTPUT);
   digitalWrite(pin, level);
@@ -617,13 +616,15 @@ inline void driveReleasingHold(int8_t pin, uint8_t level) {
 // Sticky) must call this first thing in setup() or the board powers off when
 // the user releases the power button. Releasing the pins (driving them LOW)
 // is a software power-off. No-op on boards without a latch.
+// Calls `hook<Board::X>()` for the active board, when its device is selected.
+#define FREEINK_CALL_BOARD_HOOK(selected, id, profile) \
+  if constexpr (selected) {                         \
+    if (ACTIVE.board == Board::id) FREEINK_HOOK<Board::id>(); \
+  }
 inline void holdPowerRails() {
-#if FREEINK_DEVICE_METALIO_EINK4
-  if (isMetalioEInk4()) freeink::metalio::ensureBooted();
-#endif
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-  if (isMetalioEInk4Plus()) freeink::metalioplus::ensureBooted();
-#endif
+#define FREEINK_HOOK boardPowerUp
+  FREEINK_BOARDS(FREEINK_CALL_BOARD_HOOK)
+#undef FREEINK_HOOK
   for (const int8_t pin : {ACTIVE.power.latch0, ACTIVE.power.latch1}) {
     if (pin < 0) continue;
     if (latchConflictsWithBus(pin)) {
@@ -647,14 +648,11 @@ inline void holdPowerRails() {
     driveReleasingHold(ce, ACTIVE.power.chargeEnableActiveHigh ? HIGH : LOW);
     gpio_hold_en(static_cast<gpio_num_t>(ce));
   }
-#if FREEINK_DEVICE_PICCO
-  // Picco: the GPIO0 enable carried as sd.powerEnable also feeds peripherals the
-  // sensor bus needs. Stock turns it on in its power-manager begin, before the
-  // RTC/IMU init (FUN_42011a00 -> FUN_420094f4); waiting for the SD mount left
-  // the RTC unpowered (NACK) at probe time.
-  if (isPicco()) releaseSdRail();
-#endif
+#define FREEINK_HOOK boardPowerRailsHeld
+  FREEINK_BOARDS(FREEINK_CALL_BOARD_HOOK)
+#undef FREEINK_HOOK
 }
+#undef FREEINK_CALL_BOARD_HOOK
 
 // Rescue the SD power rail before first display use. A previous firmware's
 // sleep path may have latched the rail off with gpio_hold_en — a state that

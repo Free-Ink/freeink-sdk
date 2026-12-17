@@ -534,4 +534,14 @@ constexpr SdmmcPins NO_SDMMC = {
     PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0};
 constexpr BatteryGaugeConfig NO_GAUGE = {PIN_UNASSIGNED, PIN_UNASSIGNED, 0, 0, 0};  // ADC battery
 
+// Board power hooks, called by holdPowerRails() for the active board: boardPowerUp
+// first, boardPowerRailsHeld after the latch and charge-enable pins are driven. A
+// board header specializes either for its own Board value; the defaults do nothing
+// and compile to nothing.
+template <Board B>
+inline void boardPowerUp() {}
+template <Board B>
+inline void boardPowerRailsHeld() {}
+inline void releaseSdRail();  // defined in BoardConfig.h; available to board hooks
+
 }  // namespace BoardConfig

@@ -25,6 +25,8 @@
 #define FREEINK_BOARD_IMU 1
 #define FREEINK_BOARD_SD_SDMMC 1
 #define FREEINK_BOARD_FB_PSRAM 1
+// Set a held pin's level before releasing its hold, so the keep-alive latch never dips.
+#define FREEINK_BOARD_SET_LEVEL_BEFORE_HOLD_RELEASE 1
 #endif
 
 namespace BoardConfig {
@@ -106,6 +108,15 @@ constexpr BoardProfile PICCO = {
     // (SDA7/SCL8, same as touch), no separate enable GPIO. FrontlightManager's
     // PiccoDualLed backend drives it from the recovered 10x10x4 LUT.
     {I2cFrontlightController::PiccoDualLed, 7, 8, 400000, 0x38, PIN_UNASSIGNED}};
+
+// The GPIO0 enable carried as sd.powerEnable also feeds peripherals the sensor bus
+// needs. Stock turns it on in its power-manager begin, before the RTC/IMU init
+// (FUN_42011a00 -> FUN_420094f4); waiting for the SD mount left the RTC unpowered
+// (NACK) at probe time.
+template <>
+inline void boardPowerRailsHeld<Board::Picco>() {
+  releaseSdRail();
+}
 
 static_assert(PICCO.displayWidth / 8 * PICCO.displayHeight == 48000,
               "Picco framebuffer must be 48,000 bytes (800/8 x 480)");

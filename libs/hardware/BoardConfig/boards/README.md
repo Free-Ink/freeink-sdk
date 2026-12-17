@@ -68,6 +68,8 @@ still override each flag with `-D`.
 | `FREEINK_BOARD_SD_SDMMC`                  | `FREEINK_SD_SDMMC`                                  |
 | `FREEINK_BOARD_FB_PSRAM`                  | `FREEINK_FB_PSRAM` (also on with `BOARD_HAS_PSRAM`) |
 | `FREEINK_BOARD_LOG_TRANSPORT`             | `FREEINK_LOG_TRANSPORT` (see below)                 |
+| `FREEINK_BOARD_SERIAL_UART0`              | `serialTransport()` is UART0, not USB CDC           |
+| `FREEINK_BOARD_SET_LEVEL_BEFORE_HOLD_RELEASE` | `driveReleasingHold()` sets the level before it drops the GPIO hold |
 
 `BoardConfig.h` documents what each of these flags does, where it derives them.
 `FREEINK_BOARD_LOG_TRANSPORT` carries a value, not 1. Define it inside
@@ -88,6 +90,28 @@ Rules for board headers:
 - Profiles are defined whether or not their device is selected, so every profile
   name is visible in every build (tests and `MAX_FRAMEBUFFER_BYTES` use them). An
   unused `constexpr` profile costs no flash.
+
+## Power-up hooks
+
+Code that only one board runs at boot goes in its header as a specialization of
+a hook declared in `BoardConfigTypes.h`. `holdPowerRails()` calls the active
+board's hook; boards without one get the empty default.
+
+| Hook                            | Called                                        |
+| ------------------------------- | --------------------------------------------- |
+| `boardPowerUp<Board::X>()`      | first, before the power latches are driven    |
+| `boardPowerRailsHeld<Board::X>()` | last, after the latches and charge enable   |
+
+```cpp
+template <>
+inline void boardPowerRailsHeld<Board::Picco>() { releaseSdRail(); }
+```
+
+Wrap a hook that calls a driver in `#if FREEINK_DEVICE_<NAME>` (see
+`MetalioEink4Profile.h`), so builds without the board never reference it.
+
+`BoardConfig.h` also generates `is<Board>()` (for example `isPicco()`) for every
+`FREEINK_BOARDS` row, so callers no longer need a hand-written check per board.
 
 ## `BoardList.h`
 

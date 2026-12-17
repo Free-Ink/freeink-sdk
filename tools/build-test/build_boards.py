@@ -167,7 +167,12 @@ def setup_crosspoint_project(work: Path, checkout: Path):
         if entry.name in (".git", ".pio", "freeink-sdk"):
             continue
         dest = project / entry.name
-        if entry.is_dir():
+        # Start each entry fresh (keeps .pio, the build cache, across runs).
+        if dest.is_dir() and not dest.is_symlink():
+            shutil.rmtree(dest)
+        elif dest.exists() or dest.is_symlink():
+            dest.unlink()
+        if entry.is_dir() and not entry.is_symlink():
             shutil.copytree(entry, dest, symlinks=True, dirs_exist_ok=True)
         else:
             shutil.copy2(entry, dest)

@@ -97,4 +97,12 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     // (802.11 reason 34) seconds after joining, though it heard the AP at -40 dBm.
     60};  // wifiMaxTxPower: 15 dBm
 
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+// Bring up the TCA9555 expander: screen and radio rails on, touch out of reset.
+template <>
+inline void boardPowerUp<Board::MetalioEInk4Plus>() {
+  freeink::metalioplus::ensureBooted();
+}
+#endif
+
 }  // namespace BoardConfig

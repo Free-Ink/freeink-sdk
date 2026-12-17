@@ -54,4 +54,12 @@ constexpr BoardProfile METALIO_EINK4 = {
     {41, 42, 400000, 0x51, 0, 0x19, 0, RtcType::Pcf8563, ImuType::Sc7a20h}, 1.25f,
     {}, 0, {}, false, NO_I2C_FRONTLIGHT, {44, true, false, 20000}};
 
+#if FREEINK_DEVICE_METALIO_EINK4
+// Power up the TCA9555 expander, which switches the main, screen and SD rails.
+template <>
+inline void boardPowerUp<Board::MetalioEInk4>() {
+  freeink::metalio::ensureBooted();
+}
+#endif
+
 }  // namespace BoardConfig

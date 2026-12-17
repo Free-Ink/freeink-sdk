@@ -201,6 +201,7 @@ class BleKeyboardHost {
   const char* connectedAddr() const { return connAddr_; }
   bool takeConnectFailure(char* out, size_t outLen);
   bool takePairingPasskey(uint32_t& out);
+  uint32_t activePairingPasskey() const;
 
   // --- Pairings (persisted) --------------------------------------------------
   // The first saved bond. With the radio off it loads the table from flash (begin()

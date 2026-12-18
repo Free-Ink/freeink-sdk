@@ -117,11 +117,15 @@ libs/display/epdiy`.
 whatever the consumer requests: a differential first frame never drives pixels
 that stay white, which left a ghost of the sleep image. A Fast
 frame can skip panel power when the glass already shows the exact target. The TPS65185
-rails are held for 1 s after every frame, so passes in quick succession (typing,
-list scrolling) skip the ~85 ms power-up, and a mutex keeps a frame in progress
-from being cut off when the hold lapses (measured 261 ms cold DU pass, 174-188 ms
-with the rails held, and typing on it validated on glass with no ghosting
-reported by the device owner). Consumers should request Half when leaving
+rails are held for 30 s after every frame, so page turns and menu moves within
+that time skip the ~85 ms power-up, and a mutex keeps a frame in progress from
+being cut off when the hold lapses. VCOM is on only while a frame is drawn: the
+VCOM_CTRL line and ENABLE's VCOM_EN bit are switched together, since the
+datasheet does not say whether the bit alone keeps VCOM on. If VCOM cannot be
+switched off, the rails drop at once. Measured on the device: "power on" fell
+from 85 ms to 2 ms per frame and a text page turn from 680 ms to about 600 ms,
+with no visible change reported by the device owner. The current drawn while the
+rails are held has not been measured. Consumers should request Half when leaving
 grey content (a book page): a changed-pixels update left a ghost of the book in
 Home's grey areas. CrossPoint also requests this clean pass when returning
 to Home from Settings. After a DU approximation, clearing to white and then

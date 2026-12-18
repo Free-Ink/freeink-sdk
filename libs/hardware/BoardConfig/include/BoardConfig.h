@@ -1922,7 +1922,21 @@ constexpr BoardProfile PICCO = {
     // Frontlight: dual-channel warm/cool I2C LED driver @0x38 on the SHARED I2C bus
     // (SDA7/SCL8, same as touch), no separate enable GPIO. FrontlightManager's
     // PiccoDualLed backend drives it from the recovered 10x10x4 LUT.
-    {I2cFrontlightController::PiccoDualLed, 7, 8, 400000, 0x38, PIN_UNASSIGNED}};
+    {I2cFrontlightController::PiccoDualLed, 7, 8, 400000, 0x38, PIN_UNASSIGNED},
+    {},    // haptic: none
+    0,     // headerOffsetY
+    0,     // cornerRadius
+    // Tab row 7px lower and narrower: icons clear the cover row above, and the
+    // outer tabs sit under the outer cover columns (hardware checked).
+    2,     // tabBarOffsetY
+    86,    // tabBarHeightPct
+    82,    // tabBarWidthPct
+    0,     // wifiMaxTxPower: radio default
+    true,  // usbDetectActiveHigh: default (no USB detect pin)
+    0,     // statusBarOffsetY
+    // Bottom-corner readouts (reader status line, footers) keep 7px from the
+    // side edges, clear of the rounded bezel corners (hardware checked).
+    7};    // bottomCornerRadius
 
 static_assert(PICCO.displayWidth / 8 * PICCO.displayHeight == 48000,
               "Picco framebuffer must be 48,000 bytes (800/8 x 480)");
@@ -2160,7 +2174,16 @@ constexpr BoardProfile XTEINK_X4_PRO = {
     // firmware's hardcoded X4 Pro scrollbar inset); top/bottom keep the X4
     // historical values pending measurement.
     {9, 7, 3, 7},
-    true};  // batteryChargeStatusActiveHigh: GPIO21 STAT is driven HIGH while charging
+    true,  // batteryChargeStatusActiveHigh: GPIO21 STAT is driven HIGH while charging
+    NO_I2C_FRONTLIGHT,
+    {},   // haptic: none
+    0,    // headerOffsetY
+    0,    // cornerRadius
+    // Tab row 6px lower and narrower: icons clear the cover row above, and the
+    // outer tabs sit under the outer cover columns (hardware checked).
+    1,    // tabBarOffsetY
+    86,   // tabBarHeightPct
+    82};  // tabBarWidthPct
 
 // --- Xteink X4 Classic (X4C) — ESP32-S3, 800x480 EPD, NO touch, NO frontlight ---
 // The X4C shares the X4 Pro's ESP32-S3 board, glass, and display stack (SSD1677 /

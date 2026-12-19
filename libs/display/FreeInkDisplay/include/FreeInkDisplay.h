@@ -211,6 +211,9 @@ class FreeInkDisplay {
   void displayBufferAsyncNoShadow(RefreshMode mode = FAST_REFRESH);
   // True while an async refresh is still running on the panel.
   bool refreshBusy();
+  // Live hardware BUSY pin state (true while any refresh waveform is active,
+  // including inside a synchronous setRefreshIdleHook() callback).
+  bool isRefreshBusy() const;
   // Block until a pending refresh completes (no-op when none is): the async
   // window drains via the ISR edge wait (finishDisplayAsync), a trigger/complete
   // split via syncPendingAsync's displayFinish path.
@@ -348,6 +351,8 @@ class FreeInkDisplay {
   void runMaintenance();
   bool hasPendingMaintenance() const;
   void controllerIdle();
+  // Non-blocking early panel power-on so rail ramp-up overlaps page composition.
+  void preparePowerOn();
 
   // debug function
   void grayscaleRevert();

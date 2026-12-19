@@ -327,6 +327,8 @@ class FreeInkDisplay {
   void setReaderRefresh(bool reading);
   // True asks overlay passes for every gray level (see PanelDriver::setOverlayFullTone).
   void setOverlayFullTone(bool fullTone);
+  // Single-tone text darkness hint (0 = Normal, 1 = Dark, 2 = Darker; see PanelDriver::setTextDarkness).
+  void setTextDarkness(uint8_t level);
   // One-shot work to run while the next display call's page-turn waveform
   // drives the panel; it lasts for that one call. It must not touch the
   // display or write its frame buffer, and runs with the caller's locks held

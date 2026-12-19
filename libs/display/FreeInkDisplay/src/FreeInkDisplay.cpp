@@ -1307,6 +1307,10 @@ void FreeInkDisplay::setOverlayFullTone(const bool fullTone) {
   if (_driver) _driver->setOverlayFullTone(fullTone);
 }
 
+void FreeInkDisplay::setTextDarkness(const uint8_t level) {
+  if (_driver) _driver->setTextDarkness(level <= 2 ? level : 0);
+}
+
 void FreeInkDisplay::setRefreshIdleHook(void (*hook)(void* ctx), void* ctx) {
   if (_driver) _driver->setRefreshIdleHook(hook, ctx);
 }

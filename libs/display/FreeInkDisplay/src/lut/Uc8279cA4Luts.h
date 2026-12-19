@@ -91,6 +91,11 @@ constexpr uint8_t A4_UC8279C_GRAY3_NO_BLACK_DRIVE = 0x4e;
 // ink, then drives them white for these frames in the same refresh. More
 // frames are lighter; at most 14.
 constexpr uint8_t A4_UC8279C_GRAY3_GRAY_WHITE_FRAMES = 5;
+// Single-gray text darkness levels: 0 = Normal (5), 1 = Dark (3), 2 = Darker (2).
+// Fewer white frames leave the single gray AA tone closer to black without
+// collapsing anti-aliasing to 1-bit black.
+constexpr uint8_t A4_UC8279C_GRAY3_GRAY_WHITE_FRAMES_BY_DARKNESS[3] = {
+    A4_UC8279C_GRAY3_GRAY_WHITE_FRAMES, 3, 2};
 // Two-gray pages: a short second refresh drives the lighter gray's pixels
 // white for the extra frames, then holds for the settle frames.
 constexpr uint8_t A4_UC8279C_GRAY3_LIGHT_EXTRA_WHITE_FRAMES = 2;

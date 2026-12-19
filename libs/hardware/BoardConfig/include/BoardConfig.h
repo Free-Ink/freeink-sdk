@@ -601,6 +601,14 @@ struct SdPins {
   // attempt, as the X4 Pro's stock mountSD does. false just holds it on — for
   // boards whose enable also feeds other already-running peripherals (Picco).
   bool powerCycleOnMount = true;
+  // Hold `cs` HIGH through deep sleep, for boards whose card stays powered
+  // (no powerEnable) so it idles deselected instead of on a floating CS
+  // (LilyGo T5 S3). Opt-in, not inferred from `powerEnable < 0`: other
+  // rail-less profiles have not been checked with CS latched, and on
+  // Silkscreen the unused SPI `cs` is SDMMC D3.
+  // PowerManager::powerDownRailsForSleep() latches the level;
+  // SDCardManager::begin() and releaseSdRail() release it.
+  bool holdCsInSleep = false;
 };
 
 // 4-bit SDMMC/SDIO wiring (e.g. Silkscreen). SdFat can't drive SDIO, so a board with
@@ -714,6 +722,13 @@ struct TouchConfig {
   // controller). false = active-LOW (drive LOW to power it, e.g. X4 Pro's GPIO2). The
   // reset path drives the ON level; the sleep path drives the OFF level.
   bool powerEnableActiveHigh = true;
+  // Park the controller by holding `reset` LOW through deep sleep, for boards
+  // with no switched touch rail (LilyGo T5 S3): a GT911 left scanning draws
+  // several mA. Opt-in, not inferred from `powerEnable < 0`: MURPHY_M3's touch
+  // pin 45 is an active-LOW power gate, so LOW there would power the chip.
+  // PowerManager::powerDownRailsForSleep() latches the level; InputManager's
+  // touch bring-up releases the hold before its reset pulse.
+  bool holdResetInSleep = false;
 };
 
 // PWM frontlight description (gpio == PIN_UNASSIGNED disables it).
@@ -997,7 +1012,9 @@ constexpr TouchConfig NO_TOUCH = {TouchController::None,
 // with one physical nav key that is a real loss.
 constexpr TouchConfig LILYGO_T5_PRO_GT911 = {
     TouchController::Gt911, 39,   40,    3,    9, 0x5D, 0, 959, 0, 539, false, 0x14, false, true,
-    PIN_UNASSIGNED,         true, false, true, true};  // powerEnable, swapXY, flipX, flipY, hasHomeKey
+    PIN_UNASSIGNED,         true, false, true, true,  // powerEnable, swapXY, flipX, flipY, hasHomeKey
+    true,                                             // powerEnableActiveHigh: unused, there is no rail
+    true};  // holdResetInSleep: nothing gates this GT911's power, so sleep parks it in reset (GPIO9)
 constexpr FrontlightConfig NO_FRONTLIGHT = {PIN_UNASSIGNED, 0, 0, true};
 constexpr AudioConfig NO_AUDIO = {AudioOutput::None,
                                   PIN_UNASSIGNED,
@@ -1422,7 +1439,9 @@ constexpr BoardProfile LILYGO_T5S3 = {
     {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED,
      PIN_UNASSIGNED},                            // no SPI display pins: parallel bus lives in LgfxEpdConfig
     0,                                           // displaySpiHz n/a (external bus)
-    {14, 21, 13, 12, PIN_UNASSIGNED, false, 0},  // SD over SPI: SCLK14 MISO21 MOSI13 CS12
+    // SD over SPI: SCLK14 MISO21 MOSI13 CS12. No SD rail, so sleep holds CS
+    // HIGH (trailing true = holdCsInSleep; the two before it are defaults).
+    {14, 21, 13, 12, PIN_UNASSIGNED, false, 0, true, true, true},
     {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0,
      false},         // power=BOOT (GPIO0), active-low
     PIN_UNASSIGNED,  // batteryAdc: none — uses the I2C fuel gauge below
@@ -1430,7 +1449,11 @@ constexpr BoardProfile LILYGO_T5S3 = {
     2.0f,
     PIN_UNASSIGNED,
     LILYGO_T5_PRO_GT911,  // GT911 touch (SDA39 SCL40 INT3 RST9, 0x5D, portrait sensor -> landscape panel)
-    {11, 5000, 8, true},  // backlight: BL_EN GPIO11, PWM 5 kHz / 8-bit, active-high
+    // Frontlight: PT4103 boost EN behind GPIO11, PWM 1 kHz / 12-bit. 5 kHz at
+    // 13 bits overran the 40 MHz LEDC clock and failed the attach. The boost
+    // needs a minimum on-time (~10 us lights, ~4.4 us does not), which at 1 kHz
+    // is the 10 / 5 permille start and hold floors below.
+    {11, 1000, 12, true, PIN_UNASSIGNED, false, 10, 5},
     NO_AUDIO,
     NO_LEDS,
     NO_FLIP,
@@ -1446,9 +1469,10 @@ constexpr BoardProfile LILYGO_T5S3 = {
     // it whenever power was actually cut rather than merely deep-slept.
     {39, 40, 400000, 0x51, 0, 0, 0, RtcType::Pcf8563, ImuType::None},
     1.2f,  // uiScale: 4.7" 960x540 touch (~234 PPI) — finger-sized chrome, like Sticky
-    // Power latch: main-power MOSFET on GPIO2, driven HIGH first thing in boot
-    // via holdPowerRails() or the board powers off when USB is unplugged.
-    {2},
+    // No power latch. GPIO2 is RTC_INT here (the PCF8563's open-drain alarm
+    // output, per the T5 E-paper S3 Pro schematic), so driving it HIGH as a
+    // latch fought the RTC. The BQ25896 sequences power from its /QON button.
+    {},
     0,  // displayControllerVariant: not probed on this panel
     // Bezel: this case sits closer over the glass at the sides than the X4's, so
     // the default 3px leaves the first and last characters of a line hard to
@@ -2690,6 +2714,8 @@ inline void releaseSdRail() {
   // GPIO5 powers the card while held LOW).
   driveReleasingHold(ACTIVE.sd.powerEnable, ACTIVE.sd.powerActiveHigh ? HIGH : LOW);
   if (ACTIVE.sd.cs >= 0) {
+    // The sleep path may have latched CS; a held pad swallows the write below.
+    gpio_hold_dis(static_cast<gpio_num_t>(ACTIVE.sd.cs));
     pinMode(ACTIVE.sd.cs, OUTPUT);
     digitalWrite(ACTIVE.sd.cs, HIGH);
   }

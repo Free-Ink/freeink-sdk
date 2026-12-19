@@ -832,10 +832,17 @@ bool BatteryMonitor::readPercentageChecked(uint16_t& out) const {
 
 bool BatteryMonitor::enterShipMode() {
 #if FREEINK_BATTERY_I2C_GAUGE
-  // SGM41562 only: the AW32001's ship-mode bits are not confirmed, so it is left alone.
+  // The AW32001's ship-mode bits are not confirmed, so it is left alone.
   const auto& c = activeCharger();
-  if (c.addr == 0 || c.type != BoardConfig::ChargerType::Sgm41562) return false;
+  if (c.addr == 0) return false;
   uint8_t v = 0;
+  if (c.type == BoardConfig::ChargerType::Bq25896) {
+    // REG09: set BATFET_DIS (bit 5) and clear BATFET_DLY (bit 3) so the cut is
+    // immediate instead of about 10 s later.
+    if (!readReg8(c.addr, 0x09, v)) return false;
+    return writeReg8(c.addr, 0x09, static_cast<uint8_t>((v | 0x20) & ~0x08));
+  }
+  if (c.type != BoardConfig::ChargerType::Sgm41562) return false;
   if (!readReg8(c.addr, SGM41562_REG_BATFET, v)) return false;
   return writeReg8(c.addr, SGM41562_REG_BATFET, v | 0x20);
 #else

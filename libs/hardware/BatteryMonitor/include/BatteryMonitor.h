@@ -112,8 +112,8 @@ public:
 
     // Cuts the battery off from the system through the charger IC's BATFET
     // (ship mode) — a full power-off the MCU cannot undo; what turns the device
-    // back on is up to the charger. SGM41562 only (REG06 bit 5), not the AW32001
-    // some Picco units carry instead. Returns false
+    // back on is up to the charger. SGM41562 (REG06 bit 5) and BQ25896 (REG09
+    // bit 5) only, not the AW32001 some Picco units carry instead. Returns false
     // when the board has no such charger or the I2C write failed.
     static bool enterShipMode();
 

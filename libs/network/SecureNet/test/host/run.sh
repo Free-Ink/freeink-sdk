@@ -12,3 +12,7 @@ c++ -std=c++17 -Wall -Wextra -Werror ${CXXFLAGS:-} -DFREEINK_NET_WOLFSSL=1 -fsan
 
 c++ -std=c++17 -Wall -Wextra -Werror ${CXXFLAGS:-} -Istubs -I../../include test_http_headers.cpp -o "$BUILD_DIR/test_http_headers"
 "$BUILD_DIR/test_http_headers"
+
+# Optional transport policy uses a scripted client; it does not exercise TLS.
+c++ -std=c++17 -Wall -Wextra -Werror ${CXXFLAGS:-} -DFREEINK_NET_EXTERNAL_TRANSPORT=1 -Istubs -I../../include test_http_headers.cpp -o "$BUILD_DIR/test_external_transport"
+"$BUILD_DIR/test_external_transport"

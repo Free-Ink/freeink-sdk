@@ -98,7 +98,9 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
   bus.cmd(CMD_POWER_ON);
   bus.waitActiveLow(" A4 power-on", POWER_GUARD_MS, POWER_TIMEOUT_MS);
   _screenOn = true;
-  _grayControllerMode = session != Session::Bw;
+  // B/W and Gray3 share identical controller register setup and 49-byte LUTs.
+  // Only FourGray uses the 42-byte LUT bank and requires a hardware reset on exit.
+  _grayControllerMode = session == Session::FourGray;
 }
 
 void Uc8279cA4Driver::ensurePowerOn(EpdBus& bus) {
@@ -252,6 +254,32 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
   _vcom = ucVcomFromHistory(STOCK_VCOM_DC);
   bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
   _firstRefreshPending = true;
+}
+
+bool Uc8279cA4Driver::restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
+  if (!fb) return false;
+  ensurePowerOn(bus);
+  const size_t n = static_cast<size_t>(_widthBytes) * _height;
+  // Seed DTM1 for a differential B/W wake (e.g. Home/menu).
+  writeFrame(bus, CMD_DTM1, fb);
+  if (!_grayBase) _grayBase = allocateGrayBuffer();
+  if (_grayBase && _grayBase != fb) memcpy(_grayBase, fb, n);
+  // Seed Gray3 history so an AA reader wake transitions directly from the
+  // visible Quick Resume frame in one Gray3 refresh.
+  if (allocateGray3()) {
+    memcpy(_gray3White, fb, n);
+    memset(_gray3Middle, 0, n);
+    if (_gray3Light) memset(_gray3Light, 0, n);
+    _gray3HistoryValid = true;
+  } else {
+    _gray3HistoryValid = false;
+  }
+  _firstRefreshPending = false;
+  _redriveAfterGray = false;
+  _basePending = false;
+  _cleanupPage = false;
+  _gray3Session = false;
+  return true;
 }
 
 void Uc8279cA4Driver::prepareVcom(EpdBus& bus) {
@@ -558,7 +586,8 @@ void Uc8279cA4Driver::loadGray3LightenLut(EpdBus& bus) {
 }
 
 void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool twoGrays) {
-  if (!_gray3Session) {
+  // B/W and Gray3 share identical controller register setup; only reset after FourGray.
+  if (_grayControllerMode) {
     hardwareReset(bus);
     initController(bus, Session::Gray3);
   } else {
@@ -672,12 +701,15 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
     if (!twoGrays)
       for (size_t i = 0; i < n; ++i) _grayMsb[i] &= static_cast<uint8_t>(~_grayLsb[i]);
     if (!_gray3HistoryValid) {
-      // Coming from a B/W screen: show the base with a normal B/W refresh,
-      // which fully drives out the previous screen, and start the Gray3
-      // history from it. Stock's history-less Gray3 drive clears too weakly
-      // and leaves the previous screen ghosting.
+      // Coming from a B/W screen or a normal wake: show the base with a single
+      // flashing full-LUT B/W pass (OLD == NEW puts every pixel on the flashing
+      // 0x21/0x24 records, clearing unknown sleep glass too) instead of stacking
+      // the 2-pass B/W wake clear ahead of the Gray3 pass below.
       // displayBw(), not display(): the hook is still wanted for the Gray3 refresh below.
-      if (_basePending) displayBw(bus, _grayBase, RefreshMode::Half);
+      if (_basePending) {
+        _firstRefreshPending = false;
+        displayBw(bus, _grayBase, RefreshMode::Half);
+      }
       _cleanupPage = false;
       memcpy(_gray3White, _grayBase, n);
       memset(_gray3Middle, 0, n);

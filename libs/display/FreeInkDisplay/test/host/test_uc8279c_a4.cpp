@@ -593,6 +593,44 @@ int main(int argc, char** argv) {
   saveOk = true;
   assert(driver.calibrateVcom(bus) == 0x44);
   assert(sampleIndex == 3 && saves == 2 && bus.vcom == 0x44);
+  {
+    // Single-gray text darkness shortens the Gray3 gray record's white frames
+    // (Normal=5, Dark=3, Darker=2), redraws already-visible gray pixels when
+    // darkness changes on the same page, and leaves two-gray mode at 5 frames.
+    driver.setOverlayFullTone(false);
+    driver.setTextDarkness(0);
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.lut23[8] == (0x80 | 5) && bus.lut23[9] == 13);
+
+    driver.setTextDarkness(1);
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.lut23[8] == (0x80 | 3) && bus.lut23[9] == 15 && "Dark must use 3 white frames");
+    assert(bus.newAtRefresh[physical0] == 0b00010000 && "changing darkness must redraw existing gray pixels");
+
+    // Re-rendering the same page at the same darkness holds the gray pixel again.
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.newAtRefresh[physical0] == 0x00 && "unchanged darkness must hold existing gray pixels");
+
+    driver.setTextDarkness(2);
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.lut23[8] == (0x80 | 2) && bus.lut23[9] == 16 && "Darker must use 2 white frames");
+    assert(bus.newAtRefresh[physical0] == 0b00010000 && "Darker must redraw existing gray pixels");
+
+    // Two-gray / image mode keeps the calibrated 5-frame gray pulse. Run twice
+    // so the second pass has no new light pixels and leaves the main Gray3 LUT
+    // (not the lighten pass LUT) in bus.lut23.
+    driver.setOverlayFullTone(true);
+    gray3Page(page.data(), RefreshMode::Fast);
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.lut23[8] == (0x80 | 5) && bus.lut23[9] == 13 &&
+           "two-gray mode must keep the default 5-frame gray pulse");
+    driver.setOverlayFullTone(false);
+
+    // Out-of-range values clamp back to Normal (0 -> 5 frames).
+    driver.setTextDarkness(99);
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.lut23[8] == (0x80 | 5) && bus.lut23[9] == 13);
+  }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
                "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
                "a reference\n";

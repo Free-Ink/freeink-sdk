@@ -593,6 +593,48 @@ int main(int argc, char** argv) {
   saveOk = true;
   assert(driver.calibrateVcom(bus) == 0x44);
   assert(sampleIndex == 3 && saves == 2 && bus.vcom == 0x44);
+  {
+    // Non-blocking early power-on overlaps rail ramp-up with page composition.
+    gray3Page(page.data(), RefreshMode::Fast);
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    const auto ons = bus.powerOns, waits = bus.busyWaits, offs = bus.powerOffs;
+    driver.preparePowerOn(bus);
+    driver.preparePowerOn(bus);  // idempotent while settling
+    assert(bus.powerOns == ons + 1 && bus.busyWaits == waits &&
+           "preparePowerOn must send CMD_POWER_ON once without blocking");
+    fakeMillis() += 600;
+    driver.controllerIdle(bus);
+    assert(bus.powerOffs == offs && "controllerIdle must not power off a settling power-on");
+    // Composition exceeded the 60 ms power-on window and BUSY is idle: no wait needed.
+    const auto before = bus.refreshes;
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.powerOns == ons + 1 && bus.refreshes == before + 1 &&
+           bus.busyWaits == waits + 1 && "settled power-on must not re-power or wait again");
+
+    // When BUSY is still asserted when settlePower() runs, waitActiveLow drains it.
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    const auto ons2 = bus.powerOns, waits2 = bus.busyWaits;
+    driver.preparePowerOn(bus);
+    bus.busyPolls = 1;  // BUSY still asserted when showGray3 calls ensurePowerOn
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.powerOns == ons2 + 1 && bus.busyWaits == waits2 + 2 &&
+           "still-busy power-on must finish waiting before refresh");
+
+    // beginGrayscale() also starts non-blocking power-on when resuming from idle.
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    const auto ons3 = bus.powerOns, waits3 = bus.busyWaits;
+    driver.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    assert(bus.powerOns == ons3 + 1 && bus.busyWaits == waits3 &&
+           "beginGrayscale from idle must overlap CMD_POWER_ON with plane rendering");
+    driver.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsbMask.data(), 0, 552);
+    driver.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msbMask.data(), 0, 552);
+    fakeMillis() += 60;
+    driver.displayGray(bus, page.data(), false, nullptr, false);
+    assert(bus.powerOns == ons3 + 1 && bus.busyWaits == waits3 + 1);
+  }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
                "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
                "a reference\n";

@@ -6,5 +6,9 @@
   "authors": [{"name": "FreeInk SDK Contributors"}],
   "dependencies": {},
   "platforms": "espressif32",
-  "frameworks": ["arduino"]
+  "frameworks": ["arduino"],
+  "build": {
+    "extraScript": "board_includes.py",
+    "srcFilter": ["-<*>"]
+  }
 }

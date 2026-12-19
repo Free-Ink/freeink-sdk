@@ -1,47 +1,52 @@
 # Adding touch: devices and controllers
 
-Touch support is split between `BoardConfig.h`, which says which controller
-each device uses and which drivers a build compiles, and `InputManager`, which
-holds the drivers. A build compiles only the drivers its selected
+Touch support is split between the board headers in
+`libs/hardware/BoardConfig/boards/`, which say which controller each device uses,
+`BoardConfig.h`, which turns that into the drivers a build compiles, and
+`InputManager`, which holds the drivers. A build compiles only the drivers its selected
 `FREEINK_DEVICE_*` profiles need, so a new device or controller has to be
 registered in several places. This page lists every one.
 
 ## A new device that uses an existing controller
 
-All three edits are in `libs/hardware/BoardConfig/include/BoardConfig.h`.
+Both edits are in the board's own files; see
+[`boards/README.md`](../libs/hardware/BoardConfig/boards/README.md).
 
-1. **`FREEINK_TOUCH_DEVICE_SELECTED`**: add `FREEINK_DEVICE_<NAME>`. This list
-   drives the `FREEINK_CAP_TOUCH` default and the
-   `FREEINK_TOUCH_ALL_DRIVERS` fallback.
-2. **`FREEINK_TOUCH_<CONTROLLER>`**: add `FREEINK_DEVICE_<NAME>` to the flag of
-   the controller the profile names, and add the device to the comment on that
-   flag's `#ifndef` line.
-3. **`FREEINK_CHECK_TOUCH_DRIVER`**: add
-   `FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_<NAME>, <PROFILE>);` next to the
-   other lines after `DEFAULT_DEVICE`. Add one line per profile the device can
-   make `ACTIVE`, and add it for **touchless devices too**, so the check starts
-   working if the profile gains a controller later.
+1. **Board header**: in the build-composition block (inside
+   `#if FREEINK_DEVICE_<NAME>`), define
+   - `FREEINK_BOARD_TOUCH 1`, which turns on the `FREEINK_CAP_TOUCH` default and
+     keeps the build off the `FREEINK_TOUCH_ALL_DRIVERS` fallback, and
+   - `FREEINK_BOARD_TOUCH_<CONTROLLER> 1` for the controller the profile names,
+     which compiles that driver.
+2. **`boards/BoardList.h`**: every profile the device can make `ACTIVE` needs a
+   `FREEINK_BOARDS` row; every board has these anyway. The touch-driver
+   `static_assert` is generated from each row, so touchless profiles are checked
+   too and start failing if they gain a controller without step 1.
 
 ## A new controller
 
 Do everything in the device section above, plus the following.
 
-`BoardConfig.h`:
+`libs/hardware/BoardConfig/`:
 
-4. **`enum class TouchController`**: append the new value at the end. Name it
-   after the controller chip (`Gt911`, `Tma525c`), not after the board.
-5. **The flag**: add an `#ifndef FREEINK_TOUCH_<CHIP>` block next to the other
-   driver flags, written in the same form:
-   `(FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_DEVICE_<NAME>))`.
-6. **`touchDriverCompiled()`**: add a `case` that returns the new flag. The
-   switch has no `default`, so `-Wall` warns when a value is missing.
+3. **`include/BoardConfigTypes.h`, `enum class TouchController`**: append the
+   new value at the end. Name it after the controller chip (`Gt911`,
+   `Tma525c`), not after the board.
+4. **`include/BoardConfig.h`, section 4**: add
+   `FREEINK_BOARD_TOUCH_<CHIP>` to the `FREEINK_BOARD_*` defaults
+   (`#ifndef ... #define ... 0`), and an `#ifndef FREEINK_TOUCH_<CHIP>` block
+   next to the other driver flags, written in the same form:
+   `(FREEINK_CAP_TOUCH && (FREEINK_TOUCH_ALL_DRIVERS || FREEINK_BOARD_TOUCH_<CHIP>))`.
+5. **`include/BoardConfig.h`, `touchDriverCompiled()`**: add a `case` that
+   returns the new flag. The switch has no `default`, so `-Wall` warns when a
+   value is missing.
 
 `libs/hardware/InputManager/`:
 
-7. **`include/InputManager.h`**: declare the driver's `begin<Chip>()` /
+6. **`include/InputManager.h`**: declare the driver's `begin<Chip>()` /
    `poll<Chip>(unsigned long now)` and any helpers. Declarations are not
    gated; only definitions are.
-8. **`src/InputManager.cpp`**:
+7. **`src/InputManager.cpp`**:
    - Wrap the driver's definitions and its file-local data in
      `#if FREEINK_TOUCH_<CHIP>` … `#endif  // FREEINK_TOUCH_<CHIP>`. If two
      drivers share helpers, gate the helpers on the OR of both flags. The
@@ -55,7 +60,7 @@ Do everything in the device section above, plus the following.
    - Check the per-controller special cases for one the new chip also needs:
      the controller-specific multi-contact queries, and CST816S's virtual buttons in
      `serviceTouch()`.
-9. **Host test**: add `test/host/run_<device>_touch.sh` and its stubs, using
+8. **Host test**: add `test/host/run_<device>_touch.sh` and its stubs, using
    `run_picco_touch.sh` or `run_eego.sh` as the template. Then run every
    InputManager suite plus the other suites that compile `BoardConfig.h`
    (AudioManager, HapticManager, BatteryMonitor, Imu). See
@@ -63,18 +68,18 @@ Do everything in the device section above, plus the following.
 
 Docs:
 
-10. Update the **Capacitive touch** paragraph and the device's row in the
-    **Supported devices** table in the root `README.md`.
+9. Update the **Capacitive touch** paragraph and the device's row in the
+   **Supported devices** table in the root `README.md`.
 
 ## What happens when a step is missed
 
 | Missed | Result |
 |---|---|
-| 1, `FREEINK_TOUCH_DEVICE_SELECTED`, device built alone | Touch is off by default (`FREEINK_CAP_TOUCH` is 0). If you force it on with `-D`, every driver is kept. |
-| 2, controller flag, device built alone | Build error from the step 3 `static_assert`, or from the `DEFAULT_DEVICE` assert if step 3 was also missed. |
-| 2 and 3, device sharing a binary with listed devices and not `DEFAULT_DEVICE` | **No build error.** The driver is compiled out, and touch logs `[touch] no driver for touch controller N` and stays off. This is the case the checklist guards against. |
-| 6, `touchDriverCompiled()` case | `-Wswitch` warning, and the `static_assert`s fail for that controller. |
-| 8, dispatch branch | Builds, but touch logs the missing-driver line and stays off. |
+| 1, `FREEINK_BOARD_TOUCH` | Touch is off by default when the device is built alone (`FREEINK_CAP_TOUCH` is 0). If you force it on with `-D`, every driver is kept. |
+| 1, `FREEINK_BOARD_TOUCH_<CONTROLLER>` | Build error from the `static_assert` for the profile's `FREEINK_BOARDS` row, in every build that selects the device. |
+| 2, `FREEINK_BOARDS` row | Device built alone: build error (no selected device has a row). In a build with other devices: **no build error**, but `selectDevice()` cannot select the profile and returns false. |
+| 5, `touchDriverCompiled()` case | `-Wswitch` warning, and the `static_assert`s fail for that controller. |
+| 7, dispatch branch | Builds, but touch logs `[touch] no driver for touch controller N` and stays off. |
 
 ## Changing the controller at runtime
 

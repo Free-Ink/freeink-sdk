@@ -809,15 +809,22 @@ automatically as a dependency of `SDCardManager`.
 
 ## Adding a new device
 
-1. Add a `BoardProfile` to `BoardConfig.h` (pins, geometry, controller, input
-   style, optional touch/frontlight/audio) and a `FREEINK_DEVICE_*` flag + a
-   `selectDevice` case that points `ACTIVE` at it.
+1. Add a board header under `libs/hardware/BoardConfig/boards/<vendor>/<model>/`.
+   It defines the board's `FREEINK_DEVICE_*` flag, what the board needs (MCU
+   family, panel drivers, capabilities such as touch, frontlight or RTC) and its
+   `BoardProfile` (pins, geometry, controller, input style, optional
+   touch/frontlight/audio). Add a `Board` value and a row in
+   `boards/BoardList.h`; `selectDevice()` and the boot default follow from that
+   row. The details are in
+   [`boards/README.md`](libs/hardware/BoardConfig/boards/README.md).
 2. If it uses an existing controller, reuse that driver — inject a tuned **config
    struct** (its own LUTs/waveforms) without editing the driver: define
    `const Uc8253X3Config& yourConfig();` (or `Ssd1677Config`) in `namespace
    freeink` and build with `-DFREEINK_UC8253_X3_CONFIG=yourConfig` (or
    `-DFREEINK_SSD1677_CONFIG=...`). If it's a new controller, add a `PanelDriver`
-   in its own file + `FREEINK_DRIVER_*` flag.
+   in its own file and a `FREEINK_DRIVER_*` flag: a `0` default in
+   `BoardConfig.h`, set to `1` in the build-composition block of each board
+   header that uses it.
 
    **Resolution is always a `BoardProfile` field** — `displayWidth/Height`. Every
    driver reads its geometry from the active profile (and `getDisplayWidth()/
@@ -832,8 +839,10 @@ automatically as a dependency of `SDCardManager`.
    They happen to share a pinout, but each is a real profile — not one profile
    doing double duty. Same MCU but different GPIOs, screen, or controller ⇒ a
    separate profile and a separate env, never an auto-shared bin.
-4. **If it has touch**, register it in the touch lists in `BoardConfig.h`. A new
-   touch controller also needs its driver gated and dispatched in `InputManager`.
+4. **If it has touch**, set `FREEINK_BOARD_TOUCH` and its controller's
+   `FREEINK_BOARD_TOUCH_<CONTROLLER>` in the board header. A new touch
+   controller also needs its flag in `BoardConfig.h` and its driver gated and
+   dispatched in `InputManager`.
    Every place to edit is listed in
    [docs/adding-a-touch-controller.md](docs/adding-a-touch-controller.md).
 

@@ -15,7 +15,7 @@ namespace {
 struct State {
   SemaphoreHandle_t mutex = xSemaphoreCreateMutex();
   esp_timer_handle_t timer = nullptr;
-  BoardConfig::HapticConfig config{};
+  BoardConfig::HapticConfig config = BoardConfig::NO_HAPTIC;
   HapticManager::Step steps[HapticManager::kMaxPatternSteps]{};
   size_t count = 0;
   uint16_t repeats = 0;

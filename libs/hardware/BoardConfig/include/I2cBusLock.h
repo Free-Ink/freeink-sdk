@@ -3,17 +3,24 @@
 // the battery gauge here). Two transfers in flight at once fail with ESP_ERR_INVALID_STATE, so
 // every helper holds this lock for one complete transfer. Recursive: helpers may nest.
 //
-// The Metalio boards enable it (see metalio::ensureBooted() and metalioplus::ensureBooted()),
-// and EEGO A4 enables it before its touch controller boots in a background task; on every
-// other board it does nothing until it has been tested there.
-#if defined(ESP_PLATFORM) && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_EEGO_A4)
+// A board turns it on with FREEINK_BOARD_I2C_BUS_LOCK in its header. The Metalio boards
+// enable it at boot (see metalio::ensureBooted() and metalioplus::ensureBooted()), and EEGO A4
+// before its touch controller boots in a background task; on every other board it does
+// nothing until it has been tested there.
+//
+// BoardConfig.h is included here so the flag is known whatever the includer's order. When
+// this file is reached from inside BoardConfig.h (a Metalio board header), the board has
+// already set the flag.
+#include <BoardConfig.h>
+
+#if defined(ESP_PLATFORM) && FREEINK_BOARD_I2C_BUS_LOCK
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #endif
 
 namespace freeink {
 
-#if defined(ESP_PLATFORM) && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_EEGO_A4)
+#if defined(ESP_PLATFORM) && FREEINK_BOARD_I2C_BUS_LOCK
 inline bool& i2cBusLockEnabled() {
   static bool enabled = false;
   return enabled;

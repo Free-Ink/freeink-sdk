@@ -57,7 +57,7 @@ reference port at **`lib/Board_T5S3/FreeInkLgfxConfig.cpp`**.
 ## Peripherals
 
 - **Touch** — GT911, handled by `InputManager` (polled, reset/address dance). The
-  profile uses `BoardConfig::LILYGO_T5_PRO_GT911`.
+  profile uses `BoardConfig::lilygo_t5s3::TOUCH`.
 - **Backlight** — PWM `FrontlightConfig` on BL_EN (GPIO11), driven by
   `FrontlightManager`; `CAP_FRONTLIGHT` is on for this device.
 - **Battery** — `BatteryMonitor`'s I²C fuel-gauge backend

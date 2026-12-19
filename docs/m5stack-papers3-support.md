@@ -31,7 +31,7 @@ Unlike the LilyGo (TPS65185 PMIC + PCA9535 expander), the PaperS3's EPD power is
 just the OE/PWR/SPV GPIOs, sequenced by `Bus_EPD`'s **stock** `powerControl`
 (on: OE → PWR → SPV with settling delays; off in reverse). The board's
 `LgfxEpdConfig` (`freeink::m5PaperS3LgfxConfig()` in
-`libs/hardware/BoardPaperS3`) therefore carries real bus pins and **null power
+`libs/hardware/BoardConfig/boards/m5stack/PaperS3`) therefore carries real bus pins and **null power
 hooks** — `LgfxEpdDriver`'s bus wrapper delegates to the base class when a hook
 is absent. Its `prepare` hook only parks the PWROFF pulse line (GPIO44) LOW.
 
@@ -101,7 +101,7 @@ board = esp32-s3-devkitc1-n16r8
 board_build.arduino.memory_type = qio_opi
 build_flags = -DBOARD_HAS_PSRAM -DFREEINK_DEVICE_PAPERS3=1
 lib_deps =
-  BoardPaperS3=symlink://freeink-sdk/libs/hardware/BoardPaperS3
+  BoardPaperS3=symlink://freeink-sdk/libs/hardware/BoardConfig/boards/m5stack/PaperS3
   m5stack/M5GFX @ 0.2.33
 ```
 

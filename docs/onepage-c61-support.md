@@ -23,7 +23,7 @@ This document describes the FreeInk SDK board support profile for OnePage (`FREE
 
 ## FreeInk SDK Profile
 
-The [OnePage board profile](../libs/hardware/BoardConfig/include/BoardConfig.h)
+The [OnePage board profile](../libs/hardware/BoardConfig/boards/oshw/onepagereader/include/OnepageReaderProfile.h)
 defines the pinout. Enable the pull-up on GPIO11 before checking for a USB
 cable. The profile sets `usbDetectActiveHigh` to `false` because GPIO11 goes
 low when a cable is connected.

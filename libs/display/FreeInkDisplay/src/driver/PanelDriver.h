@@ -311,6 +311,14 @@ class PanelDriver {
     (void)ctx;
   }
   virtual void skipInitialResync() {}
+  // Restore the controller's baseline from `fb`, which already matches the
+  // visible Quick Resume frame on the glass, without triggering a refresh.
+  // Returns true when a differential first paint is now safe. Default: unsupported.
+  virtual bool restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
+    (void)bus;
+    (void)fb;
+    return false;
+  }
   // The glass shows this B/W frame (for example an image left on the panel
   // before a reboot). Drivers that track the glass level of each pixel draw
   // the next frame from it. Default: ignored.

@@ -361,14 +361,30 @@ int main(int argc, char** argv) {
   }
 
   {
-    // Gray3 page turns keep the panel powered, as stock's power hold does. The
-    // next B/W refresh powers the held panel off only to reset the controller.
-    const auto offs = bus.powerOffs;
+    // Gray3 page turns keep the panel powered, as stock's power hold does.
+    // B/W and Gray3 share identical controller setup, so switching between them
+    // avoids resetting or re-initializing the controller. FourGray still resets.
+    const auto offs = bus.powerOffs, settings = bus.panelSettings;
     gray3Page(page.data(), RefreshMode::Fast);
     gray3Page(page.data(), RefreshMode::Fast);
     assert(bus.powerOffs == offs && "Gray3 page turns must not power off between pages");
     driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
-    assert(bus.powerOffs == offs + 1 && "B/W after Gray3: power off the held panel for the reset only");
+    assert(bus.powerOffs == offs && bus.panelSettings == settings &&
+           "B/W after Gray3 must not reset or re-initialize the controller");
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.powerOffs == offs && bus.panelSettings == settings &&
+           "Gray3 after B/W must not reset or re-initialize the controller");
+    // FourGray uses the 42-byte LUT bank, so exiting FourGray into B/W or Gray3
+    // still resets and re-initializes the controller.
+    std::vector<uint8_t> planes(bytes, 0x5a);
+    driver.beginGrayscale(bus, bw.data(), GrayscaleMode::Direct, RefreshMode::Half, false);
+    driver.copyGrayscaleLsb(bus, planes.data());
+    driver.copyGrayscaleMsb(bus, planes.data());
+    driver.displayGray(bus, bw.data(), false, nullptr, true);
+    const auto settingsAfterFourGray = bus.panelSettings;
+    driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.panelSettings == settingsAfterFourGray + 1 &&
+           "B/W after FourGray must re-initialize the controller");
   }
 
   {
@@ -593,6 +609,43 @@ int main(int argc, char** argv) {
   saveOk = true;
   assert(driver.calibrateVcom(bus) == 0x44);
   assert(sampleIndex == 3 && saves == 2 && bus.vcom == 0x44);
+  {
+    // Normal AA wake (no Quick Resume): one flashing full-LUT B/W base pass
+    // (OLD == NEW) followed by one Gray3 pass — never stacking the 2-pass B/W
+    // wake clear ahead of Gray3.
+    driver.begin(bus);
+    const auto wakeRefreshes = bus.refreshes;
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.refreshes == wakeRefreshes + 2 &&
+           "normal AA wake must run one full-LUT B/W base pass plus one Gray3 pass");
+    assert(bus.oldAtPrevRefresh == bus.newAtPrevRefresh &&
+           "normal AA wake base pass must use flashing OLD == NEW full LUT");
+    assert(bus.interval == 0x00 && "normal AA wake must finish in Gray3");
+  }
+  {
+    // Quick Resume wake via restoreVisibleFrame(): seeds DTM1 and Gray3 history
+    // so an AA reader wake paints in one Gray3 refresh without a B/W clear pass.
+    driver.begin(bus);
+    std::vector<uint8_t> saved(bytes, 0xff);
+    saved[0] = 0b10111111;  // bit 6 was black on the Quick Resume frame
+    const auto beforeRestore = bus.refreshes;
+    assert(!driver.restoreVisibleFrame(bus, nullptr));
+    assert(driver.restoreVisibleFrame(bus, saved.data()));
+    assert(bus.refreshes == beforeRestore && "restoreVisibleFrame must not trigger a refresh");
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.refreshes == beforeRestore + 1 && "Quick Resume AA wake must take one Gray3 refresh");
+    assert(bus.interval == 0x00 && bus.oldAtRefresh[physical0] == 0b01100000 &&
+           bus.newAtRefresh[physical0] == 0b00010000);
+    // Quick Resume wake into a B/W screen (Home/menu) uses one FAST refresh
+    // diffing against the restored frame.
+    driver.begin(bus);
+    assert(driver.restoreVisibleFrame(bus, saved.data()));
+    const auto beforeBw = bus.refreshes;
+    driver.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.refreshes == beforeBw + 1 && bus.interval == 0xd7 &&
+           "Quick Resume B/W wake must take one FAST refresh");
+    assert(bus.oldAtRefresh[physical0] == saved[0] && bus.newAtRefresh[physical0] == page[0]);
+  }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
                "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
                "a reference\n";

@@ -443,6 +443,9 @@ class SecureHttpClient {
     return true;
   }
 
+  // True when the last https connection failed for lack of heap.
+  bool outOfMemory() const { return _secure.outOfMemory(); }
+
   // True if the library was built with wolfSSL TLS 1.3 support enabled.
   static bool tls13Available() { return SecureClient::tls13Available(); }
 

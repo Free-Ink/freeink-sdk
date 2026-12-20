@@ -70,6 +70,10 @@ class SecureClient : public Client {
   // rather than because the connection failed.
   bool aborted() const { return _aborted; }
 
+  // True when the last connect() or a later read ran out of heap, so callers
+  // can report low memory instead of a network error.
+  bool outOfMemory() const { return _outOfMemory; }
+
   // Connect and perform a TLS 1.3 handshake to host:port (uses the SNI host).
   int connect(IPAddress ip, uint16_t port) override;
   int connect(const char* host, uint16_t port) override;
@@ -98,6 +102,7 @@ class SecureClient : public Client {
   WiFiClient _transport;
   AbortCallback _shouldAbort;
   bool _aborted = false;
+  bool _outOfMemory = false;
   bool _tcpConnected = false;  // the last connectWithMethod() reached the handshake
   const char* _rootCA = nullptr;
   bool _insecure = false;

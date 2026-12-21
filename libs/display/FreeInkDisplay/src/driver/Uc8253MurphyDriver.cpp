@@ -80,6 +80,7 @@ const Uc8253MurphyConfig& uc8253MurphyDefaultConfig() {
       0,  // the host owns the cadence: promoting here overrode its refresh setting, and hid it
 #if FREEINK_MURPHY_GRAY
       {MURPHY_LUT_20_GRAY, MURPHY_LUT_21_GRAY, MURPHY_LUT_22_GRAY, MURPHY_LUT_23_GRAY, MURPHY_LUT_24_GRAY},
+      {MURPHY_LUT_20_TEXT, MURPHY_LUT_21_TEXT, MURPHY_LUT_22_TEXT, MURPHY_LUT_23_TEXT, MURPHY_LUT_24_TEXT},
 #endif
   };
   return cfg;
@@ -167,6 +168,7 @@ void Uc8253MurphyDriver::begin(EpdBus& bus) {
   bus.reset(200);  // Murphy panel wants a long post-reset settle
   _isScreenOn = false;
   _shownValid = false;  // whatever is on the glass, no refresh of ours put it there
+  _pageHeld = false;
   _fastRefreshCount = 0;
   _grayOnGlass = false;
   _rolesTraded = false;
@@ -174,6 +176,7 @@ void Uc8253MurphyDriver::begin(EpdBus& bus) {
 }
 
 void Uc8253MurphyDriver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  _pageHeld = false;  // a newer page replaces one still waiting for its planes
   // Manufacturer guidance: hardware-reset and re-initialise the controller before
   // every refresh. The UC8253 retains LUT/RAM state between refreshes, and reusing
   // it leaves pixels half-latched (the previous frame bleeds through / flashes
@@ -226,6 +229,54 @@ void Uc8253MurphyDriver::noteShown(const uint8_t* fb) {
   if (_shownValid) memcpy(_shown, fb, static_cast<size_t>(_fbWb) * _fbH);
 }
 
+void Uc8253MurphyDriver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
+                                        bool turnOff) {
+  const bool promotes = _cfg.ghostClearInterval != 0 && _fastRefreshCount >= _cfg.ghostClearInterval;
+  if (!onePassText() || mode != GrayscaleMode::Overlay || fallback != RefreshMode::Fast || promotes || !_shownValid ||
+      !keptPlane(_page) || !keptPlane(_gray)) {
+    PanelDriver::beginGrayscale(bus, fb, mode, fallback, turnOff);
+    return;
+  }
+  memcpy(_page, fb, static_cast<size_t>(_fbWb) * _fbH);
+  _pageHeld = true;
+  _pageTurnOff = turnOff;
+}
+
+void Uc8253MurphyDriver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t*) {
+  if (_pageHeld) display(bus, _page, nullptr, RefreshMode::Fast, _pageTurnOff);
+}
+
+// Puts the held page up with its gray. The page is white, black, or black under a gray mask. DTM1 says rest or
+// gray, DTM2 says the pixel ends white or rests: (1,1) rests, (0,1) to white, (1,0) gray, (0,0) to black.
+void Uc8253MurphyDriver::displayOnePass(EpdBus& bus, bool turnOff) {
+  _pageHeld = false;
+  const size_t size = static_cast<size_t>(_fbWb) * _fbH;
+  for (size_t i = 0; i < size; i++) {
+    const uint8_t gray = static_cast<uint8_t>(_lsb[i] | _msb[i]);
+    const uint8_t white = _page[i];
+    const uint8_t black = static_cast<uint8_t>(~white & ~gray);
+    const uint8_t wasBlack = static_cast<uint8_t>(~_shown[i] & ~(_grayOnGlass ? _gray[i] : 0));
+    const uint8_t rests = static_cast<uint8_t>((white & _shown[i]) | (black & wasBlack));
+    _lsb[i] = static_cast<uint8_t>(rests | gray);
+    _msb[i] = static_cast<uint8_t>(white | (black & wasBlack));
+    _gray[i] = gray;
+  }
+
+  bus.reset(kRefreshResetSettleMs);  // see display(); a cold start also keeps DTM1 and DTM2 in their roles
+  _isScreenOn = false;
+  initController(bus);
+  loadLut(bus, _cfg.text);
+  writePlane(bus, CMD_DTM1, _lsb);
+  writePlane(bus, CMD_DTM2, _msb);
+  triggerRefresh(bus, turnOff);
+  _rolesTraded = !turnOff;
+  _fastRefreshCount++;
+  _grayOnGlass = true;  // the next FAST drives it away, and no nudge may lift it
+  uint8_t* const replaced = _shown;
+  _shown = _page;
+  _page = replaced;
+}
+
 uint8_t* Uc8253MurphyDriver::keptPlane(uint8_t*& plane) {
   if (!plane) {
     const size_t size = static_cast<size_t>(_fbWb) * _fbH;
@@ -249,6 +300,14 @@ void Uc8253MurphyDriver::copyGrayscaleMsb(EpdBus&, const uint8_t* msb) {
 void Uc8253MurphyDriver::displayGray(EpdBus& bus, const uint8_t*, bool turnOff, const unsigned char*, bool) {
   const bool staged = _lsbStaged && _msbStaged;
   _lsbStaged = _msbStaged = false;
+  if (_pageHeld) {
+    if (staged) {
+      displayOnePass(bus, turnOff);
+    } else {
+      display(bus, _page, nullptr, RefreshMode::Fast, turnOff);
+    }
+    return;
+  }
   if (!staged || _grayOnGlass || !keptPlane(_gray)) return;
 
   // The reset and init are most of the delay between the B/W page and its gray, and they can go

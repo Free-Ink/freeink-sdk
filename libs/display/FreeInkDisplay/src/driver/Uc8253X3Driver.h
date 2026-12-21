@@ -89,6 +89,10 @@ private:
   void loadBankCdi(EpdBus &bus, uint8_t cdi0, uint8_t cdi1,
                    const Uc8253LutBank &bank);
   void triggerRefresh(EpdBus &bus, bool turnOff, const char *label = " X3_DRF");
+  void scrubToWhite(EpdBus &bus, const char *label);
+  // The grayscale base push behind displayGrayscaleBase() and beginGrayscale(); an absolute base scrubs the glass to
+  // white first (see the comment at the scrub).
+  void pushGrayscaleBase(EpdBus &bus, const uint8_t *fb, RefreshMode fallback, bool turnOff, bool absoluteBase);
   void grayWindowIn(EpdBus &bus);
 
   const Uc8253X3Config& _cfg;

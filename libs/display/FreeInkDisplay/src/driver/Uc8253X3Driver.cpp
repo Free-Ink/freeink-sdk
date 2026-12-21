@@ -300,11 +300,16 @@ void Uc8253X3Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
     bus.cmdData2(CMD_PANEL_SETTING, 0x3F, 0x0A);
     return;
   }
-  displayGrayscaleBase(bus, fb, fallback, turnOff);
+  pushGrayscaleBase(bus, fb, fallback, turnOff, /*absoluteBase=*/mode == GrayscaleMode::Absolute);
   _absoluteInput = mode == GrayscaleMode::Absolute;
 }
 
 void Uc8253X3Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
+  pushGrayscaleBase(bus, fb, fallback, turnOff, /*absoluteBase=*/false);
+}
+
+void Uc8253X3Driver::pushGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff,
+                                       bool absoluteBase) {
   _absoluteInput = false;
   _directGrayPass = false;
   // OEM V5.6.33 grayscale base update: write the new frame to DTM2 and fire
@@ -317,6 +322,7 @@ void Uc8253X3Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
   // request), fall back to the normal display path and follow it with the
   // settle flavor of the same bank (DTM1 == DTM2 after display()'s post-
   // refresh sync, so only the gentle WW/BB cells fire).
+  const bool reverted = _inGrayscaleMode;
   if (_inGrayscaleMode) {
     // grayscaleRevert scrubs the panel to white and leaves BOTH DTM planes
     // all-white with _redRamSynced set, so DTM1 matches the displayed state
@@ -336,6 +342,19 @@ void Uc8253X3Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
     triggerRefresh(bus, turnOff);
     return;
   }
+  // An absolute pass (a full-screen image or sleep cover) scrubs to white first, unless
+  // the revert just did. The pass idles black and white and lifts the grays, which the
+  // base draws black, only 2-3 frames toward white, so a gray pixel shows what its black
+  // arrived from. The plain differential gives a pixel black on the old screen the gentle
+  // BB settle, one arriving from white the strong drive, and an anti-aliased page's gray
+  // edges, which DTM1 calls white, the gentle WW settle: the old screen shows through the
+  // image (X3: a reader page, and Home, through a sleep cover). A _half straight to the
+  // new base is not enough: it drives every pixel for the same 24 frames whatever it held.
+  // From white, every black pixel of the base arrives the same way.
+  //
+  // The overlay base keeps the plain differential. A reader runs it on every
+  // anti-aliased page, where a scrub would add a flash and ~460 ms to each turn.
+  if (absoluteBase && !reverted) scrubToWhite(bus, " X3_GRAYBASE_scrub");
   bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   loadBankCdi(bus, 0xA9, 0x07, _cfg.preBwMid);
   triggerRefresh(bus, turnOff);
@@ -530,13 +549,18 @@ void Uc8253X3Driver::grayscaleRevert(EpdBus& bus, const uint8_t* fb) {
   (void)fb;
   if (!_inGrayscaleMode) return;
   _inGrayscaleMode = false;
-  // Scrub to clean white: both planes white + the _half scrub bank (CDI 0xA9).
+  scrubToWhite(bus, " X3_DRF");
+}
+
+void Uc8253X3Driver::scrubToWhite(EpdBus& bus, const char* label) {
+  // Both planes white + the _half scrub bank (CDI 0xA9): every pixel driven to white,
+  // whatever DTM1 held.
   bus.fillPlane(CMD_DTM1, 0xFF, _h, _wb);
   bus.cmd(CMD_DATA_STOP);
   bus.fillPlane(CMD_DTM2, 0xFF, _h, _wb);
   bus.cmd(CMD_DATA_STOP);
   loadBankCdi(bus, 0xA9, 0x07, _cfg.half);
-  triggerRefresh(bus, false);
+  triggerRefresh(bus, false, label);
   // Both planes are now all-white (BW-coded), not grayscale planes — clear
   // lsbValid to match, or it stays true forever and forces the cleanBaseNeeded
   // path every page.

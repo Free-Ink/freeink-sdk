@@ -62,6 +62,14 @@ constexpr uint8_t OTP_GRAY_ROOM = 0xFA;  // stock: 0xF1 at 15 C and below, else 
 // Picco SE0400NQW47's stock AA waveform (slot 5) over the latched OTP one. It
 // was tuned for the Picco's glass, not the Sticky's.
 constexpr const unsigned char* kStickyAaLut = lut_picco_se0400_gray;
+// Picco overlay AA: its own copy of that table, which lightens each gray level
+// one frame less. A build without the Picco never runs the Picco pass, so it
+// names the stock table again and does not link the copy.
+#if FREEINK_DEVICE_PICCO
+constexpr const unsigned char* kPiccoAaLut = lut_picco_se0400_gray_reader;
+#else
+constexpr const unsigned char* kPiccoAaLut = lut_picco_se0400_gray;
+#endif
 // Never a stock OTP code: makes the next latch re-run reset + init.
 constexpr uint8_t LATCH_REINIT = 0xFF;
 
@@ -474,7 +482,7 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     if (!_darkBackground) display(bus, fb, nullptr, RefreshMode::Full, turnOff);
     return;
   }
-  refreshWith(bus, lut_picco_se0400_gray_reader, true);
+  refreshWith(bus, kPiccoAaLut, true);
   _grayPending = _grayMaskReady;
   _grayMaskReady = false;
   // Preserve the base outside the gray mask; masked pixels are driven on the next frame.

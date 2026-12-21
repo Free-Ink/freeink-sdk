@@ -15,8 +15,8 @@
 // refresh is differential: previous frame -> DTM1 (old), new frame -> DTM2 (new),
 // so unchanged pixels take WW/BB and changed pixels take the quick BW/WB transition
 // kicks. FAST ghosts over time, and the host decides when to ask for a full refresh; a config can
-// set ghostClearInterval to have the driver promote one instead. Without a previous frame (single-buffer
-// builds) the fast path falls back to both-planes-new (WW/BB only).
+// set ghostClearInterval to have the driver promote one instead. The driver keeps a copy of the frame it last put
+// on the glass for the old plane, so FAST works the same with one framebuffer and with two.
 //
 // Gray, with -DFREEINK_MURPHY_GRAY: the host draws gray pixels black in the B/W
 // page, then one short nudge lifts them (see lut/Uc8253MurphyLuts.h). A later FAST
@@ -89,7 +89,7 @@ class Uc8253MurphyDriver : public PanelDriver {
   void writePlane(EpdBus& bus, uint8_t command, const uint8_t* fb);  // rotates 416x240 fb -> 240x416 RAM
   void writeOldPlane(EpdBus& bus, const uint8_t* old, const uint8_t* fb);  // `old`, gray pixels marked changed
   void triggerRefresh(EpdBus& bus, bool turnOff);
-  uint8_t* grayPlane(uint8_t*& plane);
+  uint8_t* keptPlane(uint8_t*& plane);
 
   const Uc8253MurphyConfig& _cfg;
 
@@ -113,6 +113,11 @@ class Uc8253MurphyDriver : public PanelDriver {
   // One refresh has run since the last reset and the controller is still up, so a nudge can skip
   // the reset, and DTM1 and DTM2 have traded roles. See displayGray().
   bool _rolesTraded = false;
+
+  // The frame last put on the glass, gray counted as black. FAST diffs against it.
+  void noteShown(const uint8_t* fb);
+  uint8_t* _shown = nullptr;
+  bool _shownValid = false;
 };
 
 PanelDriver& uc8253MurphyDriver();

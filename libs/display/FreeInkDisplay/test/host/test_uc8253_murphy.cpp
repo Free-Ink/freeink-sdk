@@ -201,6 +201,35 @@ void testFastDrivesGrayAwayAndOnlyGray() {
   assert(!ramBit(last(bus, 0x10)->bytes, 3, 3));
 }
 
+// A single-buffer build never has a previous frame to give.
+void testFastWithoutAPreviousFrameDiffsAgainstTheOneShownLast() {
+  EpdBus bus;
+  Uc8253MurphyDriver driver;
+  driver.begin(bus);
+  const auto took = [&bus](const uint8_t* bw) { return !std::memcmp(last(bus, 0x22)->bytes.data(), bw, 56); };
+  Bits page = blank(0xFF);
+  page.set(3, 3, false);
+  driver.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  assert(took(MURPHY_LUT_22_DEFAULT));  // nobody knows what is on the glass yet
+  assert(last(bus, 0x10)->bytes == last(bus, 0x13)->bytes);
+  const auto shown = last(bus, 0x13)->bytes;
+  Bits next = blank(0xFF);
+  next.set(7, 9, false);
+  driver.display(bus, next.data(), nullptr, RefreshMode::Fast, false);
+  assert(took(MURPHY_LUT_22_FAST));
+  assert(last(bus, 0x10)->bytes == shown);
+  // The driver's own copy also comes before a host's that is a page behind.
+  const auto shownNext = last(bus, 0x13)->bytes;
+  driver.display(bus, page.data(), page.data(), RefreshMode::Fast, false);
+  assert(took(MURPHY_LUT_22_FAST));
+  assert(last(bus, 0x10)->bytes == shownNext);
+  // After a sleep the glass may show anything.
+  driver.deepSleep(bus);
+  driver.begin(bus);
+  driver.display(bus, next.data(), nullptr, RefreshMode::Fast, false);
+  assert(took(MURPHY_LUT_22_DEFAULT));
+}
+
 void testGrayPixelsClearWithoutAPreviousFrame() {
   const auto cfg = withGray();
   EpdBus bus;
@@ -212,8 +241,11 @@ void testGrayPixelsClearWithoutAPreviousFrame() {
   Bits next = blank(0xFF);
   bus.clear();
   driver.display(bus, next.data(), nullptr, RefreshMode::Fast, false);
-  assert(!ramBit(last(bus, 0x10)->bytes, 3, 3) && ramBit(last(bus, 0x13)->bytes, 3, 3));
-  assert(ramBit(last(bus, 0x10)->bytes, 9, 9));
+  assert(!std::memcmp(last(bus, 0x22)->bytes.data(), MURPHY_LUT_22_DEFAULT, sizeof(MURPHY_LUT_22_DEFAULT)));
+  assert(last(bus, 0x10)->bytes == last(bus, 0x13)->bytes);
+  bus.clear();
+  driver.display(bus, next.data(), next.data(), RefreshMode::Fast, false);
+  assert(ramBit(last(bus, 0x10)->bytes, 3, 3));  // a full refresh leaves no gray for FAST to clear
 }
 
 void testASecondNudgeWouldLiftGrayFurtherSoItIsRefused() {
@@ -332,6 +364,7 @@ int main() {
   testWithoutAGrayBankNothingChanges();
   testGrayBankIsBalancedAndSelectsByPlane();
   testFastDrivesGrayAwayAndOnlyGray();
+  testFastWithoutAPreviousFrameDiffsAgainstTheOneShownLast();
   testGrayPixelsClearWithoutAPreviousFrame();
   testASecondNudgeWouldLiftGrayFurtherSoItIsRefused();
   testANudgeRightAfterAPageSkipsTheResetAndSwapsThePlanes();

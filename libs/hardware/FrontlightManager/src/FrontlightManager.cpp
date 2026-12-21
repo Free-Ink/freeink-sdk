@@ -397,8 +397,8 @@ void FrontlightManager::applyLm3630a() {
   constexpr float kLowScale = 5.0f / 17.0f;
   const float lowBelow = codeToLight(64.0f);
   // The smallest share a lit colour gets at this brightness. Spread the slider
-  // over what is left, so every position between the ends is a different
-  // blend; only 0 and 100% are a single colour. The floor is code 16, not the
+  // over what is left so both colours stay lit between the ends. Adjacent
+  // positions can share a blend. The floor is code 16, not the
   // lowest visible code 4: below it the steps are coarse enough to see as
   // jumps while dragging the slider.
   constexpr float kBlendFloorCode = 16.0f;
@@ -430,18 +430,18 @@ void FrontlightManager::applyLm3630a() {
 
   lm3630aUpdate(0x00, 0x80, 0x00);  // leave software sleep
   delay(2);
-  // Write each bank so the step in between is dimmer, never brighter: the
-  // current first when it drops, the code first when it rises.
-  const auto writeBank = [&](const uint8_t codeReg, const uint8_t currentReg, const Drive& d) {
-    uint8_t now = 0;
-    const bool known = lm3630aRead(currentReg, now);
-    const bool dropping = known && d.current < (now & 0x1f);
-    if (dropping) lm3630aUpdate(currentReg, 0x1f, d.current);
-    lm3630aWrite(codeReg, d.code);
-    if (!dropping && (!known || (now & 0x1f) != d.current)) lm3630aUpdate(currentReg, 0x1f, d.current);
+  // Read both currents before changing either bank. Lower the current before
+  // writing the code, or write the code first when raising the current.
+  uint8_t warmCurrent = 0, coolCurrent = 0;
+  if (!lm3630aRead(0x05, warmCurrent) || !lm3630aRead(0x06, coolCurrent)) return;
+  const auto writeBank = [&](const uint8_t codeReg, const uint8_t currentReg, const uint8_t now, const Drive& d) {
+    const uint8_t current = now & 0x1f;
+    const uint8_t next = (now & 0xe0) | d.current;
+    if (d.current < current && !lm3630aWrite(currentReg, next)) return false;
+    if (!lm3630aWrite(codeReg, d.code)) return false;
+    return d.current <= current || lm3630aWrite(currentReg, next);
   };
-  writeBank(0x03, 0x05, warm);
-  writeBank(0x04, 0x06, cool);
+  if (!writeBank(0x03, 0x05, warmCurrent, warm) || !writeBank(0x04, 0x06, coolCurrent, cool)) return;
   lm3630aUpdate(0x00, 0x04, warm.code >= 4 ? 0x04 : 0x00);
   lm3630aUpdate(0x00, 0x02, cool.code >= 4 ? 0x02 : 0x00);
 }

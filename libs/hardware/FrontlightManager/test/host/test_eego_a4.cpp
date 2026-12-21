@@ -23,7 +23,7 @@ int main() {
   FrontlightManager fl;
   fl.begin();
   assert(fl.present());
-  for (const unsigned brightness : {1u, 2u, 5u, 10u, 25u, 50u, 100u}) {
+  for (unsigned brightness = 1; brightness <= 100; ++brightness) {
     fl.setBrightness(brightness);
     fl.setColorTemperature(0);
     const float total = coolLight();
@@ -50,5 +50,40 @@ int main() {
       if (warmth == 100) assert(cool == 0.0f && share == 1.0f);
     }
   }
-  std::puts("EEGO A4 frontlight: constant total light, blended middle at every brightness, warm-leaning curve passed");
+  // At full warmth, 26% to 25% switches from 17 mA to 5 mA with a higher code.
+  // Losing the current read or the current drop must leave the old code in place.
+  fl.setColorTemperature(100);
+  fl.setBrightness(26);
+  const auto high = Wire.regs;
+  assert((high[5] & 0x1f) == 0x10);
+  Wire.failReadRegister = 5;
+  fl.setBrightness(25);
+  assert(Wire.failReadRegister == -1 && Wire.regs == high);
+  Wire.failReadRegister = 6;
+  fl.setBrightness(25);
+  assert(Wire.failReadRegister == -1 && Wire.regs == high);
+  Wire.failRegister = 5;
+  fl.setBrightness(25);
+  assert(Wire.failRegister == -1 && Wire.regs == high);
+  fl.setBrightness(25);
+  const auto low = Wire.regs;
+  assert((low[5] & 0x1f) == 0 && low[3] > high[3]);
+
+  // In the other direction, the lower code must land before the current rises.
+  Wire.failRegister = 3;
+  fl.setBrightness(26);
+  assert(Wire.failRegister == -1 && Wire.regs == low);
+  fl.setBrightness(26);
+  assert(Wire.regs == high);
+
+  fl.setBrightness(5);
+  fl.setColorTemperature(50);
+  const auto blend = Wire.regs;
+  assert(warmLight() > 0 && coolLight() > 0);
+  fl.off();
+  assert(!Wire.visible());
+  fl.on();
+  assert(Wire.visible() && Wire.regs == blend);
+  assert(Wire.rejectedWrites == 0);
+  std::puts("EEGO A4 frontlight: warmth sweep, current switching, I2C failures and off/on passed");
 }

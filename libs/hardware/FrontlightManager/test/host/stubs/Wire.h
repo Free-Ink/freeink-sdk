@@ -11,6 +11,7 @@ struct WireStub {
   unsigned long awakeAt = 0;
   unsigned rejectedWrites = 0;
   int failRegister = -1;
+  int failReadRegister = -1;
   bool present = true;
   WireStub() { regs[0] = 0x80; }
   bool begin(int, int, uint32_t) { return true; }
@@ -44,7 +45,13 @@ struct WireStub {
       regs[pointer] = value;
     return 0;
   }
-  uint8_t requestFrom(uint8_t addr, uint8_t n, uint8_t) { return present && addr == deviceAddress ? n : 0; }
+  uint8_t requestFrom(uint8_t addr, uint8_t n, uint8_t) {
+    if (pointer == failReadRegister) {
+      failReadRegister = -1;
+      return 0;
+    }
+    return present && addr == deviceAddress ? n : 0;
+  }
   uint8_t read() { return pointer == 0 ? control() : regs[pointer]; }
   bool visible() const {
     return !(regs[0] & 0x80) && fakeNow >= awakeAt && (((regs[0] & 4) && regs[3]) || ((regs[0] & 2) && regs[4]));

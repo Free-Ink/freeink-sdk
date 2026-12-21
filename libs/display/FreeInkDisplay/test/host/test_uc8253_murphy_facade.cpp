@@ -20,7 +20,7 @@ using namespace freeink;
 namespace {
 using Bytes = std::vector<uint8_t>;
 constexpr size_t kSize = 52u * 240u;
-enum Level : uint8_t { Black, White, Light, Dark };
+enum Level : uint8_t { Black, White, Light, Dark, OneGray };
 
 struct Page {
   Bytes bw = Bytes(kSize, 0xFF), lsb = Bytes(kSize, 0x00), msb = Bytes(kSize, 0x00);
@@ -73,7 +73,8 @@ struct Glass {
     const bool full = is(lut22, MURPHY_LUT_22_DEFAULT, sizeof(MURPHY_LUT_22_DEFAULT));
     const bool fast = is(lut22, MURPHY_LUT_22_FAST, sizeof(MURPHY_LUT_22_FAST));
     const bool nudge = is(lut22, MURPHY_LUT_22_GRAY, sizeof(MURPHY_LUT_22_GRAY));
-    assert(full + fast + nudge == 1);
+    const bool text = is(lut22, MURPHY_LUT_22_TEXT, sizeof(MURPHY_LUT_22_TEXT));
+    assert(full + fast + nudge + text == 1);
     fulls += full;
     for (size_t i = 0; i < level.size(); ++i) {
       const bool a = bit(one, i), b = bit(two, i);
@@ -83,16 +84,18 @@ struct Glass {
         px = b ? White : Black;
       } else if (fast) {
         if (a != b) px = b ? White : Black;  // unchanged pixels rest
-      } else if ((a || b) && px == Black) {
-        px = a ? Dark : Light;
+      } else if (nudge) {
+        if ((a || b) && px == Black) px = a ? Dark : Light;
+      } else if (!(a && b)) {
+        px = b ? White : a ? OneGray : Black;
       }
     }
   }
-  bool shows(const Page& p, bool withGray) const {
+  bool shows(const Page& p, bool onePass, bool withGray = true) const {
     for (size_t i = 0; i < level.size(); ++i) {
       const uint8_t mask = 0x80 >> (i & 7);
       uint8_t want = p.bw[i >> 3] & mask ? White : Black;
-      if (withGray && (p.msb[i >> 3] & mask)) want = p.lsb[i >> 3] & mask ? Dark : Light;
+      if (withGray && (p.msb[i >> 3] & mask)) want = onePass ? OneGray : p.lsb[i >> 3] & mask ? Dark : Light;
       if (level[i] != want) return false;
     }
     return true;
@@ -141,19 +144,65 @@ void testTwoPassPages() {
   for (unsigned n = 2; n < 6; ++n) {
     const Page p = makePage(n);
     assert(r.refreshesOf([&] { r.textPage(p); }) == 2);  // the page, then its nudge
-    assert(r.glass.shows(p, true));
+    assert(r.glass.shows(p, false));
   }
   const Page menu = makePage(6);
   r.plain(menu, FreeInkDisplay::FAST_REFRESH);  // B/W over a gray page
-  assert(r.glass.shows(menu, false));
+  assert(r.glass.shows(menu, false, false));
   assert(r.glass.fulls == fulls);  // FAST stayed FAST
 }
 
+void testOnePassPages() {
+  Reader r;
+  r.display.setReaderRefresh(true);
+  r.plain(makePage(1), FreeInkDisplay::HALF_REFRESH);
+  const unsigned fulls = r.glass.fulls;
+  for (unsigned n = 2; n < 6; ++n) {
+    const Page p = makePage(n);
+    assert(r.refreshesOf([&] { r.textPage(p); }) == 1);
+    assert(r.glass.shows(p, true));
+  }
+  const Page menu = makePage(6);
+  r.plain(menu, FreeInkDisplay::FAST_REFRESH);
+  assert(r.glass.shows(menu, true, false));
+  const Page back = makePage(5);
+  assert(r.refreshesOf([&] { r.textPage(back); }) == 1);
+  assert(r.glass.shows(back, true));
+  assert(r.glass.fulls == fulls);
+
+  // A page with a picture: the host shows it B/W and adds both of its grays.
+  const Page picture = makePage(7);
+  r.display.setOverlayFullTone(true);
+  assert(r.display.grayscaleCapabilities().base == GrayscaleBase::Separate);
+  assert(r.refreshesOf([&] { r.textPage(picture); }) == 2);
+  assert(r.glass.shows(picture, false));
+  r.display.setOverlayFullTone(false);
+
+  // A clean refresh keeps its two passes.
+  const Page clean = makePage(8);
+  assert(r.refreshesOf([&] { r.textPage(clean, FreeInkDisplay::HALF_REFRESH); }) == 2);
+  assert(r.glass.shows(clean, false));
+}
+
+// A host that runs out of memory for the masks cleans up without a gray pass: the page still has to come up.
+void testAnAbandonedPassShowsItsPage() {
+  Reader r;
+  r.display.setReaderRefresh(true);
+  r.plain(makePage(1), FreeInkDisplay::HALF_REFRESH);
+  const Page p = makePage(2);
+  r.draw(p.bw);
+  r.display.displayGrayscaleBase(FreeInkDisplay::FAST_REFRESH);
+  assert(r.refreshesOf([&] { r.putBack(p); }) == 1);
+  assert(r.glass.shows(p, true, false));
+  assert(r.refreshesOf([&] { r.putBack(p); }) == 0);  // once
+}
 }  // namespace
 
 int main() {
   BoardConfig::ACTIVE.displayWidth = 416;
   BoardConfig::ACTIVE.displayHeight = 240;
   testTwoPassPages();
+  testOnePassPages();
+  testAnAbandonedPassShowsItsPage();
   std::cout << "PASS: display facade over the UC8253 Murphy driver, a reader's page flow\n";
 }

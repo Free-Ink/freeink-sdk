@@ -679,7 +679,9 @@ void Ssd2677Driver::imageGrayLevels(uint8_t levels[4]) const {
 
 void Ssd2677Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
+  const PanelRefreshPlan plan = PanelRefreshState::planDeepSleepSequence(PanelKind::Ssd2677);
   powerOffBetweenFrames(bus);
+  delay(plan.powerOffSettleMs);
   // Stock (FUN_4200b608): 0x07 with the 0xA5 check code.
   bus.cmd(CMD_DEEP_SLEEP);
   bus.data(0xA5);

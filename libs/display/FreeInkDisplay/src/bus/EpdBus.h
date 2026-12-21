@@ -211,6 +211,13 @@ class EpdBus {
   // widthBytes), as one CS-low burst. No framebuffer touched.
   void fillPlane(uint8_t ramCmd, uint8_t fillByte, uint16_t height, uint16_t widthBytes);
 
+  void writeDataChunkedDma(const uint8_t* src, size_t len);
+  void writeWindow2D(const uint8_t* fb, uint16_t strideBytes, uint16_t x0Byte, uint16_t y0, uint16_t widthBytes,
+                     uint16_t rows, bool flipY = false);
+  void setDmaDevice(void* dev) { _dmaDevice = dev; }
+  void setDmaEnabled(bool enabled) { _dmaEnabled = enabled; }
+  bool isDmaEnabled() const { return _dmaEnabled; }
+
   // Sends command `c`, then reads `len` bytes back on the SDA (MOSI) line,
   // bit-banged. UC81xx controllers answer read commands on SDA, so no MISO wire
   // is needed. The SPI peripheral is stopped for the read and started again
@@ -246,6 +253,8 @@ class EpdBus {
   uint32_t _spiHz = 20000000;
   int8_t _coCs = -1;
   int8_t _spiMiso = -1;
+  void* _dmaDevice = nullptr;
+  bool _dmaEnabled = true;
 };
 
 }  // namespace freeink

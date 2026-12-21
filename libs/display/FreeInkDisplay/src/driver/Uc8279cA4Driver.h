@@ -5,12 +5,17 @@
 // Transfers scan framebuffer rows bottom-to-top and BUSY is active-low.
 
 #include "PanelDriver.h"
+#include "PanelRefreshState.h"
 
 namespace freeink {
 
 class Uc8279cA4Driver : public PanelDriver {
  public:
+  static constexpr PanelCapabilities kCapabilities = PanelRefreshState::validateCapabilities(
+      PanelCapabilities{PanelKind::Uc8279cA4, 768, 552, 8, true, std::optional<uint8_t>{0x10}, 0x13, 100, true});
+
   const char* controllerName() const override { return "UC8279C"; }
+  PanelKind panelKind() const override { return kCapabilities.panelKind; }
   Uc8279cA4Driver();
   void enableDirectGray() { _quickPages = true; }
   uint8_t* nextGrayPage(size_t planeBytes);

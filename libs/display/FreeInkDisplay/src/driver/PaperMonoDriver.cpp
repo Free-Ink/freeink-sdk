@@ -1125,9 +1125,9 @@ void PaperMonoDriver::deepSleep(EpdBus& bus) {
   if (_initialized) {
     bus.waitBusy("PaperMono idle");
     powerOffController(bus);
+    delay(PanelRefreshState::planDeepSleepSequence(PanelKind::PaperMono).powerOffSettleMs);
     bus.cmd(0x10);
     bus.data(0x03);
-    delay(100);
   }
   _initialized = false;
   _needsFull = true;

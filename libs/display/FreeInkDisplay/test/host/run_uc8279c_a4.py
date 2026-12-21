@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix="uc8279c-a4-test-") as directory:
     root = Path(directory)
     for folder in ("driver", "bus", "lut"):
         (root / folder).mkdir()
-    for name in ("Uc8279cA4Driver.cpp", "A4DirectGray.h", "Uc8279cA4Driver.h", "PanelDriver.h", "UcVcom.h", "UcVcom.cpp"):
+    for name in ("Uc8279cA4Driver.cpp", "A4DirectGray.h", "Uc8279cA4Driver.h", "PanelDriver.h", "PanelRefreshState.h", "UcVcom.h", "UcVcom.cpp"):
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8279cA4Luts.h", root / "lut/Uc8279cA4Luts.h")
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")

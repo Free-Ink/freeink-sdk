@@ -19,6 +19,7 @@
 // and then polls until BUSY_N is HIGH; it does not require observing a LOW edge.
 
 #include "PanelDriver.h"
+#include "PanelRefreshState.h"
 
 namespace freeink {
 
@@ -60,7 +61,27 @@ const Uc8179Config& uc8179DefaultConfig();
 
 class Uc8179Driver : public PanelDriver {
  public:
+  struct PartialWindowRegs {
+    uint16_t hrst = 0;
+    uint16_t hred = 0;
+    uint16_t vrst = 0;
+    uint16_t vred = 0;
+    bool empty = true;
+  };
+
+  enum class WaveformMode : uint8_t { Uninitialized, OtpFull, FastPartial };
+
+  static PartialWindowRegs computePartialWindowRegs(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t panelW,
+                                                    uint16_t panelH);
+  WaveformMode currentWaveformMode() const { return _waveformMode; }
+  void setPartialCoalescingAndDmaEnabled(bool enabled) override { _partialCoalescingEnabled = enabled; }
+  bool isPartialCoalescingAndDmaEnabled() const { return _partialCoalescingEnabled; }
+
+  static constexpr PanelCapabilities kCapabilities = PanelRefreshState::validateCapabilities(
+      PanelCapabilities{PanelKind::Uc8179, 800, 480, 8, true, std::optional<uint8_t>{0x10}, 0x13, 100, false});
+
   const char* controllerName() const override { return "UC8179"; }
+  PanelKind panelKind() const override { return kCapabilities.panelKind; }
   explicit Uc8179Driver(const Uc8179Config& cfg = uc8179DefaultConfig());
 
   uint32_t spiHz() const override;
@@ -83,6 +104,8 @@ class Uc8179Driver : public PanelDriver {
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
                      uint16_t h, bool turnOff) override;
+  void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, int16_t x, int16_t y, int16_t w,
+                     int16_t h, RefreshMode mode, bool turnOff = false);
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayFinish(EpdBus& bus, const uint8_t* fb) override;
   bool supportsAsyncDisplay() const override { return true; }
@@ -212,6 +235,8 @@ class Uc8179Driver : public PanelDriver {
   bool _pendingText = false;  // one-pass text waveform started, not yet waited out
   bool _pendingTurnOff = false;
   bool _pendingPartial = false;  // this refresh used the PTIN/PTOUT partial path
+  WaveformMode _waveformMode = WaveformMode::Uninitialized;
+  bool _partialCoalescingEnabled = true;
 };
 
 PanelDriver& uc8179Driver();

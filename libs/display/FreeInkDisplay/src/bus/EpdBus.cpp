@@ -1,7 +1,14 @@
 #include "EpdBus.h"
+#if defined(ESP_PLATFORM)
+#include "EpdDmaHelper.h"
+#endif
 
 #include <BoardConfig.h>
 #include <driver/gpio.h>
+#if defined(ESP_PLATFORM)
+#include <driver/spi_master.h>
+#include <esp_heap_caps.h>
+#endif
 #if defined(ARDUINO) && defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
 #include <esp_pm.h>
 #endif
@@ -604,6 +611,61 @@ void EpdBus::fillPlane(uint8_t ramCmd, uint8_t fillByte, uint16_t height, uint16
     const uint16_t n = remaining < sizeof(chunk) ? static_cast<uint16_t>(remaining) : static_cast<uint16_t>(sizeof(chunk));
     SPI.writeBytes(chunk, n);
     remaining -= n;
+  }
+}
+
+static inline bool epdUseS3Dma() {
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S3)
+  return true;
+#else
+  return false;
+#endif
+}
+
+void EpdBus::writeDataChunkedDma(const uint8_t* src, size_t len) {
+  if (!src || len == 0) return;
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S3)
+  if (_dmaEnabled && epdUseS3Dma()) {
+    auto txn = transaction();
+    digitalWrite(_pins.dc, HIGH);
+    digitalWrite(_pins.cs, LOW);
+    const spi_device_handle_t dmaDev = static_cast<spi_device_handle_t>(_dmaDevice);
+    const bool canAcquireDma = (dmaDev != nullptr);
+    detail::writeChunkedWithBounce(src, len, dmaDev, canAcquireDma);
+    return;
+  }
+#endif
+  auto txn = transaction();
+  digitalWrite(_pins.dc, HIGH);
+  digitalWrite(_pins.cs, LOW);
+  size_t off = 0;
+  while (off < len) {
+    const uint16_t n = static_cast<uint16_t>((len - off) > 4096u ? 4096u : (len - off));
+    SPI.writeBytes(src + off, n);
+    off += n;
+  }
+}
+
+void EpdBus::writeWindow2D(const uint8_t* fb, uint16_t strideBytes, uint16_t x0Byte, uint16_t y0,
+                           uint16_t widthBytes, uint16_t rows, bool flipY) {
+  if (!fb || widthBytes == 0 || rows == 0) return;
+#if defined(ESP_PLATFORM) && defined(CONFIG_IDF_TARGET_ESP32S3)
+  if (_dmaEnabled && epdUseS3Dma()) {
+    auto txn = transaction();
+    digitalWrite(_pins.dc, HIGH);
+    digitalWrite(_pins.cs, LOW);
+    const spi_device_handle_t dmaDev = static_cast<spi_device_handle_t>(_dmaDevice);
+    const bool canAcquireDma = (dmaDev != nullptr);
+    detail::writeWindow2DWithBounce(fb, strideBytes, x0Byte, y0, widthBytes, rows, flipY, dmaDev, canAcquireDma);
+    return;
+  }
+#endif
+  auto txn = transaction();
+  digitalWrite(_pins.dc, HIGH);
+  digitalWrite(_pins.cs, LOW);
+  for (uint16_t r = 0; r < rows; ++r) {
+    const uint16_t srcRow = flipY ? static_cast<uint16_t>(y0 + rows - 1u - r) : static_cast<uint16_t>(y0 + r);
+    SPI.writeBytes(fb + static_cast<size_t>(srcRow) * strideBytes + x0Byte, widthBytes);
   }
 }
 

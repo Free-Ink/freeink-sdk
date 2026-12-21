@@ -227,6 +227,34 @@ static void testPanelPredicates() {
 }
 
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+// displayGrayscaleBase() shows a page without swapping the buffers. After the cleanup that ends the pass, that page
+// is what the next FAST has to diff against: the SSD1677 gets it as the RED plane.
+static void testFastAfterGrayBaseDiffsAgainstIt() {
+  const auto board = BoardConfig::ACTIVE.board;
+  BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4;
+  Ssd1677Driver driver;
+  FreeInkDisplay display(12, 11, 13, 18, 14, 6);
+  display._driver = &driver;
+  display.begin();
+  const auto draw = [&](const Bytes& page) { std::memcpy(display.getFrameBuffer(), page.data(), page.size()); };
+  draw(frame(11));
+  display.displayBuffer(FreeInkDisplay::HALF_REFRESH);
+  const Bytes page = frame(22), next = frame(33);
+  draw(page);
+  display.displayGrayscaleBase(FreeInkDisplay::FAST_REFRESH);
+  display.cleanupGrayscaleBuffers(display.getFrameBuffer());
+  display._bus.clear();
+  draw(next);
+  display.displayBuffer(FreeInkDisplay::FAST_REFRESH);
+  std::vector<Bytes> red;
+  for (const auto& w : display._bus.writes)
+    if (w.command == 0x26 && w.bytes.size() == page.size()) red.push_back(w.bytes);
+  assert(!red.empty() && red.front() == page);
+  assert(lastPlane(display._bus, 0x24) == next);
+  display.releaseBuffers();
+  BoardConfig::ACTIVE.board = board;
+}
+
 // cleanupGrayscaleWithPreviousBuffer() only ever runs at the tail (or abort point) of a
 // grayscale plane pass, and those passes use the write framebuffer as plane scratch. So
 // frameBufferActive is the only thing that can be the displayed B/W frame: with the secondary
@@ -2194,6 +2222,7 @@ int main(int argc, char** argv) {
   testAsyncFrame<Uc8179Driver>();
   testAsyncFrame<Uc8279X4Driver>();
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  testFastAfterGrayBaseDiffsAgainstIt();
   testGrayCleanupBaseline();
 #endif
   std::puts("Pro plane bytes, transaction counts, clean refreshes, power state and async frame ownership passed");

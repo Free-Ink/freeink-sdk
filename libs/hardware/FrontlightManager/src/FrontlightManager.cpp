@@ -1,6 +1,6 @@
 #include "FrontlightManager.h"
 
-#if FREEINK_DEVICE_PICCO
+#if FREEINK_DEVICE_PICCO || FREEINK_DEVICE_EEGO_A4
 #include <algorithm>
 #include <cmath>
 #endif

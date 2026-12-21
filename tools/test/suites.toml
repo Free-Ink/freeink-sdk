@@ -261,3 +261,11 @@ note = "set it to a consumer's patched wolfSSL internal.c (docs/testing.md)"
 id = "FreeInkUI"
 cmd = ["sh", "libs/ui/FreeInkUI/test/host/run.sh"]
 expect = "checks, 0 failed"
+
+# --- tools ---
+
+[[suite]]
+id = "tools:build-matrix"
+cmd = ["python", "tools/test/build_matrix.py"]
+expect = "build matrix: all"
+watches = ["libs/*/include/*", "platformio.sample.ini"]

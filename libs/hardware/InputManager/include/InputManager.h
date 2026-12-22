@@ -146,7 +146,7 @@ class InputManager {
   bool wasTouchPressed() const;
   // True if a touch ended between the last two #update() calls.
   bool wasTouchReleased() const;
-  // One-shot tap on release. Returns the original touch-down position
+  // One-shot tap on release. Returns touch-down (on Picco, an early settled sample)
   // normalized to 0..1 in the panel's native frame; false when no tap completed
   // this update.
   bool wasTouchTap(float& nx, float& ny) const;
@@ -163,8 +163,8 @@ class InputManager {
 #endif
   }
   // True while the current touch is still a tap candidate: finger down,
-  // movement remains within tap slop. Writes the original touch-down position
-  // and held time.
+  // movement remains within tap slop. Writes the current normalized tap position
+  // and time since touch-down. On Picco the position can change as the finger settles.
   bool isTouchTapCandidate(float& nx, float& ny, unsigned long& heldMs) const;
   // True while a touch is down; writes the CURRENT contact position normalized
   // to 0..1 in the panel's native frame. Unlike #isTouchTapCandidate there is
@@ -198,7 +198,7 @@ class InputManager {
   bool wasMultiTouchPinch(float& scale, float& nxCenter, float& nyCenter, unsigned long& durationMs) const;
   // One-shot long-press: fires WHILE the finger is still down, once a
   // stationary contact (within tap slop) has been held TOUCH_LONG_PRESS_MS.
-  // Position is the touch-down point, normalized like wasTouchTap. Fires at
+  // Uses the same position selection and normalization as wasTouchTap. Fires at
   // most once per contact. Detection alone has no side effects; callers that
   // act on it should call suppressTouchContact() so the eventual lift cannot
   // also tap. Cleared each #update().
@@ -474,7 +474,13 @@ class InputManager {
   bool gslWrite(uint8_t reg, const uint8_t* data, uint8_t len);
   bool gslRead(uint8_t reg, uint8_t* buf, uint8_t len);
   void beginTma525c();               // Onyx Picco Parade TMA525C (I2C 0x24) init/reset
-  void pollTma525c(unsigned long now);
+  enum Tma525cCaps : uint8_t {
+    TMA525C_NONE = 0,
+    TMA525C_PRESENT = 1 << 0,
+    TMA525C_TAP_REFINEMENT = 1 << 1,
+  };
+  Tma525cCaps probeTma525c();
+  bool pollTma525c(unsigned long now);  // True if more reports may follow a full batch.
   enum class Tma525cReport : uint8_t { None, Contacts, Lifted };
   Tma525cReport readTma525cReport(unsigned long now);
   void releaseTma525c(unsigned long now);
@@ -503,6 +509,7 @@ class InputManager {
   bool classifyMultiTouchRotation(unsigned long now);
   bool classifyMultiTouchPinch(unsigned long now);
   void normalizeTouchPoint(uint16_t x, uint16_t y, float& nx, float& ny) const;
+  void normalizeTapPoint(float& nx, float& ny) const;
 
   void updateToggleSwitch(unsigned long now);
   bool toggleSwitchOn = false;
@@ -537,6 +544,11 @@ class InputManager {
   bool touchWakeIrqUsable = false;       // INT held in a level mode (touchWakeIrqPin)
 #if FREEINK_TOUCH_TMA525C
   uint8_t piccoMaxContacts = 1;  // GET_SYSINFO-confirmed panel capability
+#if FREEINK_DEVICE_PICCO
+  bool piccoRefining = false;
+  uint16_t piccoDownTick = 0;
+  TouchPoint piccoTap{};
+#endif
 #endif
   uint8_t gt911Addr = 0;                 // resolved GT911 address (0 until probed)
   unsigned long touchIrqPulseUntil = 0;  // synthesized-confirm window after a press

@@ -418,9 +418,9 @@ void FrontlightManager::applyLm3630a() {
   const float lowBelow = codeToLight(64.0f);
   // The smallest share a lit colour gets at this brightness. Spread the slider
   // over what is left so both colours stay lit between the ends. Adjacent
-  // positions can share a blend. The floor is code 16, not the
-  // lowest visible code 4: below it the steps are coarse enough to see as
-  // jumps while dragging the slider.
+  // positions can share a blend. The floor is 3% more light than code 16, so
+  // the lowest code in a blend is 17, not the lowest visible code 4: down there
+  // the steps are coarse enough to see as jumps while dragging the slider.
   constexpr float kBlendFloorCode = 16.0f;
   const float floorShare = 1.03f * kLowScale * codeToLight(kBlendFloorCode) / total;
   if (_warmPercent > 0 && _warmPercent < 100 && floorShare < 0.5f) {
@@ -436,7 +436,8 @@ void FrontlightManager::applyLm3630a() {
   };
   Drive warm = _warmPercent == 0 ? Drive{0, kFullCurrent} : drive(total * warmShare);
   Drive cool = _warmPercent == 100 ? Drive{0, kFullCurrent} : drive(total * (1.0f - warmShare));
-  // A share can still fall below the lowest visible code. Give that light to
+  // The floor above keeps both colours of every blend visible. If it is ever
+  // lowered and a share falls below the lowest visible code, give that light to
   // the other channel so the total still matches.
   if (warm.code == 0 && cool.code == 0) {
     Drive& only = _warmPercent >= 50 ? warm : cool;

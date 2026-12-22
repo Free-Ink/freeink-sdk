@@ -1051,6 +1051,17 @@ void InputManager::normalizeTouchPoint(const uint16_t x, const uint16_t y, float
   ny = clamp01(static_cast<float>(y) / h);
 }
 
+// Tap candidates, taps and long presses share the same position. The press edge
+// and drag origin always use the first sample.
+void InputManager::normalizeTapPoint(float& nx, float& ny) const {
+#if FREEINK_TOUCH_TMA525C && FREEINK_DEVICE_PICCO
+  const auto& tap = piccoTap.valid ? piccoTap : touchDownPoint;
+#else
+  const auto& tap = touchDownPoint;
+#endif
+  normalizeTouchPoint(tap.x, tap.y, nx, ny);
+}
+
 bool InputManager::wasTouchTap(float& nx, float& ny) const {
 #if FREEINK_CAP_TOUCH
   if (!touchReleasedEvent || touchSuppressed || touchMultiContactSequence) return false;
@@ -1065,11 +1076,7 @@ bool InputManager::wasTouchTap(float& nx, float& ny) const {
   // of the same contact in a second report.
   if (BoardConfig::isMetalioEInk4Plus() && !plusContactConfirmed) return false;
 #endif
-  // Tap position = the FIRST contact sample (touch-down), not the last: the
-  // reported centroid drifts 10-20px as a finger rolls off during lift, which
-  // made small targets (steppers) feel unreliable with release-point routing.
-  // A tap routes to where the user touched, not where the finger let go.
-  normalizeTouchPoint(touchDownPoint.x, touchDownPoint.y, nx, ny);
+  normalizeTapPoint(nx, ny);
   return true;
 #else
   (void)nx;
@@ -1097,7 +1104,7 @@ bool InputManager::wasTouchPressedAt(float& nx, float& ny) const {
 bool InputManager::isTouchTapCandidate(float& nx, float& ny, unsigned long& heldMs) const {
 #if FREEINK_CAP_TOUCH
   if (!touchPressed || touchMovedBeyondTapSlop || touchSuppressed || touchMultiContactSequence) return false;
-  normalizeTouchPoint(touchDownPoint.x, touchDownPoint.y, nx, ny);
+  normalizeTapPoint(nx, ny);
 #if FREEINK_TOUCH_CST816S && (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
   heldMs = (touchQueue ? bufferedTouchAt : millis()) - touchDownPoint.timestamp;
 #else
@@ -1226,8 +1233,7 @@ bool InputManager::wasMultiTouchPinch(float& scale, float& nxCenter, float& nyCe
 bool InputManager::wasTouchLongPress(float& nx, float& ny) const {
 #if FREEINK_CAP_TOUCH
   if (!touchLongPressEvent || touchMultiContactSequence) return false;
-  // Long-press routes to the touch-down point, same rationale as wasTouchTap.
-  normalizeTouchPoint(touchDownPoint.x, touchDownPoint.y, nx, ny);
+  normalizeTapPoint(nx, ny);
   return true;
 #else
   (void)nx;
@@ -1740,6 +1746,7 @@ uint8_t InputManager::serviceTouch() {
     resetMultiTouchGesture();
   }
 
+  bool reportsPending = false;
   switch (t.controller) {
 #if FREEINK_TOUCH_CST816S
     case BoardConfig::TouchController::Cst816s:
@@ -1774,7 +1781,7 @@ uint8_t InputManager::serviceTouch() {
 #endif
 #if FREEINK_TOUCH_TMA525C
     case BoardConfig::TouchController::Tma525c:
-      pollTma525c(now);
+      reportsPending = pollTma525c(now);
       break;
 #endif
 #if FREEINK_TOUCH_CHSC6X
@@ -1788,7 +1795,7 @@ uint8_t InputManager::serviceTouch() {
       break;  // driver compiled out: beginTouch() reported it and left touch disabled
   }
 
-  classifyTouchLongPress(now);
+  if (!reportsPending) classifyTouchLongPress(now);
 
 #if FREEINK_TOUCH_CST816S
   if (t.controller == BoardConfig::TouchController::Cst816s) return cstVirtualButtons;
@@ -2709,6 +2716,18 @@ constexpr unsigned long PICCO_TOUCH_STALE_MS = 3000;
 // confirms a lift with two more reads 1 ms apart.
 constexpr uint8_t PICCO_DRAIN_REPORTS = 16;
 constexpr uint8_t PICCO_LIFT_CONFIRM_READS = 2;
+#if FREEINK_DEVICE_PICCO
+// The TMA525C's default initial movement threshold (PIP parameter 0x0A)
+// suppresses position updates until the finger moves 30 px from touch-down.
+// Lower it to 1 px to capture settling samples, while retaining the original
+// 30 px threshold in software for gesture tracking and refinement cancellation.
+constexpr int PICCO_INITIAL_DISTANCE = 30;
+constexpr int PICCO_REFINED_DISTANCE = 1;
+
+// Recorded Picco taps showed early settling and later drift during lift-off.
+// Use the latest live sample within 200 controller ticks without delaying release.
+constexpr uint16_t PICCO_TAP_TICKS = 200;
+#endif
 // Stock's two-contact ghost filter: a pair on one row (|dy| < 30, |dx| > 150)
 // with one contact within 32 px of an edge is a single touch at the inner one.
 constexpr int PICCO_GHOST_ROW_PX = 30;
@@ -2751,12 +2770,51 @@ uint16_t piccoCrc(const uint8_t* p, size_t n) {
   }
   return crc;
 }
+#if FREEINK_DEVICE_PICCO
+// Startup only: PIP GET_PARAM or SET_PARAM for the volatile initial movement distance (0x0A).
+int piccoInitialDistance(bool write) {
+  const auto& t = BoardConfig::ACTIVE.touch;
+  const uint8_t cmd = write ? 0x06 : 0x05;
+  const uint8_t packet[] = {4, 0, static_cast<uint8_t>(write ? 8 : 6), 0, 0x2F, 0, cmd, 0x0A, 1, PICCO_REFINED_DISTANCE};
+  Wire.beginTransmission(t.i2cAddress);
+  Wire.write(packet, write ? sizeof(packet) : sizeof(packet) - 2);
+  if (Wire.endTransmission() != 0) return -1;
+  uint8_t reply[128];
+  const auto start = millis();
+  for (int i = 0; i < PICCO_DRAIN_REPORTS; ++i) {
+    const auto elapsed = millis() - start;
+    if (elapsed >= 100 || !piccoWaitInt(t.irq, 100 - elapsed)) break;
+    const auto len = piccoReadReport(t.i2cAddress, reply, sizeof(reply));
+    if (len < 5 || reply[2] != 0x1F || (reply[4] & 0x7F) != cmd) continue;
+    if (len != (write ? 7 : 8) || reply[0] != len || reply[1] || reply[5] != 0x0A || reply[6] != 1) break;
+    return write ? PICCO_REFINED_DISTANCE : reply[7];
+  }
+  return -1;
+}
+#endif
 }  // namespace
 
 void InputManager::beginTma525c() {
+  const auto caps = probeTma525c();
+  touchDataEnabled = (caps & TMA525C_PRESENT) != 0;
+#if FREEINK_DEVICE_PICCO
+  piccoTap = {};
+  piccoRefining = false;
+  if (!(caps & TMA525C_TAP_REFINEMENT) || piccoInitialDistance(false /*READ*/) != PICCO_INITIAL_DISTANCE) return;
+  piccoRefining = piccoInitialDistance(true /*WRITE*/) == PICCO_REFINED_DISTANCE &&
+                  piccoInitialDistance(false /*READ*/) == PICCO_REFINED_DISTANCE;
+  if (!piccoRefining) {
+    // A lost acknowledgment can still mean the write took effect.
+    LOG_ERR("INPUT", "Picco movement threshold unconfirmed; resetting to defaults");
+    touchDataEnabled = (probeTma525c() & TMA525C_PRESENT) != 0;
+  }
+#endif
+}
+
+InputManager::Tma525cCaps InputManager::probeTma525c() {
   piccoMaxContacts = 1;
   const auto& t = BoardConfig::ACTIVE.touch;
-  if (t.sda < 0 || t.scl < 0 || t.i2cAddress == 0) return;
+  if (t.sda < 0 || t.scl < 0 || t.i2cAddress == 0) return TMA525C_NONE;
 
   if (t.irq >= 0) pinMode(t.irq, INPUT_PULLUP);  // active-low data-ready
 
@@ -2807,8 +2865,9 @@ void InputManager::beginTma525c() {
     if (piccoWaitInt(t.irq, 500)) piccoReadReport(t.i2cAddress, buf, sizeof(buf));
     mode = PICCO_MODE_APP;  // stock proceeds once the launch is acknowledged
   }
-  touchDataEnabled = (mode == PICCO_MODE_APP);
-  if (touchDataEnabled) {
+  auto caps = TMA525C_NONE;
+  if (mode == PICCO_MODE_APP) {
+    caps = TMA525C_PRESENT;
     // Explicitly leave HID sleep mode even when the controller already runs its app.
     // Reuse the report buffer: touch/command reports may precede the power reply.
     static constexpr uint8_t wakeCommand[] = {0x05, 0x00, 0x00, 0x08};
@@ -2849,6 +2908,13 @@ void InputManager::beginTma525c() {
         const uint16_t len = piccoReadReport(t.i2cAddress, buf, sizeof(buf));
         if (len >= 51 && buf[2] == 0x1F && (buf[4] & 0x7F) == 0x02 && buf[50] > 0 && buf[50] <= 31) {
           piccoMaxContacts = buf[50];
+          // Firmware 1.10, silicon 0B21, 9x15 electrodes, 480x800, two contacts.
+          if (wakeAcknowledged && (buf[0] | (buf[1] << 8)) == len && buf[9] == 1 && buf[10] == 10 &&
+              buf[21] == 0x21 && buf[22] == 0x0B && buf[33] == 9 && buf[34] == 15 &&
+              (buf[39] | (buf[40] << 8)) == PICCO_TOUCH_W && (buf[41] | (buf[42] << 8)) == PICCO_TOUCH_H &&
+              piccoMaxContacts == 2) {
+            caps = static_cast<Tma525cCaps>(caps | TMA525C_TAP_REFINEMENT);
+          }
           capabilityConfirmed = true;
           break;
         }
@@ -2860,19 +2926,23 @@ void InputManager::beginTma525c() {
       LOG_INF("INPUT", "Picco touch reports up to %u contacts", piccoMaxContacts);
   }
 #ifdef TOUCH_PROBE_DEBUG
-  touchDebugPrintf("[touch] Picco TMA525C mode=0x%02X enabled=%d\r\n", mode, touchDataEnabled);
+  touchDebugPrintf("[touch] Picco TMA525C mode=0x%02X caps=0x%02X\r\n", mode, caps);
 #endif
+  return caps;
 }
 
-void InputManager::pollTma525c(const unsigned long now) {
-  if (!touchDataEnabled) return;
+bool InputManager::pollTma525c(const unsigned long now) {
+  if (!touchDataEnabled) return false;
   const auto& t = BoardConfig::ACTIVE.touch;
 
   // INT low = report pending. Release comes from the lift-off record; the
   // controller can go quiet while a finger rests still, so the hold-over is only
   // a long safety net for a missed lift-off (it must outlast a long press).
   if (t.irq >= 0 && digitalRead(t.irq) != LOW) {
-    if (touchPressed && now - touchPoint.timestamp >= PICCO_TOUCH_STALE_MS) {
+    if (touchPressed && static_cast<int32_t>(now - touchReleaseAt) >= 0) {
+#if FREEINK_DEVICE_PICCO
+      piccoTap.valid = false;
+#endif
       cancelMultiTouchGesture();
       touchSnapshot = {};
       touchSnapshot.idsStable = true;
@@ -2882,15 +2952,18 @@ void InputManager::pollTma525c(const unsigned long now) {
       touchPressed = false;
       touchPoint.valid = false;
     }
-    return;
+    return false;
   }
 
-  // Drain the queue like stock: one report per loop pass made taps and
-  // lift-offs arrive late. A lift is only accepted once two more reads 1 ms
-  // apart bring no contact back, so a one-report dropout is not a release.
+  // Only a pending lift may extend the drain budget. Even in the last slot,
+  // allow two 1 ms waits and a final IRQ check for a returning contact.
+  constexpr uint8_t maxPolls = PICCO_DRAIN_REPORTS + PICCO_LIFT_CONFIRM_READS + 1;
   bool lifted = false;
+  bool sawContact = false;
   uint8_t confirmReads = 0;
-  for (uint8_t n = 0; n < PICCO_DRAIN_REPORTS; ++n) {
+  uint8_t n = 0;
+  for (; n < maxPolls; ++n) {
+    if (n >= PICCO_DRAIN_REPORTS && !lifted) break;
     if (n > 0 && (t.irq < 0 || digitalRead(t.irq) != LOW)) {
       if (!lifted || confirmReads >= PICCO_LIFT_CONFIRM_READS) break;
       delay(1);
@@ -2900,6 +2973,7 @@ void InputManager::pollTma525c(const unsigned long now) {
     const auto report = readTma525cReport(now);
     if (report == Tma525cReport::None) continue;  // not a touch report; the cap bounds a stuck INT
     if (report == Tma525cReport::Contacts) {
+      sawContact = true;
       lifted = false;
     } else if (!lifted) {
       lifted = true;
@@ -2907,6 +2981,9 @@ void InputManager::pollTma525c(const unsigned long now) {
     }
   }
   if (lifted) releaseTma525c(now);
+  // A queued lift can turn a short tap into a long press after a slow poll.
+  // Require actual contact data so a stuck-low INT alone cannot defer it.
+  return n >= PICCO_DRAIN_REPORTS && sawContact && t.irq >= 0 && digitalRead(t.irq) == LOW;
 }
 
 InputManager::Tma525cReport InputManager::readTma525cReport(const unsigned long now) {
@@ -2964,7 +3041,8 @@ InputManager::Tma525cReport InputManager::readTma525cReport(const unsigned long 
     if (t.flipY) contact.point.y = static_cast<uint16_t>((t.rawMaxY - t.rawMinY) - contact.point.y);
     contact.point.timestamp = now;
   }
-  if (next.count == 2) {
+  const uint8_t liveCount = next.count;
+  if (liveCount == 2) {
     const auto atEdge = [](uint16_t x) { return x < PICCO_GHOST_EDGE_PX || x > PICCO_TOUCH_W - PICCO_GHOST_EDGE_PX; };
     const int dx = absInt(static_cast<int>(stockX[0]) - static_cast<int>(stockX[1]));
     const int dy = absInt(static_cast<int>(stockY[0]) - static_cast<int>(stockY[1]));
@@ -2976,6 +3054,37 @@ InputManager::Tma525cReport InputManager::readTma525cReport(const unsigned long 
   next.reportedCount = next.count;
   // No live contact: the caller confirms the lift before releasing.
   if (next.count == 0 && touchPressed) return Tma525cReport::Lifted;
+#if FREEINK_DEVICE_PICCO
+  if (piccoRefining && next.count) {
+    // Trust the ghost filter, but exclude frames that also contained a lift.
+    const bool singleContact = next.count == 1 && liveCount == count;
+    const auto& point = next.points[0].point;
+    const uint16_t tick = buf[3] | (buf[4] << 8);
+    if (!touchPressed) {
+      piccoDownTick = tick;
+      piccoTap = point;
+      piccoTap.valid = singleContact;
+    } else if (piccoTap.valid) {
+      const int dx = int(point.x) - touchDownPoint.x;
+      const int dy = int(point.y) - touchDownPoint.y;
+      // Once outside the stock dead zone, route this and all later samples normally.
+      piccoTap.valid = singleContact && touchSnapshot.count == 1 && next.points[0].id == touchSnapshot.points[0].id &&
+                       dx * dx + dy * dy < PICCO_INITIAL_DISTANCE * PICCO_INITIAL_DISTANCE;
+      if (piccoTap.valid) {
+        // Reports can arrive in batches. Use controller time for the tap window,
+        // and keep these extra samples out of hold, drag and swipe recognition.
+        // The uint16_t cast handles a tap across zero. Use host time to
+        // prevent a full 16-bit clock cycle from reopening the window on a hold.
+        const uint16_t elapsedTicks = static_cast<uint16_t>(tick - piccoDownTick);
+        if (now - touchDownPoint.timestamp <= UINT16_MAX && elapsedTicks <= PICCO_TAP_TICKS) {
+          piccoTap = point;
+        }
+        touchReleaseAt = now + PICCO_TOUCH_STALE_MS;
+        return Tma525cReport::Contacts;
+      }
+    }
+  }
+#endif
   // A lift and another finger's down can share a report with only one live
   // contact. Do not let that new ID inherit the old finger's tap/swipe origin.
   if (touchPressed && touchSnapshot.count == 1 && next.count == 1 && touchSnapshot.points[0].id != next.points[0].id) {

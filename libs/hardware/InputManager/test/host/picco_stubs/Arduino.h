@@ -13,7 +13,15 @@ inline int gpioLevels[49]={};
 inline void (*touchIsr)()=nullptr;
 inline bool powerInterruptEnabled = true;
 inline void pinMode(int p,int) { if (p == 2) assert(!powerInterruptEnabled); }
-inline void digitalWrite(int p,int v) { gpioLevels[p]=v; }
+inline void (*onTouchReset)() = nullptr;
+inline void digitalWrite(int p, int v) {
+  static unsigned long resetLowAt = 0;
+  if (p == 10 && gpioLevels[p] != v) {
+    if (v == LOW) resetLowAt = fakeNow;
+    else if (resetLowAt && fakeNow - resetLowAt >= 10 && onTouchReset) onTouchReset();
+  }
+  gpioLevels[p] = v;
+}
 inline int digitalRead(int p) { return gpioLevels[p]; }
 inline void delay(unsigned long n) { fakeNow+=n; }
 inline void delayMicroseconds(unsigned int) {}

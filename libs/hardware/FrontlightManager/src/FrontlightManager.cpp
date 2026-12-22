@@ -182,6 +182,18 @@ void parkPinForSleep(int8_t gpio, uint8_t ch, bool activeHigh) {
 }  // namespace
 #endif
 
+#if FREEINK_CAP_FRONTLIGHT && FREEINK_DEVICE_EEGO_A4
+namespace {
+// Nothing repeats a lost LM3630A transfer until the user changes the light
+// again, so one bus error could leave it dark or at the wrong level. Repeating
+// is safe: every write sets a whole register.
+template <typename Transfer>
+bool tryTwice(const Transfer& transfer) {
+  return transfer() || transfer();
+}
+}  // namespace
+#endif
+
 void FrontlightManager::begin() {
 #if FREEINK_CAP_FRONTLIGHT
   const auto& fl = BoardConfig::ACTIVE.frontlight;
@@ -202,8 +214,10 @@ void FrontlightManager::begin() {
     // capability merely because its driver exists in a shared firmware image.
     digitalWrite(i2c.enable, HIGH);
     delay(2);
-    Wire.beginTransmission(i2c.address);
-    const bool detected = Wire.endTransmission() == 0;
+    const bool detected = tryTwice([&] {
+      Wire.beginTransmission(i2c.address);
+      return Wire.endTransmission() == 0;
+    });
     digitalWrite(i2c.enable, LOW);
     if (!detected) return;
     // The controller is fitted on some unlit units too; stock lists those.
@@ -294,21 +308,25 @@ void FrontlightManager::begin() {
 bool FrontlightManager::lm3630aWrite(const uint8_t reg, const uint8_t value) {
   const freeink::I2cBusLock busLock;
   const auto& cfg = BoardConfig::ACTIVE.i2cFrontlight;
-  Wire.beginTransmission(cfg.address);
-  Wire.write(reg);
-  Wire.write(value);
-  return Wire.endTransmission() == 0;
+  return tryTwice([&] {
+    Wire.beginTransmission(cfg.address);
+    Wire.write(reg);
+    Wire.write(value);
+    return Wire.endTransmission() == 0;
+  });
 }
 
 bool FrontlightManager::lm3630aRead(const uint8_t reg, uint8_t& value) {
   const freeink::I2cBusLock busLock;
   const auto& cfg = BoardConfig::ACTIVE.i2cFrontlight;
-  Wire.beginTransmission(cfg.address);
-  Wire.write(reg);
-  if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom(cfg.address, static_cast<uint8_t>(1), static_cast<uint8_t>(true)) != 1) return false;
-  value = Wire.read();
-  return true;
+  return tryTwice([&] {
+    Wire.beginTransmission(cfg.address);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0) return false;
+    if (Wire.requestFrom(cfg.address, static_cast<uint8_t>(1), static_cast<uint8_t>(true)) != 1) return false;
+    value = Wire.read();
+    return true;
+  });
 }
 
 bool FrontlightManager::lm3630aUpdate(const uint8_t reg, const uint8_t mask, const uint8_t value) {
@@ -324,8 +342,10 @@ bool FrontlightManager::configureLm3630a() {
   bool present = false;
   {
     const freeink::I2cBusLock busLock;
-    Wire.beginTransmission(cfg.address);
-    present = Wire.endTransmission() == 0;
+    present = tryTwice([&] {
+      Wire.beginTransmission(cfg.address);
+      return Wire.endTransmission() == 0;
+    });
   }
   if (!present) {
     digitalWrite(cfg.enable, LOW);

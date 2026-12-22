@@ -12,6 +12,8 @@ struct WireStub {
   unsigned rejectedWrites = 0;
   int failRegister = -1;
   int failReadRegister = -1;
+  int failTimes = 1;  // how often in a row failRegister or failReadRegister fails
+  int transfers = 0, failTransfer = -1;  // fail the transfer with this number, once
   bool present = true;
   WireStub() { regs[0] = 0x80; }
   bool begin(int, int, uint32_t) { return true; }
@@ -21,16 +23,22 @@ struct WireStub {
     tx.clear();
   }
   void write(uint8_t value) { tx.push_back(value); }
+  bool failNow(int& reg) {
+    if (pointer != reg) return false;
+    if (--failTimes <= 0) {
+      reg = -1;
+      failTimes = 1;
+    }
+    return true;
+  }
   uint8_t control() const { return regs[0] | ((regs[0] & 0x80) || fakeNow < awakeAt ? 0x40 : 0); }
   int endTransmission(bool = true) {
+    if (transfers++ == failTransfer) return 2;
     if (address != deviceAddress || !present) return 2;
     if (tx.empty()) return 0;
     pointer = tx[0];
     if (tx.size() == 1) return 0;
-    if (pointer == failRegister) {
-      failRegister = -1;
-      return 2;
-    }
+    if (failNow(failRegister)) return 2;
     // Model the wake settling interval: the bus can ACK the wake command,
     // but brightness/current/enable writes sent immediately afterward fail.
     if (fakeNow < awakeAt) {
@@ -46,10 +54,7 @@ struct WireStub {
     return 0;
   }
   uint8_t requestFrom(uint8_t addr, uint8_t n, uint8_t) {
-    if (pointer == failReadRegister) {
-      failReadRegister = -1;
-      return 0;
-    }
+    if (transfers++ == failTransfer || failNow(failReadRegister)) return 0;
     return present && addr == deviceAddress ? n : 0;
   }
   uint8_t read() { return pointer == 0 ? control() : regs[pointer]; }

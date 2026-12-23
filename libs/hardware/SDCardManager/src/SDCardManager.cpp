@@ -14,6 +14,7 @@
 #include <PaperMonoBoard.h>
 #endif
 #if FREEINK_DEVICE_EEGO_A4
+#include <I2cBusLock.h>
 #include <Wire.h>
 #include <nvs.h>
 
@@ -21,11 +22,14 @@
 // gauge probe must not turn off their card. Leave the OEM binding read-only.
 static bool eegoHasSdSwitch() {
   const auto& g = BoardConfig::ACTIVE.batteryGauge;
-  if (Wire.begin(g.i2cSda, g.i2cScl, g.i2cHz)) {
-    for (int attempt = 0; attempt < 5; ++attempt) {
-      if (attempt) delay(2);
-      Wire.beginTransmission(g.gaugeAddr);
-      if (Wire.endTransmission() == 0) return true;
+  {
+    freeink::I2cBusLock lock;
+    if (Wire.begin(g.i2cSda, g.i2cScl, g.i2cHz)) {
+      for (int attempt = 0; attempt < 5; ++attempt) {
+        if (attempt) delay(2);
+        Wire.beginTransmission(g.gaugeAddr);
+        if (Wire.endTransmission() == 0) return true;
+      }
     }
   }
   nvs_handle_t handle;

@@ -1315,6 +1315,21 @@ void FreeInkDisplay::skipInitialResync() {
   if (_driver) _driver->skipInitialResync();
 }
 
+bool FreeInkDisplay::restoreVisibleFrame() {
+  if (!_driver || !frameBuffer) return false;
+  cancelGrayscalePass();
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  const bool invert = _inverted;
+  if (invert) invertBytes(frameBuffer, bufferSize);
+  const bool restored = _driver->restoreVisibleFrame(_bus, frameBuffer);
+  if (invert) invertBytes(frameBuffer, bufferSize);
+  if (!restored) return false;
+  _inversionDirty = false;
+  _shadowValid = false;
+  return true;
+}
+
 void FreeInkDisplay::setGlassFrame(const uint8_t* bwBuffer) {
   if (_driver && bwBuffer) _driver->setGlassFrame(_bus, bwBuffer, _inverted);
 }

@@ -317,15 +317,24 @@ bool InputManager::prepareForDeepSleep() {
 #if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C
   if (const auto& t = BoardConfig::ACTIVE.touch;
       t.controller == BoardConfig::TouchController::Tma525c && t.i2cAddress != 0) {
-    // Stock FUN_4200c730: SET_POWER(SLEEP) to command register 0x0005, wait
-    // for the response, then pull RST/INT/GPIO12 down. deepSleep() floats the
-    // digital pad config, so the pulldowns are set in the RTC domain.
-    static const uint8_t sleepCmd[] = {0x05, 0x00, 0x01, 0x08};
-    Wire.beginTransmission(t.i2cAddress);
-    Wire.write(sleepCmd, sizeof(sleepCmd));
-    const bool ok = Wire.endTransmission() == 0;
-    uint8_t buf[16];
-    if (ok && piccoWaitInt(t.irq, 500)) piccoReadReport(t.i2cAddress, buf, sizeof(buf));
+    bool ok = false;
+#if FREEINK_TOUCH_FT5X06
+    if (piccoUseFt6336) {
+      // Stock FT6336U hibernate command: write 0x03 to power-mode register 0xA5.
+      ok = ft5x06WriteReg(0xA5, 0x03);
+    } else
+#endif
+    {
+      // Stock FUN_4200c730: SET_POWER(SLEEP) to command register 0x0005, wait
+      // for the response, then pull RST/INT/GPIO12 down. deepSleep() floats the
+      // digital pad config, so the pulldowns are set in the RTC domain.
+      static const uint8_t sleepCmd[] = {0x05, 0x00, 0x01, 0x08};
+      Wire.beginTransmission(t.i2cAddress);
+      Wire.write(sleepCmd, sizeof(sleepCmd));
+      ok = Wire.endTransmission() == 0;
+      uint8_t buf[16];
+      if (ok && piccoWaitInt(t.irq, 500)) piccoReadReport(t.i2cAddress, buf, sizeof(buf));
+    }
     if (t.irq >= 0) detachInterrupt(t.irq);
     for (const int8_t pin : {t.reset, t.irq, int8_t(12)}) {
       if (pin < 0) continue;
@@ -993,7 +1002,9 @@ bool InputManager::supportsMultiTouch() const {
 #if FREEINK_CAP_TOUCH
   if (!touchDataEnabled) return false;
 #if FREEINK_TOUCH_TMA525C
-  if (BoardConfig::ACTIVE.touch.controller == BoardConfig::TouchController::Tma525c) return piccoMaxContacts >= 2;
+  if (BoardConfig::ACTIVE.touch.controller == BoardConfig::TouchController::Tma525c) {
+    return !piccoUseFt6336 && piccoMaxContacts >= 2;
+  }
 #endif
   if (BoardConfig::isMetalioEInk4Plus()) return true;  // FT6336U, two contacts
   const auto controller = BoardConfig::ACTIVE.touch.controller;
@@ -1055,7 +1066,7 @@ void InputManager::normalizeTouchPoint(const uint16_t x, const uint16_t y, float
 // and drag origin always use the first sample.
 void InputManager::normalizeTapPoint(float& nx, float& ny) const {
 #if FREEINK_TOUCH_TMA525C && FREEINK_DEVICE_PICCO
-  const auto& tap = piccoTap.valid ? piccoTap : touchDownPoint;
+  const auto& tap = (!piccoUseFt6336 && piccoTap.valid) ? piccoTap : touchDownPoint;
 #else
   const auto& tap = touchDownPoint;
 #endif
@@ -1927,7 +1938,10 @@ uint16_t InputManager::mapTouchAxis(uint16_t raw, const uint16_t rawMin, const u
 #if FREEINK_TOUCH_FT5X06 || FREEINK_TOUCH_CST816S  // the register helpers serve both
 bool InputManager::ft5x06WriteReg(const uint8_t reg, const uint8_t value) {
   const freeink::I2cBusLock busLock;
-  const uint8_t addr = BoardConfig::ACTIVE.touch.i2cAddress;
+  uint8_t addr = BoardConfig::ACTIVE.touch.i2cAddress;
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::Picco && piccoUseFt6336) addr = 0x2E;
+#endif
   Wire.beginTransmission(addr);
   Wire.write(reg);
   Wire.write(value);
@@ -1936,7 +1950,10 @@ bool InputManager::ft5x06WriteReg(const uint8_t reg, const uint8_t value) {
 
 bool InputManager::ft5x06ReadReg(const uint8_t reg, uint8_t* buf, const uint8_t len) {
   const freeink::I2cBusLock busLock;
-  const uint8_t addr = BoardConfig::ACTIVE.touch.i2cAddress;
+  uint8_t addr = BoardConfig::ACTIVE.touch.i2cAddress;
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_TMA525C
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::Picco && piccoUseFt6336) addr = 0x2E;
+#endif
   Wire.beginTransmission(addr);
   Wire.write(reg);
   if (Wire.endTransmission(false) != 0) return false;
@@ -2795,11 +2812,35 @@ int piccoInitialDistance(bool write) {
 }  // namespace
 
 void InputManager::beginTma525c() {
+  piccoUseFt6336 = false;
   const auto caps = probeTma525c();
   touchDataEnabled = (caps & TMA525C_PRESENT) != 0;
 #if FREEINK_DEVICE_PICCO
   piccoTap = {};
   piccoRefining = false;
+  if (!touchDataEnabled) {
+#if FREEINK_TOUCH_FT5X06
+    // Newer retail BOOX Picco units ship a FocalTech FT6336U at I2C 0x2E on the
+    // same shared bus/RST/INT pins. By the time probeTma525c() finishes its 3
+    // attempts, >300 ms have elapsed since the GPIO10 reset so FT6336U is ready.
+    piccoUseFt6336 = true;
+    uint8_t ftId[6] = {};
+    bool ftOk = false;
+    for (int attempt = 0; attempt < 6 && !ftOk; ++attempt) {
+      if (attempt) delay(50);
+      const bool wrMode = ft5x06WriteReg(0x00, 0x00);
+      const bool rdId = wrMode && ft5x06ReadReg(0xA3, ftId, sizeof(ftId));
+      const bool wrIrq = rdId && ft5x06WriteReg(0xA4, 0x00);
+      ftOk = wrMode && rdId && wrIrq;
+    }
+    if (ftOk) {
+      touchDataEnabled = true;
+      LOG_INF("INPUT", "Picco FT6336U touch initialized at 0x2E (id=0x%02X fw=0x%02X)", ftId[0], ftId[3]);
+      return;
+    }
+    piccoUseFt6336 = false;
+#endif
+  }
   if (!(caps & TMA525C_TAP_REFINEMENT) || piccoInitialDistance(false /*READ*/) != PICCO_INITIAL_DISTANCE) return;
   piccoRefining = piccoInitialDistance(true /*WRITE*/) == PICCO_REFINED_DISTANCE &&
                   piccoInitialDistance(false /*READ*/) == PICCO_REFINED_DISTANCE;
@@ -2816,6 +2857,12 @@ InputManager::Tma525cCaps InputManager::probeTma525c() {
   const auto& t = BoardConfig::ACTIVE.touch;
   if (t.sda < 0 || t.scl < 0 || t.i2cAddress == 0) return TMA525C_NONE;
 
+#if FREEINK_DEVICE_PICCO
+  // Release any RTC-domain pulldowns set by sleepTouch() before driving RST/INT.
+  for (const int8_t pin : {t.reset, t.irq, int8_t(12)}) {
+    if (pin >= 0) rtc_gpio_deinit(static_cast<gpio_num_t>(pin));
+  }
+#endif
   if (t.irq >= 0) pinMode(t.irq, INPUT_PULLUP);  // active-low data-ready
 
   Wire.begin(t.sda, t.scl, 400000);
@@ -2933,6 +2980,12 @@ InputManager::Tma525cCaps InputManager::probeTma525c() {
 
 bool InputManager::pollTma525c(const unsigned long now) {
   if (!touchDataEnabled) return false;
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_FT5X06
+  if (piccoUseFt6336) {
+    pollFt5x06(now);
+    return false;
+  }
+#endif
   const auto& t = BoardConfig::ACTIVE.touch;
 
   // INT low = report pending. Release comes from the lift-off record; the

@@ -16,6 +16,8 @@
 #include <BoardConfig.h>  // device flags (sizes the framebuffer for the largest panel)
 #include <SPI.h>
 
+#include <atomic>
+
 #include "../src/bus/EpdBus.h"
 #include "GrayscaleCapabilities.h"
 
@@ -279,8 +281,11 @@ class FreeInkDisplay {
   void finishDisplayAsync();
 
   // True while a deferred refresh is in flight (any of the async/trigger entry
-  // points until the finish/wait is consumed).
-  bool isRefreshPending() const { return _refreshPending; }
+  // points until the finish/wait is consumed). Safe to read from a task that is
+  // not the one driving the display, without the host's display lock: the answer
+  // may be stale by the time it acts, so use it only to skip work the next
+  // display call does anyway (a host's early power-on for a page turn).
+  bool isRefreshPending() const { return _refreshPending.load(std::memory_order_acquire); }
 
   // Returns true (X4 only) when the controller's RED RAM holds the last-displayed
   // BW frame, i.e. a fast differential can diff against it. Always false on X3.
@@ -506,7 +511,8 @@ class FreeInkDisplay {
   bool _grayPassFailed = false;
   void cancelGrayscalePass();
   bool acceptGrayscaleRows(unsigned plane, const uint8_t* data, uint16_t y, uint16_t rows);
-  bool _refreshPending = false;
+  // Atomic: isRefreshPending() is read from other tasks (above); the display's own task writes it.
+  std::atomic<bool> _refreshPending{false};
   uint8_t* _asyncShadow = nullptr;
   bool _shadowValid = false;
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE

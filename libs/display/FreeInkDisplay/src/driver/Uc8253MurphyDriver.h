@@ -15,14 +15,21 @@
 // refresh is differential: previous frame -> DTM1 (old), new frame -> DTM2 (new),
 // so unchanged pixels take WW/BB and changed pixels take the quick BW/WB transition
 // kicks. FAST ghosts over time, and the host decides when to ask for a full refresh; a config can
-// set ghostClearInterval to have the driver promote one instead. Without a previous frame (single-buffer
-// builds) the fast path falls back to both-planes-new (WW/BB only).
+// set ghostClearInterval to have the driver promote one instead. The driver keeps a copy of the frame it last put
+// on the glass for the old plane, so FAST works the same with one framebuffer and with two.
 //
 // Gray, with -DFREEINK_MURPHY_GRAY: the host draws gray pixels black in the B/W
 // page, then one short nudge lifts them (see lut/Uc8253MurphyLuts.h). A later FAST
 // would rest any such pixel the planes call unchanged and leave it gray, so the
 // driver remembers them and marks them as changed in the old plane, which gives
 // them the full drive. That costs no extra refresh.
+//
+// One-pass text, with a text bank: while the host has setReaderRefresh() on, an Overlay pass reports a combined
+// base. beginGrayscale() then keeps the page, and displayGray() puts it up together with its gray in one refresh.
+// Each pixel takes one of four drives: rest, to white, to black or gray. A pixel that stays white or black rests,
+// which is less drive than FAST gives it. There is one gray, so a page whose host asks for full tone keeps the two
+// passes, and so do a clean refresh and a page with no record of what it replaces. A page whose gray pass never
+// comes goes up as a FAST in cleanupGrayscaleBuffers().
 //
 // Selection: linked only when -DFREEINK_DRIVER_UC8253_MURPHY (Murphy board env).
 
@@ -56,6 +63,7 @@ struct Uc8253MurphyConfig {
   Uc8253MurphyLutLens lens;    // per-register LUT byte counts
   uint8_t ghostClearInterval;  // promote FAST -> full every N refreshes, 0 for never
   Uc8253MurphyLutBank gray = {};  // overlay nudge; a board without one shows no gray
+  Uc8253MurphyLutBank text = {};  // one-pass text; needs the gray bank too
 };
 
 const Uc8253MurphyConfig& uc8253MurphyDefaultConfig();
@@ -74,14 +82,20 @@ class Uc8253MurphyDriver : public PanelDriver {
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
     if (mode != GrayscaleMode::Overlay || !_cfg.gray.vcom) return {};
-    return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Separate, false, false, false};
+    const auto base = onePassText() ? GrayscaleBase::Combined : GrayscaleBase::Separate;
+    return {GrayscaleEncoding::OverlayMasks, base, false, false, false};
   }
+  void beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) override;
   void copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) override;
   void copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) override;
   // Without a gray bank this does nothing. A host still running a gray pass arrives here with a
   // gray PLANE in `fb`, and the default pushes that as a B/W page, which reads as a near-black
   // screen. The B/W page before the pass is already on the panel, so it stays there.
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
+  void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
+
+  void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
+  void setOverlayFullTone(bool fullTone) override { _fullTone = fullTone; }
 
  private:
   void initController(EpdBus& bus);
@@ -89,7 +103,7 @@ class Uc8253MurphyDriver : public PanelDriver {
   void writePlane(EpdBus& bus, uint8_t command, const uint8_t* fb);  // rotates 416x240 fb -> 240x416 RAM
   void writeOldPlane(EpdBus& bus, const uint8_t* old, const uint8_t* fb);  // `old`, gray pixels marked changed
   void triggerRefresh(EpdBus& bus, bool turnOff);
-  uint8_t* grayPlane(uint8_t*& plane);
+  uint8_t* keptPlane(uint8_t*& plane);
 
   const Uc8253MurphyConfig& _cfg;
 
@@ -113,6 +127,21 @@ class Uc8253MurphyDriver : public PanelDriver {
   // One refresh has run since the last reset and the controller is still up, so a nudge can skip
   // the reset, and DTM1 and DTM2 have traded roles. See displayGray().
   bool _rolesTraded = false;
+
+  // The frame last put on the glass, gray counted as black. FAST diffs against it.
+  void noteShown(const uint8_t* fb);
+  uint8_t* _shown = nullptr;
+  bool _shownValid = false;
+
+  bool onePassText() const { return _readerRefresh && !_fullTone && _cfg.text.vcom && _cfg.gray.vcom; }
+  void displayOnePass(EpdBus& bus, bool turnOff);
+  bool _readerRefresh = false;
+  bool _fullTone = false;
+  // A page held back for its gray planes. The host draws those planes into the framebuffer that held the page, so
+  // displayGray() gets a mask and the page has to be a copy.
+  uint8_t* _page = nullptr;
+  bool _pageHeld = false;
+  bool _pageTurnOff = false;
 };
 
 PanelDriver& uc8253MurphyDriver();

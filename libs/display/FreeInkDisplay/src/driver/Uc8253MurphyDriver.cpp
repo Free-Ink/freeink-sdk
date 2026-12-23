@@ -38,6 +38,11 @@ constexpr uint16_t CTRL_W = 240;
 constexpr uint16_t CTRL_H = 416;
 constexpr uint16_t CTRL_WB = CTRL_W / 8;  // 30
 
+// The extra settle after the reset before each refresh. The UC8253c asks for a 50 us low pulse (p. 6) and more than
+// 1 ms before the first command (p. 44), and EpdBus::reset() holds 10 ms of each. begin() keeps its 200 ms; before
+// each refresh the same 200 ms came on top of the reset's own 30.
+constexpr uint16_t kRefreshResetSettleMs = 0;
+
 // What a pixel's bit in the old plane should say. A gray pixel is told it held the opposite of its
 // new value, so it counts as changed and takes the full drive to the new rail. Told the truth, a
 // pixel that stays white or black would rest and keep its gray.
@@ -75,6 +80,7 @@ const Uc8253MurphyConfig& uc8253MurphyDefaultConfig() {
       0,  // the host owns the cadence: promoting here overrode its refresh setting, and hid it
 #if FREEINK_MURPHY_GRAY
       {MURPHY_LUT_20_GRAY, MURPHY_LUT_21_GRAY, MURPHY_LUT_22_GRAY, MURPHY_LUT_23_GRAY, MURPHY_LUT_24_GRAY},
+      {MURPHY_LUT_20_TEXT, MURPHY_LUT_21_TEXT, MURPHY_LUT_22_TEXT, MURPHY_LUT_23_TEXT, MURPHY_LUT_24_TEXT},
 #endif
   };
   return cfg;
@@ -161,6 +167,8 @@ void Uc8253MurphyDriver::initController(EpdBus& bus) {
 void Uc8253MurphyDriver::begin(EpdBus& bus) {
   bus.reset(200);  // Murphy panel wants a long post-reset settle
   _isScreenOn = false;
+  _shownValid = false;  // whatever is on the glass, no refresh of ours put it there
+  _pageHeld = false;
   _fastRefreshCount = 0;
   _grayOnGlass = false;
   _rolesTraded = false;
@@ -168,17 +176,23 @@ void Uc8253MurphyDriver::begin(EpdBus& bus) {
 }
 
 void Uc8253MurphyDriver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  _pageHeld = false;  // a newer page replaces one still waiting for its planes
   // Manufacturer guidance: hardware-reset and re-initialise the controller before
   // every refresh. The UC8253 retains LUT/RAM state between refreshes, and reusing
   // it leaves pixels half-latched (the previous frame bleeds through / flashes
   // without settling). A fresh reset+init each time clears that residue.
-  bus.reset(200);
+  bus.reset(kRefreshResetSettleMs);
   _isScreenOn = false;
   initController(bus);
 
   // FAST (DU) ghosts over time. A board with a ghostClearInterval promotes to a full (GC) refresh
   // every that many refreshes. The default has none: the host decides when a page needs a clean one.
-  bool useFast = (mode == RefreshMode::Fast);
+  // FAST also needs the frame on the glass: with the new one in both planes the panel sees nothing to change, so
+  // the old screen stays up with the new one faint over it. The driver's own copy comes first. A host has no previous
+  // frame on a single-buffer build or with its second buffer lent out, and displayGrayscaleBase() shows a page
+  // without swapping the buffers, so the host's can be a page behind. With neither, only a full refresh draws a page.
+  const uint8_t* const shown = _shownValid ? _shown : prev;
+  bool useFast = mode == RefreshMode::Fast && shown != nullptr;
   if (useFast) {
     if (_cfg.ghostClearInterval != 0 && _fastRefreshCount >= _cfg.ghostClearInterval) {
       useFast = false;
@@ -196,8 +210,7 @@ void Uc8253MurphyDriver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* 
   // every pixel is fully driven to its target — clean, no half-flipped pixels.
   // FAST (DU) refresh is differential: old frame -> DTM1, new -> DTM2, so unchanged
   // pixels take WW/BB and changed pixels take the quick BW/WB transition kicks.
-  // Without a previous frame (single-buffer builds) fall back to both-planes-new.
-  const uint8_t* old = useFast && prev != nullptr ? prev : fb;
+  const uint8_t* old = useFast ? shown : fb;
   if (useFast && _grayOnGlass) {
     writeOldPlane(bus, old, fb);
   } else {
@@ -208,9 +221,63 @@ void Uc8253MurphyDriver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* 
   triggerRefresh(bus, turnOff);
   _grayOnGlass = false;  // both paths above drove every gray pixel to a rail
   _rolesTraded = !turnOff;
+  noteShown(fb);
 }
 
-uint8_t* Uc8253MurphyDriver::grayPlane(uint8_t*& plane) {
+void Uc8253MurphyDriver::noteShown(const uint8_t* fb) {
+  _shownValid = keptPlane(_shown) != nullptr;
+  if (_shownValid) memcpy(_shown, fb, static_cast<size_t>(_fbWb) * _fbH);
+}
+
+void Uc8253MurphyDriver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
+                                        bool turnOff) {
+  const bool promotes = _cfg.ghostClearInterval != 0 && _fastRefreshCount >= _cfg.ghostClearInterval;
+  if (!onePassText() || mode != GrayscaleMode::Overlay || fallback != RefreshMode::Fast || promotes || !_shownValid ||
+      !keptPlane(_page) || !keptPlane(_gray)) {
+    PanelDriver::beginGrayscale(bus, fb, mode, fallback, turnOff);
+    return;
+  }
+  memcpy(_page, fb, static_cast<size_t>(_fbWb) * _fbH);
+  _pageHeld = true;
+  _pageTurnOff = turnOff;
+}
+
+void Uc8253MurphyDriver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t*) {
+  if (_pageHeld) display(bus, _page, nullptr, RefreshMode::Fast, _pageTurnOff);
+}
+
+// Puts the held page up with its gray. The page is white, black, or black under a gray mask. DTM1 says rest or
+// gray, DTM2 says the pixel ends white or rests: (1,1) rests, (0,1) to white, (1,0) gray, (0,0) to black.
+void Uc8253MurphyDriver::displayOnePass(EpdBus& bus, bool turnOff) {
+  _pageHeld = false;
+  const size_t size = static_cast<size_t>(_fbWb) * _fbH;
+  for (size_t i = 0; i < size; i++) {
+    const uint8_t gray = static_cast<uint8_t>(_lsb[i] | _msb[i]);
+    const uint8_t white = _page[i];
+    const uint8_t black = static_cast<uint8_t>(~white & ~gray);
+    const uint8_t wasBlack = static_cast<uint8_t>(~_shown[i] & ~(_grayOnGlass ? _gray[i] : 0));
+    const uint8_t rests = static_cast<uint8_t>((white & _shown[i]) | (black & wasBlack));
+    _lsb[i] = static_cast<uint8_t>(rests | gray);
+    _msb[i] = static_cast<uint8_t>(white | (black & wasBlack));
+    _gray[i] = gray;
+  }
+
+  bus.reset(kRefreshResetSettleMs);  // see display(); a cold start also keeps DTM1 and DTM2 in their roles
+  _isScreenOn = false;
+  initController(bus);
+  loadLut(bus, _cfg.text);
+  writePlane(bus, CMD_DTM1, _lsb);
+  writePlane(bus, CMD_DTM2, _msb);
+  triggerRefresh(bus, turnOff);
+  _rolesTraded = !turnOff;
+  _fastRefreshCount++;
+  _grayOnGlass = true;  // the next FAST drives it away, and no nudge may lift it
+  uint8_t* const replaced = _shown;
+  _shown = _page;
+  _page = replaced;
+}
+
+uint8_t* Uc8253MurphyDriver::keptPlane(uint8_t*& plane) {
   if (!plane) {
     const size_t size = static_cast<size_t>(_fbWb) * _fbH;
     plane = static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM));
@@ -221,19 +288,27 @@ uint8_t* Uc8253MurphyDriver::grayPlane(uint8_t*& plane) {
 
 void Uc8253MurphyDriver::copyGrayscaleLsb(EpdBus&, const uint8_t* lsb) {
   _msbStaged = false;
-  _lsbStaged = _cfg.gray.vcom && lsb && grayPlane(_lsb);
+  _lsbStaged = _cfg.gray.vcom && lsb && keptPlane(_lsb);
   if (_lsbStaged) memcpy(_lsb, lsb, static_cast<size_t>(_fbWb) * _fbH);
 }
 
 void Uc8253MurphyDriver::copyGrayscaleMsb(EpdBus&, const uint8_t* msb) {
-  _msbStaged = _lsbStaged && msb && grayPlane(_msb);
+  _msbStaged = _lsbStaged && msb && keptPlane(_msb);
   if (_msbStaged) memcpy(_msb, msb, static_cast<size_t>(_fbWb) * _fbH);
 }
 
 void Uc8253MurphyDriver::displayGray(EpdBus& bus, const uint8_t*, bool turnOff, const unsigned char*, bool) {
   const bool staged = _lsbStaged && _msbStaged;
   _lsbStaged = _msbStaged = false;
-  if (!staged || _grayOnGlass || !grayPlane(_gray)) return;
+  if (_pageHeld) {
+    if (staged) {
+      displayOnePass(bus, turnOff);
+    } else {
+      display(bus, _page, nullptr, RefreshMode::Fast, turnOff);
+    }
+    return;
+  }
+  if (!staged || _grayOnGlass || !keptPlane(_gray)) return;
 
   // The reset and init are most of the delay between the B/W page and its gray, and they can go
   // when the controller is still up from that page. Every byte a stale controller could reuse is
@@ -243,7 +318,7 @@ void Uc8253MurphyDriver::displayGray(EpdBus& bus, const uint8_t*, bool turnOff, 
   const bool warm = _rolesTraded;
   _rolesTraded = false;
   if (!warm) {
-    bus.reset(200);  // see display()
+    bus.reset(kRefreshResetSettleMs);  // see display()
     _isScreenOn = false;
     initController(bus);
   }

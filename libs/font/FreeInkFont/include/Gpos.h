@@ -13,7 +13,10 @@
 // style as the GSUB ligature reader (see Gsub.h).
 // Only features referenced by the `latn` script's DefaultLangSys are active;
 // `DFLT`'s DefaultLangSys is the fallback — same selection policy as Gsub.h,
-// and for the same reason: this API has no language input.
+// and for the same reason: this API has no language input. The kern
+// feature's lookups apply as a shaper applies them: each once, in LookupList
+// order, the first subtable that matches the pair in each, their adjustments
+// added.
 //
 // Only the FIRST value record's X-advance adjustment is returned (how much
 // the left glyph's advance changes before drawing the right glyph) — that is

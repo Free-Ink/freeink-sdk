@@ -55,6 +55,55 @@ StyleSet defaultListRowStyles() {
   return styles;
 }
 
+ListSectionBlock measureListSectionBlock(const ListItem& item, const ListProps& props, const uint16_t index,
+                                         const int16_t headerH, const int16_t headerLh, const int16_t rowGap,
+                                         const bool first) {
+  ListSectionBlock block;
+  block.heading = item.sectionHeading != nullptr && item.sectionHeading[0] != '\0';
+  if (props.sectionSubheadings && !props.rowProvider) {
+    const char* line = props.sectionSubheadings[index - props.itemsWindowFirst];
+    if (line && line[0] != '\0') block.subheading = line;
+  }
+  if (!first)
+    block.pad = block.heading ? props.sectionGap : (block.subheading ? static_cast<int16_t>(props.sectionGap / 2) : 0);
+  int height = block.pad;
+  if (block.heading) height += headerH + rowGap;
+  if (block.subheading) height += headerLh + rowGap;
+  block.height = static_cast<int16_t>(height);
+  return block;
+}
+
+int16_t drawListSectionBlock(DrawTarget& target, const ListItem& item, const ListProps& props,
+                             const ListSectionBlock& block, const Rect rowArea, const int16_t sidePad,
+                             const int16_t headerH, const int16_t headerLh, const int16_t rowGap, int16_t cursorY,
+                             int16_t& headingBottom) {
+  if (block.pad && (block.heading || block.subheading)) cursorY = static_cast<int16_t>(cursorY + block.pad);
+  const int16_t lineX = static_cast<int16_t>(rowArea.x + sidePad);
+  const int16_t lineW = static_cast<int16_t>(rowArea.width - sidePad * 2);
+  if (block.heading) {
+    const Rect headerRow{lineX, cursorY, lineW, headerLh};
+    target.text(headerRow, item.sectionHeading, props.headerText);
+    if (props.headerUnderline)
+      target.fill(Rect{lineX, static_cast<int16_t>(cursorY + headerLh + 2), lineW, 1},
+                  Paint::solid(props.headerText.color));
+    cursorY = static_cast<int16_t>(cursorY + headerH + rowGap);
+  }
+  headingBottom = cursorY;
+  if (block.subheading) {
+    target.text(Rect{lineX, cursorY, lineW, headerLh}, block.subheading, props.headerText);
+    cursorY = static_cast<int16_t>(cursorY + headerLh + rowGap);
+  }
+  return cursorY;
+}
+
+Rect listSectionHeadingHit(const ListSectionBlock& block, const Rect rowArea, const int16_t top,
+                           const int16_t headingBottom) {
+  if (!block.heading) return Rect{};
+  const int16_t bottom = headingBottom < rowArea.bottom() ? headingBottom : rowArea.bottom();
+  if (bottom <= top) return Rect{};
+  return Rect{rowArea.x, top, rowArea.width, static_cast<int16_t>(bottom - top)};
+}
+
 StyleSet defaultKeyStyles() {
   StyleSet styles = defaultButtonStyles();
   const auto addOutline = [](BoxStyle& style) {

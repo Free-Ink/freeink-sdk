@@ -11,6 +11,10 @@ after partial output, premature EOF, zero-progress reads, short reads, 64-bit
 file sizes, file closure, uninitialized/open-failure paths, watchdog subscription
 and time-budgeted yields during both ordinary transfers and partial writes.
 The timer rollover case checks unsigned elapsed-time arithmetic.
+`test_sdmmc_device` runs the production `SdmmcBlockDevice` over a fake ESP-IDF
+card: sixteen single-sector reads cost two card commands, a write drops the
+read-ahead window, and a failed read, single- or multi-sector, sets the
+read-error flag that `SDCardManager::begin()` classifies a mount failure by.
 
 For host sanitizers:
 

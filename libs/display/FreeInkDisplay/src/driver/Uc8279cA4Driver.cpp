@@ -53,6 +53,7 @@ PanelGeometry Uc8279cA4Driver::geometry() const {
 }
 
 void Uc8279cA4Driver::hardwareReset(EpdBus& bus) {
+  settlePower(bus);
   // Refreshes leave the rails up: discharge them before reset.
   if (_screenOn) {
     bus.cmd(CMD_POWER_OFF);
@@ -101,7 +102,34 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
   _grayControllerMode = session != Session::Bw;
 }
 
+void Uc8279cA4Driver::preparePowerOn(EpdBus& bus) {
+  if (_screenOn || _powerSettling) return;
+  bus.cmd(CMD_POWER_ON);
+  _powerCommandMs = millis();
+  _powerSettling = true;
+  _screenOn = true;
+}
+
+void Uc8279cA4Driver::settlePower(EpdBus& bus) {
+  if (!_powerSettling) return;
+  _powerSettling = false;
+  // Give BUSY a short window to assert after CMD_POWER_ON. If asserted, wait
+  // for release; if never asserted (already finished or floating BUSY input),
+  // bound the remaining wait to the bench power-on ceiling (60 ms).
+  bool busy = bus.isBusy();
+  while (!busy && millis() - _powerCommandMs < 10) {
+    delay(1);
+    busy = bus.isBusy();
+  }
+  if (busy) {
+    bus.waitActiveLow(" A4 power-on", POWER_GUARD_MS, POWER_TIMEOUT_MS);
+  } else {
+    while (millis() - _powerCommandMs < 60) delay(1);
+  }
+}
+
 void Uc8279cA4Driver::ensurePowerOn(EpdBus& bus) {
+  settlePower(bus);
   if (_screenOn) return;
   bus.cmd(CMD_POWER_ON);
   bus.waitActiveLow(" A4 power-on", POWER_GUARD_MS, POWER_TIMEOUT_MS);
@@ -186,6 +214,7 @@ void Uc8279cA4Driver::loadGrayLut(EpdBus& bus) {
 }
 
 void Uc8279cA4Driver::writeFrame(EpdBus& bus, const uint8_t command, const uint8_t* fb, const bool invert) {
+  settlePower(bus);
   uint8_t white[96];
   memset(white, 0xff, sizeof(white));
   uint8_t rowBuf[96];
@@ -205,6 +234,7 @@ void Uc8279cA4Driver::writeFrame(EpdBus& bus, const uint8_t command, const uint8
 }
 
 void Uc8279cA4Driver::fillControllerRam(EpdBus& bus, const uint8_t command, const uint8_t fill) {
+  settlePower(bus);
   bus.fillPlane(command, fill, CONTROLLER_HEIGHT, _widthBytes);
 }
 
@@ -416,6 +446,9 @@ void Uc8279cA4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, const Grays
   memcpy(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height);
   _basePending = true;
   _cleanupPage = fallback != RefreshMode::Fast;
+  // Overlap panel rail ramp-up with the caller's gray-plane rendering when
+  // resuming from idle in an active Gray3 session.
+  if (_gray3Session && !_screenOn) preparePowerOn(bus);
 }
 
 void Uc8279cA4Driver::writeGrayscalePlaneStrip(EpdBus& bus, const GrayPlane plane, const uint8_t* rows,
@@ -754,13 +787,14 @@ void Uc8279cA4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
 // whenever they are otherwise idle.
 void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
   constexpr unsigned long IDLE_POWER_OFF_MS = 500;
-  if (!_screenOn || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
+  if (!_screenOn || _powerSettling || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
   bus.cmd(CMD_POWER_OFF);
   bus.waitActiveLow(" A4 power-off", POWER_GUARD_MS, POWER_TIMEOUT_MS);
   _screenOn = false;
 }
 
 void Uc8279cA4Driver::deepSleep(EpdBus& bus) {
+  settlePower(bus);
   if (_screenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitActiveLow(" A4 power-off", POWER_GUARD_MS, POWER_TIMEOUT_MS);

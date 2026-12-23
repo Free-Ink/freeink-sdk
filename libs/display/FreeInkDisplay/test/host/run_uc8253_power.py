@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory(prefix="uc8253_power-test-") as directory:
 #define HIGH 1
 #define PROGMEM
 #define log_e(...) std::fprintf(stderr, __VA_ARGS__)
-inline unsigned long millis() { static unsigned long t; return ++t; }
+inline unsigned long& fakeMillisRef() { static unsigned long t = 0; return t; }
+inline unsigned long millis() { return ++fakeMillisRef(); }
 inline void delay(unsigned long) {}
 inline int digitalRead(int) { return 0; }
 ''')
@@ -46,8 +47,8 @@ class EpdBus {
   uint8_t command=0;
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters;
-  unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0;
-  void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; }
+  unsigned powerOns=0, powerOffs=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0;
+  void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 2) ++powerOffs; if(c == 0x12) ++refreshes; }
   void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); data(a); data(b); }
   void data(uint8_t) {}
   void data(const uint8_t* p, size_t n) {
@@ -125,7 +126,27 @@ int main() {
  const auto before = bus.refreshes;
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
  assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
- std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
+ // Idle POF after 1.5 s static display; wake stays on Fast without Half promotion.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ const auto pofBefore = bus.powerOffs;
+ const auto ponBefore = bus.powerOns;
+ d.controllerIdle(bus);
+ assert(bus.powerOffs == pofBefore);
+ fakeMillisRef() += 1500;
+ d.controllerIdle(bus);
+ assert(bus.powerOffs == pofBefore + 1);
+ d.controllerIdle(bus);
+ assert(bus.powerOffs == pofBefore + 1);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bus.powerOns == ponBefore + 1);
+ const auto fastVcom = freeink::uc8253X3DefaultConfig().fast.vcom;
+ assert(bus.lastBank == std::vector<uint8_t>(fastVcom, fastVcom + 42));
+ // Explicit turnOff still promotes the next wake to Half.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, true);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ const auto halfVcom = freeink::uc8253X3DefaultConfig().half.vcom;
+ assert(bus.lastBank == std::vector<uint8_t>(halfVcom, halfVcom + 42));
+ std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power, idle POF and Direct grayscale\\n";
 }
 """)
     exe = root / "test_uc8253_power"

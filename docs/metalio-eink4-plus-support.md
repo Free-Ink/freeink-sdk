@@ -22,7 +22,7 @@ where [Verification](#verification) says otherwise.
 | CX25601N charger, 0x6B | Charging state and USB-input presence (read only) |
 | PCF8563, 0x51 | Rtc |
 | SC7A20H, 0x19 | [Imu](metalio-accelerometer.md): XYZ acceleration; accelerometer only, no gyroscope |
-| Warm/cool frontlight | FrontlightManager: two 10-bit LEDC channels, full duty range and vendor warm/cool mix |
+| Warm/cool frontlight | FrontlightManager: two 10-bit LEDC channels, vendor 10% duty cap and warm/cool mix |
 | Motor on TCA9555 P0.3 | [HapticManager](haptics.md): three software PWM drive levels, pulses and patterns |
 
 Touch, RTC, haptics, IMU, frontlight, the battery gauge and SDMMC enable
@@ -243,11 +243,14 @@ the 0x1F bit was found by logging the registers across an unplug.
 
 ## Frontlight
 
-Two LEDC channels drive the warm and cool strings at the vendor's 20 kHz,
-10-bit PWM settings, over the full duty range. The percent slider follows the SDK's perceptual
-curve. At neutral warmth, 0% turns both strings off, 1% requests one PWM count
-per string, and 100% requests all 1023 counts per string. Moving toward warm
-or cool fades the opposite string. Minimum visible output and sustained
+Two LEDC channels drive the warm and cool strings with 25 kHz, 10-bit PWM.
+As in the vendor firmware, 100% is 10% of full duty (102 of 1023 counts):
+higher duty grays the display edges on some units. Each percent has its own
+duty: at neutral warmth, 0% turns both strings off, 1% requests two PWM counts
+per string (one count was reported to flicker in
+[crosspoint-reader#4874](https://github.com/crosspoint-reader/crosspoint-reader/issues/4874)),
+and 100% requests 102 counts per string.
+Moving toward warm or cool fades the opposite string. Minimum visible output and sustained
 full-brightness operation need hardware verification.
 `FREEINK_FRONTLIGHT_LS` is not supported here
 yet: the S31's LEDC has no RC_FAST source, and light sleep is not usable.

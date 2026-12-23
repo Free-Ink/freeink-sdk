@@ -643,6 +643,13 @@ void FrontlightManager::apply() {
     totalDuty = 1u + (n * n * (ceiling - 1u)) / (254u * 254u);
   } else if (!_useLevel) {
     totalDuty = perceptualDuty(_brightness, ceiling);
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+    // Give each percent its own duty under the 10% cap. Start at 2, because
+    // duty 1 can flicker (crosspoint-reader#4874).
+    if (BoardConfig::isMetalioEInk4Plus() && totalDuty > 0) {
+      totalDuty = std::max<uint32_t>(_brightness + 1u, totalDuty);
+    }
+#endif
   }
   // Boost-EN floor. On a light whose PWM gates a boost converter's EN pin, an
   // on-time under the boost's start-up window produces NO light, so the dim end

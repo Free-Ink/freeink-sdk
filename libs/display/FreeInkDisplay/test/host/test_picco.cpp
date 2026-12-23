@@ -417,7 +417,7 @@ static void expectNightGray2677(Ssd2677Driver& s) {
   const Bytes* gray = nullptr;
   for (const auto& w : display._bus.writes)
     if (w.command == 0x10) gray = &w.bytes;
-  assert(gray && *gray == Bytes(96000, 0xAA) && s._grayPending);  // (msb 1, lsb 0) per pixel
+  assert(gray && *gray == Bytes(96000, 0xAA) && s._grayHistory == Ssd2677Driver::GrayHistory::Overlay);
   std::memset(display.getFrameBuffer(), 0x00, 48000);  // logical black = wire white
   display._bus.clear();
   display.displayBuffer(FreeInkDisplay::FAST_REFRESH, false);
@@ -447,12 +447,47 @@ static void expectDarkGray2677(Ssd2677Driver& s) {
   assert(packed && (*packed)[0] == 0x55 && (*packed)[1] == 0xAA && (*packed)[2] == 0x00);
   s.displayGray(bus, base.data(), false, nullptr, false);
   // The whole gray region is still flagged for the next B/W frame.
-  assert(s._grayPending && s._lsb[0] == 0xFF);
+  assert(s._grayHistory == Ssd2677Driver::GrayHistory::Overlay && s._lsb[0] == 0xFF);
   s.display(bus, base.data(), nullptr, RefreshMode::Full, false);
 }
 
 // SE0400 reader pages: base and gray in one activation with the panel's text
 // table; leaving the reader drives the gray pixels to the next frame.
+static void expectSharedGrayPlane(Ssd2677Driver& s) {
+  EpdBus bus;
+  Bytes white(48000, 0xff), empty(48000, 0), gray(48000, 0);
+  gray[0] = 0xf0;
+  fakeHeapCapsFail = true;  // no more PSRAM after begin()
+  s.setReaderRefresh(true);
+  for (bool cancel : {true, false}) {
+    // The opening clean draws a B/W base followed by a separate overlay.
+    s.display(bus, white.data(), nullptr, RefreshMode::Half, false);
+    s.copyGrayscaleLsb(bus, empty.data());
+    assert(s._lsb == s._textAa.ink());
+    s.copyGrayscaleMsb(bus, gray.data());
+    s.displayGray(bus, gray.data(), true, nullptr, false);
+    assert(s._grayHistory == Ssd2677Driver::GrayHistory::Overlay);
+    s.beginGrayscale(bus, white.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    s.copyGrayscaleLsb(bus, empty.data());
+    s.copyGrayscaleMsb(bus, empty.data());
+    assert(s._lsb[0] == 0xf0);
+    if (cancel) {
+      bus.clear();
+      s.cleanupGrayscaleBuffers(bus, nullptr);
+      const Bytes* packed = nullptr;
+      for (const auto& w : bus.writes)
+        if (w.command == 0x10) packed = &w.bytes;
+      assert(packed && (*packed)[0] == 0x55 && (*packed)[1] == 0xff);
+    } else {
+      s.displayGray(bus, empty.data(), false, nullptr, false);
+      assert(!s._lsb && s.canUpdateGrayscaleWindow() && s._textAa.ink()[0] == 0);
+    }
+  }
+  fakeHeapCapsFail = false;
+  s.setReaderRefresh(false);
+  s.begin(bus);
+}
+
 static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   EpdBus bus;
   Bytes base(48000, 0xFF), lsb(48000, 0), msb(48000, 0), next(48000, 0xFF);
@@ -473,6 +508,7 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   bus.onRefreshWait = [&] {
     assert(bus.writes.back().command == 0x12);
     assert(s._textAa.onPanel() && !s._textAa.active());  // finish() ran during refresh
+    assert(s._old[0] == 0x1f && !s._lsb);
     waited = true;
   };
   s.displayGray(bus, base.data(), false, nullptr, false);
@@ -502,13 +538,21 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
     }
     assert(refreshes == 1);
     assert(packed && (*packed)[0] == 0xaa && (*packed)[1] == 0xa0 && (*packed)[2] == 0xaa);
-    assert((s._lsb[0] & 0x18) == 0x18 && s._old[0] == 0x1c);
+    assert(!s._lsb && (s._textAa.ink()[0] & s._old[0]) == 0x18 && s._old[0] == 0x1c);
     assert(s.displayGrayscaleWindow(bus, base.data(), 6, 0, 2, 1));
   }
   s.cleanupGrayscaleBuffers(bus, base.data());
   s.setReaderRefresh(false);
   bus.clear();
+  waited = false;
+  bus.onRefreshWait = [&] {
+    assert(bus.writes.back().command == 0x12);
+    assert(!memcmp(s._old, next.data(), next.size()));
+    waited = true;
+  };
   s.display(bus, next.data(), nullptr, RefreshMode::Fast, false);
+  assert(waited);
+  bus.onRefreshWait = {};
   packed = nullptr;
   for (const auto& w : bus.writes)
     if (w.command == 0x10) packed = &w.bytes;
@@ -517,12 +561,59 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   // The first frame after a book page keeps the reader waveform.
   for (const auto& w : bus.writes)
     if (w.command == 0x20) assert(w.bytes == Bytes(lut_picco_se0400_fast, lut_picco_se0400_fast + 535));
-  // A skipped pass still presents the page.
+  // A skipped pass still presents the staged page, diffed against the last
+  // completed page. Gray can cover either color in the incoming B/W base.
   s.setReaderRefresh(true);
+  base[0] = 0x07;
   s.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  s.copyGrayscaleLsb(bus, lsb.data());
+  s.copyGrayscaleMsb(bus, msb.data());
+  s.displayGray(bus, base.data(), false, nullptr, false);
+  assert(s._old[0] == 0x1f && s._textAa.base()[0] == 0x07);
+  next[0] = 0x08;  // black stays black, gray goes black/white, paper goes black
+  s.beginGrayscale(bus, next.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  s.copyGrayscaleLsb(bus, msb.data());
   bus.clear();
-  s.cleanupGrayscaleBuffers(bus, base.data());
-  assert(!s._textAa.active() && !bus.writes.empty());
+  s.cleanupGrayscaleBuffers(bus, nullptr);
+  packed = nullptr;
+  for (const auto& w : bus.writes)
+    if (w.command == 0x10) packed = &w.bytes;
+  assert(!s._textAa.active() && packed && (*packed)[0] == 0x02 && (*packed)[1] == 0x6a);
+  assert(!s._lsb && !memcmp(s._old, next.data(), next.size()));
+
+  // Compare every transition against the former explicit gray-mask path,
+  // including a window that removes gray across unaligned byte boundaries.
+  for (size_t i = 0; i < base.size(); ++i) {
+    base[i] = i;
+    lsb[i] = i >> 4;
+    msb[i] = i >> 8;
+    next[i] = i * 73 + 19;
+  }
+  s.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  s.copyGrayscaleLsb(bus, lsb.data());
+  s.copyGrayscaleMsb(bus, msb.data());
+  s.displayGray(bus, base.data(), false, nullptr, false);
+  assert(s.displayGrayscaleWindow(bus, base.data(), 3, 0, 786, 240));
+  assert(!s._lsb);
+  bus.clear();
+  s.display(bus, next.data(), nullptr, RefreshMode::Fast, false);
+  packed = nullptr;
+  for (const auto& w : bus.writes)
+    if (w.command == 0x10) packed = &w.bytes;
+  assert(packed && packed->size() == 96000);
+  for (size_t i = 0; i < base.size(); ++i) {
+    uint8_t gray = lsb[i] | msb[i];
+    if (i < 24000 && i % 100 < 99) {
+      const auto column = i % 100;
+      gray &= column == 0 ? 0xe0 : column == 98 ? 0x07 : 0;
+    }
+    const uint8_t old = (base[i] & ~gray) | (~next[i] & gray);
+    uint16_t expected = 0;
+    for (int bit = 7; bit >= 0; --bit)
+      expected = (expected << 2) | (((old >> bit) & 1) << 1) | ((next[i] >> bit) & 1);
+    assert((*packed)[2 * i] == (expected >> 8) && (*packed)[2 * i + 1] == (expected & 0xff));
+  }
+  base[0] = 0x1f;
 
   // BUSY can finish during bookkeeping; an observed pulse needs no second wait.
   s.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
@@ -551,13 +642,30 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   };
   s.displayGray(bus, base.data(), false, nullptr, false);
   assert(!busy && s._needsPowerOn);
-  assert(!s._textAa.onPanel() && !s._grayPending && s._needsInitialFull && s._glassUnknown);
+  assert(!s._textAa.onPanel() && s._grayHistory == Ssd2677Driver::GrayHistory::None);
+  assert(s._needsInitialFull && s._glassUnknown);
   bus.onReset = {};
   bus.clear();
   s.display(bus, next.data(), nullptr, RefreshMode::Fast, false);
   refreshes = 0;
   for (const auto& w : bus.writes) refreshes += w.command == 0x12;
   assert(refreshes == 2 && !s._glassUnknown && !s._needsInitialFull);
+  // B/W leaves BUSY sampling and timeouts to the bus, as before the overlap.
+  bus.clear();
+  busyReads = 0;
+  bus.readBusy = [&] { ++busyReads; return true; };
+  bus.onReset = [] { assert(false && "B/W must not reset after the bus wait"); };
+  waited = false;
+  bus.onRefreshWait = [&] {
+    assert(!waited && bus.writes.back().command == 0x12);
+    assert(!memcmp(s._old, base.data(), base.size()));
+    waited = true;
+  };
+  s.display(bus, base.data(), nullptr, RefreshMode::Fast, false);
+  assert(waited && busyReads == 0 && bus.writes.back().command == 0x02);
+  assert(!s._glassUnknown && !s._needsInitialFull && s._needsPowerOn);
+  bus.onReset = {};
+  bus.onRefreshWait = {};
   bus.readBusy = {};
   s.setReaderRefresh(false);
 }
@@ -679,6 +787,8 @@ int main(int argc, char** argv) {
     expectPackedPairs(s);
     assert(lastRegister(bus, 0x00) == 0x27 && lastRegister(bus, 0xE9) == 0x01);
     if (argc > 2 && !strcmp(argv[2], "textaa")) {
+      assert(fakeLargestHeapCapsRequest == 13 * 48000);
+      expectSharedGrayPlane(s);
       expectOnePassTextAa2677(s);
       std::printf("Picco se0400: one-pass text AA passed\n");
       return 0;
@@ -818,6 +928,7 @@ int main(int argc, char** argv) {
     Bytes imageLsb(48000, 0x55), imageMsb(48000, 0x33);
     bus.clear();
     s.beginGrayscale(bus, white.data(), GrayscaleMode::Absolute, RefreshMode::Half, false);
+    assert(s._lsb && (!s._textAa.ready() || s._lsb == s._textAa.ink()));
     s.copyGrayscaleLsb(bus, imageLsb.data());
     s.copyGrayscaleMsb(bus, imageMsb.data());
     assert(bus.writes.empty());
@@ -939,7 +1050,7 @@ int main(int argc, char** argv) {
       if (w.command == 0x10) assert(w.bytes == Bytes(96000, 0xB9));
       activations += w.command == 0x12;
     }
-    assert(activations == 1 && !s._grayPending);
+    assert(activations == 1 && s._grayHistory == Ssd2677Driver::GrayHistory::None);
     s.deepSleep(bus);
     assert(lastRegister(bus, 0x07) == 0xA5);
     Ssd2677Driver noHistory;

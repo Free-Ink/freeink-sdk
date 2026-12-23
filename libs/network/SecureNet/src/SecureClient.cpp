@@ -41,9 +41,14 @@ std::atomic<SecureClient*> recordReservationOwner{nullptr};
 constexpr int kFullRecordCapacity = (1 << 14) + 256 + 64;
 #endif
 
-// Bridge wolfSSL's I/O to the underlying WiFiClient transport.
+// Bridge wolfSSL's I/O to the underlying TCP transport.
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+using TcpTransport = Client;
+#else
+using TcpTransport = WiFiClient;
+#endif
 int wcSend(WOLFSSL* /*ssl*/, char* buf, int sz, void* ctx) {
-  auto* t = static_cast<WiFiClient*>(ctx);
+  auto* t = static_cast<TcpTransport*>(ctx);
   const int n = t->write(reinterpret_cast<const uint8_t*>(buf), sz);
   if (n <= 0) {
     // A dead transport must surface as CONN_CLOSE: mapping it to WANT_WRITE
@@ -54,7 +59,7 @@ int wcSend(WOLFSSL* /*ssl*/, char* buf, int sz, void* ctx) {
   return n;
 }
 int wcRecv(WOLFSSL* /*ssl*/, char* buf, int sz, void* ctx) {
-  auto* t = static_cast<WiFiClient*>(ctx);
+  auto* t = static_cast<TcpTransport*>(ctx);
   if (!t->connected() && t->available() == 0) return WOLFSSL_CBIO_ERR_CONN_CLOSE;
   if (t->available() == 0) return WOLFSSL_CBIO_ERR_WANT_READ;
   const int n = t->read(reinterpret_cast<uint8_t*>(buf), sz);
@@ -85,22 +90,25 @@ int SecureClient::connectWithMethod(const char* host, uint16_t port, void* metho
   stop();
   const uint32_t timeoutMs = getTimeout();
   if (abortRequested()) return 0;
-  _transport.setConnectionTimeout(timeoutMs);
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+  if (!_externalTransport)
+#endif
+    _transport.setConnectionTimeout(timeoutMs);
   _tcpConnected = false;
-  if (!_transport.connect(host, port)) {
+  if (!transport().connect(host, port)) {
     if (Serial) Serial.printf("[SecureClient] TCP connect failed (%s): %s:%u\n", label, host, port);
     return 0;
   }
   _tcpConnected = true;
   if (abortRequested()) {
-    _transport.stop();
+    transport().stop();
     return 0;
   }
 
   auto* ctx = wolfSSL_CTX_new(static_cast<WOLFSSL_METHOD*>(method));
   if (!ctx) {
     if (Serial) Serial.printf("[SecureClient] CTX alloc failed (%s), free heap %u\n", label, (unsigned)ESP.getFreeHeap());
-    _transport.stop();
+    transport().stop();
     return 0;
   }
   _ctx = ctx;
@@ -108,8 +116,18 @@ int SecureClient::connectWithMethod(const char* host, uint16_t port, void* metho
   if (_insecure) {
     wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_NONE, nullptr);
   } else if (_rootCA) {
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+    const int loaded = wolfSSL_CTX_load_verify_buffer(ctx, reinterpret_cast<const unsigned char*>(_rootCA),
+                                                      strlen(_rootCA), WOLFSSL_FILETYPE_PEM);
+    if (_externalTransport && loaded != WOLFSSL_SUCCESS) {
+      stop();
+      return 0;
+    }
+    if (_externalTransport) wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER, nullptr);
+#else
     wolfSSL_CTX_load_verify_buffer(ctx, reinterpret_cast<const unsigned char*>(_rootCA),
                                    strlen(_rootCA), WOLFSSL_FILETYPE_PEM);
+#endif
   }
   wolfSSL_SetIORecv(ctx, wcRecv);
   wolfSSL_SetIOSend(ctx, wcSend);
@@ -121,11 +139,20 @@ int SecureClient::connectWithMethod(const char* host, uint16_t port, void* metho
     return 0;
   }
   _ssl = ssl;
-  wolfSSL_SetIOReadCtx(ssl, &_transport);
-  wolfSSL_SetIOWriteCtx(ssl, &_transport);
-  wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, host, strlen(host));
+  wolfSSL_SetIOReadCtx(ssl, &transport());
+  wolfSSL_SetIOWriteCtx(ssl, &transport());
   // Chain verification alone accepts any certificate under the pinned root.
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+  const int sni = wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, host, strlen(host));
+  const int domain = _insecure ? WOLFSSL_SUCCESS : wolfSSL_check_domain_name(ssl, host);
+  if (_externalTransport && (sni != WOLFSSL_SUCCESS || domain != WOLFSSL_SUCCESS)) {
+    stop();
+    return 0;
+  }
+#else
+  wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, host, strlen(host));
   if (!_insecure) wolfSSL_check_domain_name(ssl, host);
+#endif
 #if defined(WOLFSSL_TLS13) && defined(HAVE_CURVE25519)
   // MEMFIX-PORT: pin the TLS 1.3 key_share to X25519. wolfSSL's default is a
   // P-256 share, generated with fast-math bignums that WOLFSSL_SMALL_STACK
@@ -166,7 +193,7 @@ int SecureClient::connectWithMethod(const char* host, uint16_t port, void* metho
     if (static_cast<int32_t>(millis() - deadline) >= 0) {
       if (Serial) {
         Serial.printf("[SecureClient] handshake timeout (%s): last err %d, transport %s, free heap %u\n", label, err,
-                      _transport.connected() ? "up" : "down", (unsigned)ESP.getFreeHeap());
+                      transport().connected() ? "up" : "down", (unsigned)ESP.getFreeHeap());
       }
       stop();
       return 0;
@@ -215,7 +242,12 @@ bool SecureClient::abortRequested() {
 int SecureClient::connect(const char* host, uint16_t port) {
   _aborted = false;
   stop();
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+  if (_externalTransport && (_insecure || !_rootCA)) return 0;
+  if (abortRequested() || (!_externalTransport && !hostResolves(host))) return 0;
+#else
   if (abortRequested() || !hostResolves(host)) return 0;
+#endif
   // Negotiate the highest mutually supported version rather than pinning TLS 1.3:
   // self-hosted / Let's Encrypt nginx often tops out at TLS 1.2, and a 1.3-only
   // client fails those handshakes outright. v23 still selects 1.3 when the peer
@@ -268,7 +300,7 @@ int SecureClient::read(uint8_t* buf, size_t size) {
 
 int SecureClient::available() {
   if (!_connected) return 0;
-  return wolfSSL_pending(static_cast<WOLFSSL*>(_ssl)) + _transport.available();
+  return wolfSSL_pending(static_cast<WOLFSSL*>(_ssl)) + transport().available();
 }
 
 void SecureClient::stop() {
@@ -279,11 +311,11 @@ void SecureClient::stop() {
   recordReservationOwner.compare_exchange_strong(expected, nullptr);
 #endif
   if (_ctx) { wolfSSL_CTX_free(static_cast<WOLFSSL_CTX*>(_ctx)); _ctx = nullptr; }
-  _transport.stop();
+  transport().stop();
   _connected = false;
 }
 
-uint8_t SecureClient::connected() { return _connected && _transport.connected(); }
+uint8_t SecureClient::connected() { return _connected && transport().connected(); }
 
 #else  // !FREEINK_NET_WOLFSSL — inert stub so the SDK builds without wolfSSL.
 
@@ -296,7 +328,7 @@ int SecureClient::connect(IPAddress ip, uint16_t port) { (void)ip; (void)port; r
 size_t SecureClient::write(const uint8_t* buf, size_t size) { (void)buf; (void)size; return 0; }
 int SecureClient::read(uint8_t* buf, size_t size) { (void)buf; (void)size; return -1; }
 int SecureClient::available() { return 0; }
-void SecureClient::stop() { _transport.stop(); _connected = false; }
+void SecureClient::stop() { transport().stop(); _connected = false; }
 uint8_t SecureClient::connected() { return 0; }
 
 #endif

@@ -44,6 +44,15 @@ class SecureClient : public Client {
   void setCACert(const char* rootCA);
   void setInsecure();  // skip peer verification (testing only)
 
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+  // The caller owns transport and must keep it alive until detached or this
+  // client is destroyed. connect() must enforce routing on every attempt.
+  void setTransport(Client* transport) {
+    stop();
+    _externalTransport = transport;
+  }
+#endif
+
   // Polled during connect(): between the TCP connect and the handshake, on
   // every handshake round-trip, and between the two handshake attempts. A
   // caller that drives its own input loop can use this both to cancel and to
@@ -95,7 +104,15 @@ class SecureClient : public Client {
   // a failure after connect() returns 0.
   bool abortRequested();
 
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+  Client& transport() { return _externalTransport ? *_externalTransport : _transport; }
+#else
+  WiFiClient& transport() { return _transport; }
+#endif
   WiFiClient _transport;
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+  Client* _externalTransport = nullptr;
+#endif
   AbortCallback _shouldAbort;
   bool _aborted = false;
   bool _tcpConnected = false;  // the last connectWithMethod() reached the handshake

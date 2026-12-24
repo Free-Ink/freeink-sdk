@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 
 #include "../lut/Ssd2677Luts.h"
@@ -234,11 +235,16 @@ void Ssd2677Driver::latchOtpWaveform(EpdBus& bus, uint8_t code) {
 void Ssd2677Driver::begin(EpdBus& bus) {
   initPanel(bus);
   const PanelGeometry g = geometry();
+  // End the previous loan before allocate() can replace the AA storage.
+  // Release any standalone fallback so the larger allocation can retry.
+  if (!_textAa.ready()) free(_lsb);
+  _lsb = nullptr;
   _textAa.allocate(true, g.widthBytes, g.height);
 
   _needsInitialFull = true;
   _glassUnknown = true;
-  _grayPending = _grayMaskReady = false;
+  _grayHistory = GrayHistory::None;
+  _grayMaskReady = false;
   // Retained old-plane: this panel takes old+new as one 2bpp burst, so the old
   // plane must exactly equal what is physically on the glass. The host can't
   // supply it — CrossPoint builds single-buffer (EINK_DISPLAY_SINGLE_BUFFER_MODE),
@@ -248,22 +254,31 @@ void Ssd2677Driver::begin(EpdBus& bus) {
   const uint32_t size = geometry().bufferSize;
   if (!_old) _old = static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (_old) memset(_old, 0xFF, size);
+  _textAa.setShownBase(_old);
 }
 
 void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   (void)prev;  // unused: single-buffer host passes null; we track our own old plane
-  _textAa.invalidate();
   _imageRetained = false;
+  const uint32_t size = geometry().bufferSize;
   // First paint after init clears the panel with the full waveform (stock forces
   // mode 0 on the first frame).
   if (_needsInitialFull) mode = RefreshMode::Full;
   // Gray pixels left by the last gray pass start opposite their target so the
   // differential waveform drives each of them.
-  if (_grayPending && _old && _lsb) {
-    for (uint32_t i = 0; i < geometry().bufferSize; ++i)
+  if (_grayHistory == GrayHistory::Text) {
+    // Text gray is white in the baseline and set in ink. For a black
+    // target it already starts white; for a white target clear that bit.
+    // Solid black is already zero, and white has no ink.
+    const auto* ink = _textAa.ink();
+    for (uint32_t i = 0; i < size; ++i)
+      _old[i] &= static_cast<uint8_t>(~(fb[i] & ink[i]));
+  } else if (_grayHistory == GrayHistory::Overlay && _old && _lsb) {
+    for (uint32_t i = 0; i < size; ++i)
       _old[i] = (_old[i] & ~_lsb[i]) | (~fb[i] & _lsb[i]);
   }
-  _grayPending = false;
+  _grayHistory = GrayHistory::None;
+  _textAa.invalidate();
   if (isSticky()) {
     // OTP waveforms: a full refresh sends old == new (every pixel driven to its
     // level) and powers off; a fast one diffs against the retained old plane
@@ -273,8 +288,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     const bool fast = mode == RefreshMode::Fast && _old != nullptr;
     latchOtpWaveform(bus, fast ? OTP_FAST_ROOM : OTP_FULL_ROOM);
     sendPacked(bus, fast ? _old : fb, fb);
-    refreshWith(bus, nullptr, !fast || turnOff);
-    if (_old) memcpy(_old, fb, geometry().bufferSize);
+    refreshWith(bus, nullptr, !fast || turnOff, fb);
     _needsInitialFull = false;
     return;
   }
@@ -291,7 +305,6 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   // BOOX presents book pages and UI screen redraws with mode 2 and powers off;
   // only small interaction updates (highlight moves) use mode 3 with the rails on.
   // A redraw changes over 1/8 of the frame.
-  const uint32_t size = geometry().bufferSize;
   if (_glassUnknown && _old) {
     // First paint after begin(): the glass holds whatever was shown before
     // (the sleep screen after a wake), not the white the old plane is seeded
@@ -328,8 +341,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   sendPacked(bus, _old, fb);
   const auto* fastLut = redraw ? lut_picco_se0400_fast : lut_picco_se0400_mode3;
   const bool keepPower = mode == RefreshMode::Fast && !redraw;
-  refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower);
-  if (_old) memcpy(_old, fb, size);  // new becomes old for the next frame
+  refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower, fb);
   _needsInitialFull = false;
 }
 
@@ -405,13 +417,21 @@ void Ssd2677Driver::startRefresh(EpdBus& bus, const unsigned char* lut) {
   bus.data(0x00);
 }
 
-void Ssd2677Driver::refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff) {
+void Ssd2677Driver::refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff, const uint8_t* bw) {
   startRefresh(bus, lut);
+  // Both planes are in controller RAM. Save the B/W frame while the panel drives.
+  if (bw && _old) memcpy(_old, bw, geometry().bufferSize);
   bus.waitRefreshComplete("refresh");
   if (turnOff) powerOffBetweenFrames(bus);
 }
 
 bool Ssd2677Driver::ensureLsb() {
+  // Image planes and the separate overlay's correction mask outlive the
+  // renderer's buffer. Neither coexists with a displayed text page.
+  if (_textAa.ready()) {
+    _lsb = _textAa.borrowIdleInk();
+    return _lsb != nullptr;
+  }
   if (!_lsb) _lsb = static_cast<uint8_t*>(heap_caps_malloc(geometry().bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   return _lsb != nullptr;
 }
@@ -441,7 +461,7 @@ void Ssd2677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode
   _textAa.invalidate();
   _absoluteGray = mode == GrayscaleMode::Absolute;
   if (_absoluteGray) {
-    _grayPending = false;
+    _grayHistory = GrayHistory::None;
     // The caller still has the B/W base here. On allocation failure display it
     // before the renderer reuses its framebuffer for the two image planes.
     if ((!isSticky() && !_old) || !ensureLsb()) display(bus, fb, nullptr, RefreshMode::Full, true);
@@ -521,12 +541,15 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     startRefresh(bus, text);
     const bool sawBusy = bus.isBusy();
     // Both planes are in controller RAM; update charge while the glass drives.
-    _textAa.finish(ssd2677LutDose(text, 1), ssd2677LutDose(text, 2), ssd2677LutDose(text, 3), ssd2677LutDose(text, 4));
+    _lsb = nullptr;  // finish() reclaims the ink plane, even if the refresh times out
+    _textAa.finish(ssd2677LutDose(text, 1), ssd2677LutDose(text, 2), ssd2677LutDose(text, 3),
+                   ssd2677LutDose(text, 4));
     // If BUSY already went active and cleared, there's no new edge to wait for.
     if (!sawBusy || bus.isBusy()) bus.waitRefreshComplete("refresh");
     if (bus.isBusy()) {
       _textAa.invalidate();
-      _grayPending = _grayMaskReady = false;
+      _grayHistory = GrayHistory::None;
+      _grayMaskReady = false;
       // Reset the timed-out controller before the next paint writes frame data.
       initPanel(bus);
       _needsInitialFull = _glassUnknown = true;
@@ -536,16 +559,10 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     // Stock reader pages power off. The Picco does not wait for it here.
     if (isSticky()) powerOffBetweenFrames(bus);
     else powerOffLater(bus);
-    // B/W history: the page's base, with its gray pixels flagged so the next
-    // B/W frame drives each of them to its target.
-    const uint32_t size = geometry().bufferSize;
-    if (_old) memcpy(_old, _textAa.base(), size);
-    if (_old && ensureLsb()) {
-      _textAa.writeGrayMask(_lsb);
-      _grayPending = true;
-    } else {
-      _needsInitialFull = true;
-    }
+    // finish() and beginWindow() maintain _old and ink together. Staging
+    // another page leaves both intact, even if the caller cancels it.
+    _grayHistory = _old ? GrayHistory::Text : GrayHistory::None;
+    if (!_old) _needsInitialFull = true;
     _grayMaskReady = false;
     _afterReader = true;  // the next B/W frame erases reading-depth ink
     return;
@@ -581,7 +598,7 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     return;
   }
   refreshWith(bus, lut_picco_se0400_gray, true);
-  _grayPending = _grayMaskReady;
+  _grayHistory = _grayMaskReady ? GrayHistory::Overlay : GrayHistory::None;
   _grayMaskReady = false;
   // Preserve the base outside the gray mask; masked pixels are driven on the next frame.
 }

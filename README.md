@@ -365,8 +365,8 @@ tight. Each defaults on when an included device needs it; force with `=0`/`=1`:
 | `FREEINK_CAP_TOUCH` | capacitive touch decoder (InputManager) | on if a device has touch |
 | `FREEINK_CAP_FRONTLIGHT` | PWM frontlight (FrontlightManager) | on if a device has a frontlight |
 | `FREEINK_CAP_COLOR` | color panel code | on for M5 |
-| `FREEINK_CAP_AUDIO` | audio output (AudioManager: ES8388/ES8311 codec + I2S WAV playback) | on for Murphy and M5 |
-| `FREEINK_CAP_MIC` | microphone capture (Microphone lib: PDM mic → 16-bit PCM via i2s_pdm RX) | on for Sticky and Paper Mono |
+| `FREEINK_CAP_AUDIO` | audio output (AudioManager: ES8388/ES8311 codec, or the Metalio BH1098G module, + I2S WAV playback) | on for Murphy, M5 and both Metalio boards |
+| `FREEINK_CAP_MIC` | microphone capture (Microphone lib: PDM mic, or the Metalio module's I2S left slot, → 16-bit PCM) | on for Sticky, Paper Mono and both Metalio boards |
 | `FREEINK_CAP_RTC` | real-time clock (Rtc lib: PCF8563 / DS3231 / RX8130 over I²C, per profile) | on for X3, Sticky, X4 Pro, X4 Classic, and Paper Mono |
 | `FREEINK_CAP_TEMP_HUMIDITY` | temperature + humidity (EnvironmentSensor lib: SHT40 over I²C) | on for Sticky |
 | `FREEINK_CAP_IMU` | 6-axis IMU (Imu lib: LSM6DS3TR-C over I²C) | on for Sticky |
@@ -881,7 +881,7 @@ libs/
   hardware/HapticManager/     Consumer-controlled PWM vibration and patterns
   hardware/FrontlightManager/  PWM frontlight (LEDC or PMIC-PWM)
   hardware/LedManager/      RGB LEDs (M5 PaperColor addressable, Paper Mono discrete)
-  hardware/AudioManager/    I2S codec WAV playback (Murphy, M5 PaperColor)
+  hardware/AudioManager/    I2S WAV playback (Murphy, M5 PaperColor, both Metalio boards)
   network/SecureNet/        wolfSSL TLS 1.3 client + HTTP shim (opt-in)
 ```
 

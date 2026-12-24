@@ -24,6 +24,7 @@ where [Verification](#verification) says otherwise.
 | SC7A20H, 0x19 | [Imu](metalio-accelerometer.md): XYZ acceleration; accelerometer only, no gyroscope |
 | Warm/cool frontlight | FrontlightManager: two 10-bit LEDC channels, full duty range and vendor warm/cool mix |
 | Motor on TCA9555 P0.3 | [HapticManager](haptics.md): three software PWM drive levels, pulses and patterns |
+| BH1098G Bluetooth audio module | [AudioManager / Microphone](metalio-audio.md): 16-bit PCM WAV at 16 kHz over slave I2S (BCLK42/WS43/DOUT44/DIN45), AT control on UART1 (TX39/RX38), NS4150 amp on expander P0.4. Physical validation pending |
 
 Touch, RTC, haptics, IMU, frontlight, the battery gauge and SDMMC enable
 automatically. Set `USE_BLOCK_DEVICE_INTERFACE=1` for SdFat's SDMMC
@@ -35,9 +36,8 @@ Serial/JTAG, so no PHY handoff is needed: while the drive is up, GPIO36 (the
 ANA_SW analog switch) is driven low to route the USB-C port to the OTG PHY, and
 high again afterwards, as the vendor does.
 
-Not supported yet: the BH1098G Bluetooth audio module (speaker and microphone),
-the 4G modem and the camera connector. The charger is left as the hardware
-configures it.
+Not supported yet: the 4G modem and the camera connector. The charger is left
+as the hardware configures it.
 
 ## Pins
 
@@ -63,10 +63,10 @@ power line on P0.5 is shared with the camera, and touch reset on P1.2 with the
 HapticManager and Imu call the idempotent `metalioplus::ensureBooted()`. It
 enables the I²C bus lock, powers the screen rail (P0.5) and the radio rail
 (P1.4), leaves the TPS65185 asleep and gives the FT6336U a clean reset, then
-waits the 300 ms the touch controller needs. The radio rail must stay on:
-besides the 4G modem, Bluetooth audio module and amplifier, which the SDK does
-not drive, it supplies the TPS65185, which stops answering at 0x68 when the
-rail is low. The idle modem on it costs about 11 mA.
+waits the 300 ms the touch controller needs. The radio rail must stay on: it
+feeds the 4G modem (which the SDK does not drive), the Bluetooth audio module
+and the amplifier, and it supplies the TPS65185, which stops answering at 0x68
+when the rail is low. The idle modem on it costs about 11 mA.
 
 To sleep, finish display and storage work, call `display.deepSleep()`, then
 `metalioplus::powerOff()`. `deepSleep()` redraws the sleep image with GC16 on

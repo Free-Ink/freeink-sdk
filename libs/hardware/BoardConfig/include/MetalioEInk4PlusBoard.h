@@ -94,8 +94,9 @@ inline bool readInputs(uint16_t& value) { return readRegister(0, value); }
 
 // Powers the screen rail and the radio rail, releases touch (and 4G modem)
 // reset and leaves the TPS65185 asleep. The radio rail (P1.4) also feeds the 4G
-// modem, Bluetooth audio module and amplifier, which nothing here drives, but it
-// cannot be left off: with it low the TPS65185 stops answering at 0x68 and the
+// modem (which nothing here drives) and the Bluetooth audio module and amplifier
+// (AudioManager and setAmplifier), and cannot be left off: with it low the
+// TPS65185 stops answering at 0x68 and the
 // panel cannot be powered (measured). Retries are rate-limited so a missing
 // expander does not stall polls.
 inline bool ensureBooted(uint32_t waitMs = 0) {
@@ -174,6 +175,16 @@ inline uint16_t readPressedKeys() {
 inline void routeUsbToOtg(bool otg) {
   pinMode(USB_SWITCH_GPIO, OUTPUT);
   digitalWrite(USB_SWITCH_GPIO, otg ? LOW : HIGH);
+}
+
+// The NS4150 amplifier enable, P0.4, active high. Held high only while playing.
+//
+// Touches P0.4 and nothing else. The non-Plus helper also drives P0.1 low to
+// pick the ESP audio path, but here P0.1 is PIN_TPS_PWRUP, the panel PMIC's
+// power-up line. This board selects its audio source on P0.6, whose latched
+// value is already 0 (the Bluetooth chip), so no write is needed.
+inline bool setAmplifier(bool enabled) {
+  return ensureBooted() && setOutput(PIN_AMP_ENABLE, enabled);
 }
 
 // Call only after display.deepSleep() and storage shutdown. The vendor firmware

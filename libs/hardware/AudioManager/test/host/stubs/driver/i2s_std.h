@@ -20,8 +20,12 @@ struct i2s_std_config_t {
 inline FakeChannel txFake, rxFake;
 inline int allocations = 0, deletions = 0, initCalls = 0, failInitAt = 0;
 inline bool failAllocation = false, failEnable = false;
+// Recorded so a test can assert its own board's wiring; the stub knows none.
+inline int chanRole = -1;
+inline i2s_std_config_t lastStd{};
 inline int i2s_new_channel(const i2s_chan_config_t* c, i2s_chan_handle_t* tx, i2s_chan_handle_t* rx) {
-  assert(c->id == 0 && c->role == I2S_ROLE_SLAVE && c->auto_clear);
+  chanRole = c->role;
+  assert(c->id == 0 && c->auto_clear);
   if (failAllocation) return ESP_FAIL;
   assert(txFake.deleted && rxFake.deleted);
   txFake = {}; rxFake = {}; txFake.deleted = rxFake.deleted = false;
@@ -29,9 +33,7 @@ inline int i2s_new_channel(const i2s_chan_config_t* c, i2s_chan_handle_t* tx, i2
   return ESP_OK;
 }
 inline int i2s_channel_init_std_mode(i2s_chan_handle_t h, const i2s_std_config_t* c) {
-  assert(c->clk_cfg.sample_rate_hz == 16000 && c->slot_cfg.width == 32 && c->slot_cfg.mode == 2);
-  assert(c->gpio_cfg.mclk == -1 && c->gpio_cfg.bclk == 6 && c->gpio_cfg.ws == 43 &&
-         c->gpio_cfg.dout == 7 && c->gpio_cfg.din == 17);
+  lastStd = *c;
   if (++initCalls == failInitAt) return ESP_FAIL;
   h->initialized = true; return ESP_OK;
 }

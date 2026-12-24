@@ -1,8 +1,25 @@
 # Metalio speaker and microphone
 
-Select `FREEINK_DEVICE_METALIO_EINK4=1` and include the `AudioManager`,
+Select `FREEINK_DEVICE_METALIO_EINK4=1` or
+`FREEINK_DEVICE_METALIO_EINK4_PLUS=1` and include the `AudioManager`,
 `Microphone` and `BoardConfig` libraries. Audio and microphone capabilities are
 enabled by default; either can be disabled with its `FREEINK_CAP_*` flag.
+
+Both boards carry the same BH1098G module and share this driver. They differ
+only in wiring, which the driver reads from the board profile:
+
+| | E-Ink4 | E-Ink4-Plus |
+|---|---|---|
+| I2S BCLK / WS / DOUT / DIN | 6 / 43 / 7 / 17 | **42 / 43 / 44 / 45** |
+| AT control UART | 2, TX 48 / RX 47 | **1, TX 39 / RX 38** |
+| Amplifier enable | expander P0.4 (with P0.1 source select) | expander P0.4 only |
+
+**UART2 on the Plus is the 4G modem**, and the Plus's expander P0.1 is the
+panel PMIC's power-up line, not an amplifier source select - so neither the
+UART nor the non-Plus `setAmplifier()` may be hardcoded. Guard module paths
+with `FREEINK_METALIO_AUDIO_MODULE`, never with a single board, or the other
+board compiles the generic I2S master path and fights the module for BCLK and
+WS.
 
 ## Consumer API
 
@@ -73,6 +90,18 @@ The supplied `metalio-hw-test` sources establish:
 - `main/hal/common/bt_audio_codec.cc`: slave Philips I²S with two 32-bit slots,
   software output gain and left-slot microphone conversion.
 - TCA9555 P0.1 low selects the ESP32 path; P0.4 enables the amplifier.
+
+For the **E-Ink4-Plus**, the vendor's board `config.h` (rev 1.3/1.4) establishes:
+
+- `AUDIO_I2S_BCLK` 42, `AUDIO_I2S_WS` 43, `AUDIO_I2S_DOUT` 44 (host to speaker),
+  `AUDIO_I2S_DIN` 45 (mic to host), with the comment that the host is the slave
+  and the Bluetooth chip supplies the clock.
+- `BT_AUDIO_TX_PIN` 39 and `BT_AUDIO_RX_PIN` 38 for AT control - **not** UART2,
+  which `NT26_UART_PORT` claims for the cellular modem.
+- `AUDIO_INPUT_SAMPLE_RATE` and `AUDIO_OUTPUT_SAMPLE_RATE` both 16000, so the
+  rate is the vendor's configured default on this board too.
+- The amplifier is on expander P0.4 as on the non-Plus board, but P0.1 is
+  `PIN_TPS_PWRUP` here, so nothing in the audio path may write it.
 
 The backend allocates TX and RX together, following ESP-IDF's
 [duplex I²S configuration](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/i2s.html).

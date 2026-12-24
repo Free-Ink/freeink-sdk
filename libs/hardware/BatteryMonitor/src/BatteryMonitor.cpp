@@ -44,10 +44,17 @@ constexpr uint8_t CX25601N_REG_FAULT = 0x1F;       // bit 7 set while VBUS is ab
 // Awinic AW32001 (some retail Picco units, in place of the SGM41562 at 0x03).
 // Datasheet AW32001A V1.0: 7-bit address 0x49; REG0A chip ID (reset value 0x49);
 // REG08 system status with CHG_STAT [4:3] and PG_STAT bit 1, the same layout the
-// SGM41562 decode reads. Only REG08 is read; nothing is written to this part.
+// SGM41562 decode reads. configureCharger() writes only the two bits below.
 constexpr uint8_t AW32001_ADDR = 0x49;
 constexpr uint8_t AW32001_REG_CHIP_ID = 0x0A;
 constexpr uint8_t AW32001_CHIP_ID = 0x49;
+// REG01 bit 3 = CEB: 1 = charge disabled, its power-on default. REG05 [6:5] =
+// watchdog, 160 s by default; when it expires "most registers return to the
+// default value", CEB included, while REG05 itself keeps its setting.
+constexpr uint8_t AW32001_REG_POWER_ON = 0x01;
+constexpr uint8_t AW32001_CEB = 0x08;
+constexpr uint8_t AW32001_REG_TIMER = 0x05;
+constexpr uint8_t AW32001_WATCHDOG = 0x60;
 
 // The gauge's I2C controller (Wire or Wire1) per BoardConfig. On single-bus SoCs
 // (ESP32-C3, SOC_I2C_NUM == 1) Wire1 doesn't exist, so always use Wire there.
@@ -838,9 +845,25 @@ bool BatteryMonitor::enterShipMode() {
 
 bool BatteryMonitor::configureCharger() {
 #if FREEINK_BATTERY_I2C_GAUGE
-  // SGM41562 only: the stock steps are its register values, not the AW32001's,
-  // so an AW32001 keeps its own power-on charge settings.
   const auto& c = activeCharger();
+  if (c.addr != 0 && c.type == BoardConfig::ChargerType::Aw32001) {
+    // The AW32001 powers up with charging disabled (CEB = 1) and a 160 s
+    // watchdog that would put CEB back, so turn the watchdog off first and
+    // then enable charging. Its charge voltage (4.2 V) and current (128 mA)
+    // power-on defaults are kept: the SGM41562 steps below don't fit its map.
+    uint8_t timer = 0, power = 0;
+    if (!readReg8(c.addr, AW32001_REG_TIMER, timer)) return false;
+    if ((timer & AW32001_WATCHDOG) != 0 &&
+        !writeReg8(c.addr, AW32001_REG_TIMER, static_cast<uint8_t>(timer & ~AW32001_WATCHDOG))) {
+      return false;
+    }
+    if (!readReg8(c.addr, AW32001_REG_POWER_ON, power)) return false;
+    if ((power & AW32001_CEB) != 0 &&
+        !writeReg8(c.addr, AW32001_REG_POWER_ON, static_cast<uint8_t>(power & ~AW32001_CEB))) {
+      return false;
+    }
+    return true;
+  }
   if (c.addr == 0 || c.type != BoardConfig::ChargerType::Sgm41562) return false;
   uint8_t gate = 0xFF;
   if (!readReg8(c.addr, 0x0B, gate) || gate != 0) return false;

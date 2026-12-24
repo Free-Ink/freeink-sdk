@@ -1105,14 +1105,22 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
   // Stock X4 syncs both controller RAM planes after activation. Do the same in
   // single-buffer mode so the next differential update starts from a matched
   // BW/RED baseline instead of assuming BW survived the refresh unchanged.
-  // (Async updates always come with a facade-owned prev, so this never runs
-  // while a refresh is still in flight.)
   if ((prev == nullptr || _cfg.blackPulseClean || grayRecovery) && !async &&
       (!_cfg.piccoWaveforms || grayRecovery)) {
     setRamArea(bus, 0, 0, _w, _h);
     writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
     writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
   }
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  // Dual-buffer build, async update, no host prev: the facade's secondary is lent or
+  // released, or was just reallocated. Left alone, RED keeps the frame before this one
+  // and the next such update diffs against it, so a pixel this frame set and the next
+  // one clears stays on the glass until a clean refresh. Same sync as above, once the
+  // waveform is over: displayFinish() is handed this frame. Not in single-buffer builds:
+  // their no-shadow path never has a prev and its caller rebuilds the baseline itself,
+  // so there the two plane writes would only cost every page turn time.
+  if (prev == nullptr && async && !_cfg.piccoWaveforms) _pendingFrameSync = true;
+#endif
   if (!async && _piccoOld) memcpy(_piccoOld, fb, _bufferSize);
 #if FREEINK_SSD1677_STOCK_TURNS
   // Every path above wrote full planes: the RAM holds frames again.
@@ -1458,6 +1466,8 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     adjustedAa[22] |= 0x01;
     adjustedAa[32] |= 0x01;
     setCustomLut(bus, true, adjustedAa);
+  } else if (!factoryMode && selectedLut == lut_grayscale && grayKeepsPanelVcom()) {
+    loadLut(bus, selectedLut, -1, /*writeVcom=*/false);
   } else {
     setCustomLut(bus, true, selectedLut);
   }
@@ -1577,7 +1587,11 @@ void Ssd1677Driver::setCustomLut(EpdBus& bus, bool enabled, const unsigned char*
   loadLut(bus, data, -1);
 }
 
-void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int silentRow) {
+bool Ssd1677Driver::grayKeepsPanelVcom() const {
+  return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4;
+}
+
+void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int silentRow, const bool writeVcom) {
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
   EPD_LOG("[SSD1677] LUT vs0=%02x tp0=%02x vcom=%02x\n", data[0], data[50], data[109]);
 #endif
@@ -1594,8 +1608,10 @@ void Ssd1677Driver::loadLut(EpdBus& bus, const unsigned char* data, const int si
   bus.data(pgm_read_byte(&data[107]));
   bus.data(pgm_read_byte(&data[108]));
 
-  bus.cmd(CMD_WRITE_VCOM);  // VCOM
-  bus.data(pgm_read_byte(&data[109]));
+  if (writeVcom) {
+    bus.cmd(CMD_WRITE_VCOM);  // VCOM
+    bus.data(pgm_read_byte(&data[109]));
+  }
 
   _customLutActive = true;
 }

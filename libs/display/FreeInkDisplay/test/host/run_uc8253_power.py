@@ -47,7 +47,13 @@ class EpdBus {
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters;
   unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0;
-  void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; }
+  // Per refresh: bit 0 set when DTM2 (new) was all white, bit 1 when DTM1 (old) was.
+  std::vector<uint8_t> planesAtRefresh;
+  static bool white(const std::vector<uint8_t>& p) { for (uint8_t b : p) if (b != 0xFF) return false; return !p.empty(); }
+  void cmd(uint8_t c) {
+    command=c; if(c == 4) ++powerOns;
+    if(c == 0x12) { ++refreshes; planesAtRefresh.push_back(uint8_t((white(newPlane) ? 1 : 0) | (white(oldPlane) ? 2 : 0))); }
+  }
   void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); data(a); data(b); }
   void data(uint8_t) {}
   void data(const uint8_t* p, size_t n) {
@@ -116,16 +122,44 @@ int main() {
    d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
    assert(bus.newPlane == fb && bus.oldPlane == fb);
  }
- // Rollback: restored B/W RAM permits a differential gray base after an AA pass.
- d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
- d.copyGrayscaleLsb(bus, fb.data());
- d.copyGrayscaleMsb(bus, fb.data());
- d.displayGray(bus, fb.data(), false, nullptr, false);
- d.cleanupGrayscaleBuffers(bus, fb.data());
- const auto before = bus.refreshes;
- d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
- assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
- std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
+ // Every anti-aliased page a reader draws is an overlay base, the gray pass and the RAM cleanup.
+ // The base stays one differential refresh, page after page: a scrub there would flash each turn.
+ const auto grayPass = [&](bool factoryMode) {
+   d.copyGrayscaleLsb(bus, fb.data());
+   d.copyGrayscaleMsb(bus, fb.data());
+   d.displayGray(bus, fb.data(), false, nullptr, factoryMode);
+ };
+ for (int page = 0; page < 3; ++page) {
+   const auto before = bus.refreshes;
+   d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Overlay, freeink::RefreshMode::Fast, false);
+   assert(bus.refreshes == before + 1);
+   assert(bus.planesAtRefresh[before] == 0);                                  // no scrub
+   grayPass(false);
+   d.cleanupGrayscaleBuffers(bus, fb.data());
+ }
+ // An absolute base (a full-screen image, a sleep cover) scrubs the panel to white first, then runs
+ // the differential from that white: two refreshes, the first with both planes white, the second with
+ // the new frame against a white DTM1. As a plain differential it left the old screen in the image's
+ // light grays (X3): a page with gray on the glass that the cleanup does not remove, and a B/W screen.
+ const auto absoluteBaseScrubs = [&] {
+   const auto before = bus.refreshes;
+   d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
+   assert(bus.refreshes == before + 2);
+   assert(bus.planesAtRefresh[before] == 3);                                  // the scrub: both planes white
+   assert(bus.planesAtRefresh[before + 1] == 2);                              // the base, from a white DTM1
+   assert(bus.oldPlane == fb);                                                // DTM1 mirrors the base again
+   grayPass(true);
+   d.cleanupGrayscaleBuffers(bus, fb.data());
+ };
+ absoluteBaseScrubs();                                                        // over the AA page
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Half,false);
+ absoluteBaseScrubs();                                                        // over a B/W screen
+ // An overlay pass not cleaned up yet: the base reverts it, and the revert's scrub is the one scrub.
+ d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Half,false);
+ d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Overlay, freeink::RefreshMode::Half, false);
+ grayPass(false);                                                             // the gray bank stays loaded
+ absoluteBaseScrubs();
+ std::cout << "PASS: UC8253 cold power-on, warm Full, power-off/wake, absolute gray base scrubs, overlay base does not\\n";
 }
 """)
     exe = root / "test_uc8253_power"

@@ -24,7 +24,8 @@ with tempfile.TemporaryDirectory(prefix="uc8279c-a4-test-") as directory:
 #include <cstdio>
 #define HIGH 1
 #define LOW 0
-inline void digitalWrite(int, int) {}
+inline unsigned resetPulses = 0;
+inline void digitalWrite(int, int level) { if (level == LOW) ++resetPulses; }
 #define PROGMEM
 #define log_e(...) std::fprintf(stderr, __VA_ARGS__)
 inline unsigned long& fakeMillis() { static unsigned long t; return t; }
@@ -88,7 +89,7 @@ public:
   }
   enum class WaitResult { Complete, Missing, Stuck };
   WaitResult result = WaitResult::Complete;
-  unsigned duration=0, reads=0;
+  unsigned duration=0, reads=0, stuckRefresh=0;
   uint8_t sample=0;
   void readHalfDuplex(uint8_t c, uint8_t* p, size_t n) {
     assert(command==0x80 && c==0x81 && n==1);
@@ -98,6 +99,7 @@ public:
   void waitBusy(const char*) { fakeMillis()+=duration; }
   WaitResult waitActiveLow(const char* tag, uint16_t missing, uint16_t timeout) {
     ++busyWaits;
+    if(command==0x12 && refreshes==stuckRefresh) return WaitResult::Stuck;
     busyPolls=0;
     fakeMillis()+=result==WaitResult::Missing ? missing : duration;
     return result;

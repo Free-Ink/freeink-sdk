@@ -99,11 +99,13 @@ LSB to DTM2, so black/dark/light/white are 00/01/10/11. The white record
 B/W and Gray3 refreshes leave the panel powered, as stock V1.0.3 does: it
 boots with panel power hold on, skips POWER_OFF after every refresh while the
 hold is set, and clears the hold only around its lockscreen paint. The panel is
-powered off before a controller reset (switching between B/W and gray
-sessions), after a four-gray image, and before deep sleep. Builds that powered
-off after every refresh showed static screens fuzzing while idle; leaving the
-panel powered into a four-gray paint, without that reset, showed earlier
-screens as ghosts.
+powered off before a controller reset, after a four-gray image, and before
+deep sleep. Gray3 can reuse a powered controller directly after a confirmed
+B/W page refresh. It writes both planes, the interval and all five waveform
+records. Returning to B/W and switching into or out of four-gray still require
+a reset. Builds that powered off after every refresh showed static screens
+fuzzing while idle. Leaving the panel powered into a four-gray paint without
+that reset showed earlier screens as ghosts.
 
 `controllerIdle()` ends the hold between frames, as stock V1.0.3 does: 500 ms
 after a refresh, with nothing further pending, stock sends POWER_OFF (logged
@@ -133,8 +135,8 @@ B/W previously used stronger rails
 VCOM_DC tried (0x24, 0x26, 0x32) on different units. The stock rails need
 physical idle validation, plus a check that fast refreshes still clear and for
 the B/W-to-gray cut-outs and ghosting previously seen at 0x32.
-Every session uses gate/source 00 00 00 00 and seeds
-DTM1 white before power-on.
+Controller initialization sets gate/source to 00 00 00 00 and seeds DTM1
+white before power-on.
 Full refresh uses the stock GC waveform (0x50 = 0x97); fast refresh
 uses the stock production "DU-factory-previous" waveform (0x50 = 0xd7), both
 49-byte records. Fast B/W reader turns re-drive unchanged black pixels.

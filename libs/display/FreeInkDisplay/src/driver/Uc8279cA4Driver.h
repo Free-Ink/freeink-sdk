@@ -66,6 +66,7 @@ class Uc8279cA4Driver : public PanelDriver {
 
  private:
   void prepareVcom(EpdBus& bus);
+  void waitPower(EpdBus& bus, const char* tag);
   void hardwareReset(EpdBus& bus);
   enum class Session : uint8_t { Bw, Gray3, FourGray };
   void initController(EpdBus& bus, Session session);
@@ -101,6 +102,8 @@ class Uc8279cA4Driver : public PanelDriver {
   uint16_t _height;
   uint16_t _widthBytes;
   bool _screenOn = false;
+  enum class BwState : uint8_t { Unknown, AwaitingRefresh, Complete };
+  BwState _bwState = BwState::Unknown;
   unsigned long _lastRefreshMs = 0;  // millis() when the last refresh() finished
   bool _grayControllerMode = false;
   bool _readerRefresh = false;  // the host is presenting book pages

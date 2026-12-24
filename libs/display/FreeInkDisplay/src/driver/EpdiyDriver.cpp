@@ -63,10 +63,10 @@ bool g_grayApprox = false;
 bool g_basePending = false;
 RefreshMode g_baseMode = RefreshMode::Fast;
 
-// The TPS65185 rails stay up this long after a frame, so frames in quick
-// succession (typing, list scrolling) skip the ~85 ms power-up. EPDiy advises
-// against holding VCOM on the glass, so the hold is kept short.
-constexpr uint64_t kPowerHoldUs = 1000 * 1000;
+// The TPS65185 rails stay up this long after a frame, so page turns and menu
+// moves within it skip the ~85 ms power-up. VCOM is on only while a frame is
+// drawn (see drawFront), which keeps it off the idle glass.
+constexpr uint64_t kPowerHoldUs = 30 * 1000 * 1000;
 bool g_powered = false;
 esp_timer_handle_t g_powerOffTimer = nullptr;
 SemaphoreHandle_t g_powerLock = nullptr;
@@ -319,8 +319,9 @@ bool drawFront(Draw how, const bool grayApprox = false) {
     epd_poweron();
     g_powered = true;
   }
+  const bool vcomOn = metalioplus::setVcomActive(true);
   const int64_t poweredUs = esp_timer_get_time();
-  if (!metalioplus::panelPowerGood()) {
+  if (!metalioplus::panelPowerGood() || !vcomOn) {
     LOG_ERR(TAG, "panel power failed; frame not drawn");
     powerOffLocked();
     g_resyncPending = true;
@@ -427,8 +428,12 @@ bool drawFront(Draw how, const bool grayApprox = false) {
   // No memory for the white pass: nothing was drawn, so the next frame still
   // owes the clean pass.
   if (err == EPD_DRAW_FAILED_ALLOC && clean) g_firstFrameAllPixels = true;
-  // The rails drop kPowerHoldUs after the last frame (see kPowerHoldUs).
-  if (!g_powerOffTimer || esp_timer_start_once(g_powerOffTimer, kPowerHoldUs) != ESP_OK) powerOffLocked();
+  // The rails drop kPowerHoldUs after the last frame (see kPowerHoldUs). If
+  // VCOM cannot be turned off, drop them now rather than hold it on the glass.
+  if (!metalioplus::setVcomActive(false) || !g_powerOffTimer ||
+      esp_timer_start_once(g_powerOffTimer, kPowerHoldUs) != ESP_OK) {
+    powerOffLocked();
+  }
   static const char* const kDrawNames[] = {"GC16 reinforced", "GC16 all", "GC16 clean", "tuned", "tuned clean",
                                            "tuned clean from front", "DU"};
   const int64_t endUs = esp_timer_get_time();

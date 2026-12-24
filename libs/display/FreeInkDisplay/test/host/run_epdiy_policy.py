@@ -50,11 +50,13 @@ constexpr int ESP_OK=0;
 static int esp_timer_start_once(esp_timer_handle_t,uint64_t){return ESP_OK;}
 static bool g_powered=false;
 static void powerOffLocked(){if(g_powered)calls+='-';g_powered=false;}
-static constexpr uint64_t kPowerHoldUs=1000*1000;
+static constexpr uint64_t kPowerHoldUs=30ull*1000*1000;
 typedef int TickType_t;
 static void epd_poweron(){calls+='+';}
-static bool powerGood=true;
-namespace metalioplus {bool panelPowerGood(){return powerGood;}}
+static bool powerGood=true,vcomOnOk=true,vcomOffOk=true;
+static std::string vcomCalls;  // one '1' (on) or '0' (off) per setVcomActive call
+namespace metalioplus {bool panelPowerGood(){return powerGood;}
+bool setVcomActive(bool on){vcomCalls+=on?'1':'0';return on?vcomOnOk:vcomOffOk;}}
 static int epd_ambient_temperature(){return 25;}
 static const EpdWaveform* my_waveform_fast(){return &fastWave;}
 static const EpdWaveform* my_waveform_short_du(){return &shortDWave;}
@@ -136,6 +138,13 @@ int main() {
  g_basePending=true;changed=1;run(RefreshMode::Fast);assert(!g_basePending);
  g_started=false;changed=1;run(RefreshMode::Fast);assert(calls=="");
  g_started=true;
+ // VCOM is on only for the frame. A failed switch drops the rails instead of
+ // drawing without VCOM or holding it on the glass.
+ vcomCalls.clear();changed=1;run(RefreshMode::Fast);assert(calls=="D" && vcomCalls=="10");
+ vcomOnOk=false;changed=1;run(RefreshMode::Fast);assert(calls=="-" && g_resyncPending && !g_powered);
+ vcomOnOk=true;changed=1;run(RefreshMode::Fast);assert(calls=="+F" && !g_resyncPending);
+ vcomOffOk=false;changed=1;run(RefreshMode::Fast);assert(calls=="D-" && !g_powered);
+ vcomOffOk=true;changed=1;run(RefreshMode::Fast);assert(calls=="+D" && g_powered);
  // Deferred B/W path: small fast changes queue a Du pass and return true;
  // nothing-at-all and power-down requests complete inline instead.
  taskCreateOk=1;g_passTask=0;g_passInFlight=false;

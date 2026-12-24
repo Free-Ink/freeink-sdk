@@ -27,6 +27,12 @@ const EpdBoardDefinition& epdBoard();
 // True after the last epd_poweron() brought the TPS65185 rails up.
 bool panelPowerGood();
 
+// With the rails up, switches VCOM (the VCOM_CTRL line and ENABLE's VCOM_EN
+// bit). Switching on checks PWR_GOOD and waits 2 ms for VCOM to settle; a call
+// that matches the current state does nothing. On false the line state is
+// unknown: power the panel off.
+bool setVcomActive(bool on);
+
 // Kick-back measurement, with the rails up: start() floats the VCOM pin and
 // starts an acquisition; the caller clocks frames that drive no pixel until
 // read() returns the voltage in mV (0 while it runs); stop() drives VCOM again.

@@ -48,7 +48,7 @@ static void xSemaphoreGive(SemaphoreHandle_t){}
 using esp_timer_handle_t=void*;
 static esp_timer_handle_t g_powerOffTimer=(void*)1;
 static bool g_powered=false;
-static constexpr uint64_t kPowerHoldUs=1000*1000;
+static constexpr uint64_t kPowerHoldUs=30ull*1000*1000;
 static void esp_timer_stop(esp_timer_handle_t){}
 constexpr int ESP_OK=0;
 static bool failPowerTimer=false;
@@ -58,7 +58,8 @@ struct Hl {uint8_t* front_fb; uint8_t* back_fb;};
 static Hl g_hl;
 static int epd_width(){return 16;}
 static int epd_height(){return 4;}
-namespace metalioplus {bool panelPowerGood(){return powerGood;}}
+namespace metalioplus {bool panelPowerGood(){return powerGood;}
+bool setVcomActive(bool){return true;}}
 static int epd_ambient_temperature(){return 25;}
 static const EpdWaveform* my_waveform_fast(){return &fastWave;}
 static const EpdWaveform* my_waveform_short_du(){return &shortDWave;}

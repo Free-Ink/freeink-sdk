@@ -383,13 +383,25 @@
 #define FREEINK_CAP_COLOR (FREEINK_DEVICE_M5)
 #endif
 #ifndef FREEINK_CAP_AUDIO
-#define FREEINK_CAP_AUDIO (FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_M5 || FREEINK_DEVICE_METALIO_EINK4)
+#define FREEINK_CAP_AUDIO                                                                           \
+  (FREEINK_DEVICE_MURPHY || FREEINK_DEVICE_M5 || FREEINK_DEVICE_METALIO_EINK4 ||                    \
+   FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#endif
+// The UART-controlled external audio module (BH1098G). Both Metalio boards use
+// it and share one driver; they differ only in pins, UART instance and which
+// board helper owns the amplifier. Guard the module paths with this, never with
+// a single board, or the other board silently compiles the generic I2S master
+// path and fights the module for BCLK and WS.
+#ifndef FREEINK_METALIO_AUDIO_MODULE
+#define FREEINK_METALIO_AUDIO_MODULE (FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS)
 #endif
 // Microphone capture (PDM or module I2S). Separate from FREEINK_CAP_AUDIO (output): the
 // Sticky has a PDM mic but no output codec. The Microphone lib compiles its
 // capture path only when this is set; otherwise it links stub bodies.
 #ifndef FREEINK_CAP_MIC
-#define FREEINK_CAP_MIC (FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_METALIO_EINK4)
+#define FREEINK_CAP_MIC                                                                             \
+  (FREEINK_DEVICE_STICKY || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_METALIO_EINK4 ||             \
+   FREEINK_DEVICE_METALIO_EINK4_PLUS)
 #endif
 // On-board I2C sensors. Each lib (Rtc / EnvironmentSensor / Imu) compiles its
 // I2C driver only when its flag is set; otherwise it links stub bodies.
@@ -805,6 +817,17 @@ struct AudioConfig {
   int8_t codecScl;
   uint8_t codecAddr;  // 7-bit codec address, 0 = no control codec
   int8_t buzzer;      // separate LEDC tone pin (PIN_UNASSIGNED if none)
+
+  // An output controlled over a UART rather than I2C (AudioOutput::MetalioModule).
+  // uartNum differs per board: on the E-Ink4-Plus, UART2 belongs to the 4G modem.
+  uint8_t uartNum = 2;
+  int8_t uartTx = PIN_UNASSIGNED;
+  int8_t uartRx = PIN_UNASSIGNED;
+
+  // The rate this output masters, when it masters one. 0 = it follows the
+  // stream, as the ES8388 and ES8311 do. The Metalio module supplies the I2S
+  // clock itself, so it fixes the rate and callers must resample to meet it.
+  uint32_t fixedRate = 0;
 };
 
 struct LedConfig {
@@ -1864,7 +1887,8 @@ constexpr BoardProfile METALIO_EINK4 = {
      0, 799, 0, 479, false, 0, true, false, PIN_UNASSIGNED, true, false, true, true},
     NO_FRONTLIGHT,
     {AudioOutput::MetalioModule, 6, 43, 7, PIN_UNASSIGNED, PIN_UNASSIGNED, true,
-     PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0, PIN_UNASSIGNED},
+     PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0, PIN_UNASSIGNED,
+     2, 48, 47, 16000},
     NO_LEDS, NO_FLIP,
     // GPIO46 is input-only DAT3, unused in 1-bit mode; requires board pull-up.
     {38, 40, 39, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 1},
@@ -1954,6 +1978,16 @@ constexpr BoardProfile PICCO = {
 static_assert(PICCO.displayWidth / 8 * PICCO.displayHeight == 48000,
               "Picco framebuffer must be 48,000 bytes (800/8 x 480)");
 
+// E-Ink4-Plus. The BH1098G masters a 16 kHz I2S clock and takes AT commands on
+// UART1; UART2 on this board is the 4G modem. The NS4150 amp enable is expander
+// P0.4, which the board helper owns, so it is not a GPIO here.
+constexpr AudioConfig METALIO_PLUS_AUDIO = {
+    AudioOutput::MetalioModule, 42, 43, 44, PIN_UNASSIGNED, PIN_UNASSIGNED, true,
+    PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, 0, PIN_UNASSIGNED,
+    1, 39, 38, 16000};
+
+constexpr MicConfig METALIO_PLUS_MIC = {MicInput::MetalioModule, 42, 45, PIN_UNASSIGNED, true};
+
 // --- Metalio E-Ink4-Plus — ESP32-S31 (16MB flash, octal PSRAM), raw parallel EPD ---
 // Pins follow the vendor's config.h for board rev 1.3/1.4 (CloudZao/Metalio-E-INK4-Plus).
 // The 1216x684 E0470A14-AF panel is driven by the EPDiy core; its bus pins, the
@@ -1961,7 +1995,8 @@ static_assert(PICCO.displayWidth / 8 * PICCO.displayHeight == 48000,
 // Input: BOOT (GPIO61) = confirm; volume +/- and the power key sit on the TCA9555
 // (P1.0/P1.1/P1.7) and are read in InputManager. FT6336U touch at 0x38 (INT=GPIO5,
 // reset on TCA P1.2) also reports the HOME/PREV/NEXT bezel keys below the glass.
-// Audio (BH1098G module) is not wired yet.
+// Audio and the microphone run through the BH1098G module; see
+// METALIO_PLUS_AUDIO above.
 // Panel x=0 is at the top of the device held upright and y=0 at its right edge,
 // which is the renderer's Portrait mapping, so the mount needs no flip.
 constexpr BoardProfile METALIO_EINK4_PLUS = {
@@ -1987,7 +2022,7 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
      PIN_UNASSIGNED, true, false, true, true},
     // Match vendor PWM timing and resolution.
     {6, 20000, 10, true, 7},
-    NO_AUDIO,
+    METALIO_PLUS_AUDIO,
     NO_LEDS,
     NO_FLIP,
     // SDMMC 4-bit on the S31's dedicated SDIO pads: CLK24 CMD25 D0=20 D1=21 D2=22 D3=23.
@@ -1995,7 +2030,7 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     // BQ27220 gauge (0x55) on the shared bus SDA0/SCL1. The CX25601N charger (0x6B)
     // is read for charge and USB-input status only; its setup is left as the hardware has it.
     {0, 1, 400000, 0x55, 0x6B, 0, GaugeType::Bq27220, 0, ChargerType::Cx25601n},
-    NO_MIC,
+    METALIO_PLUS_MIC,
     // PCF8563 RTC (0x51) and SC7A20H accelerometer (0x19) on the shared bus.
     {0, 1, 400000, 0x51, 0, 0x19, 0, RtcType::Pcf8563, ImuType::Sc7a20h},
     1.5f,  // uiScale: slightly smaller controls on the 4.7" 1216x684 panel

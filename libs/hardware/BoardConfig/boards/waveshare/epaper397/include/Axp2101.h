@@ -18,7 +18,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 
-#include "BoardConfig.h"
+#include "../../../../include/BoardConfig.h"
 
 namespace freeink {
 namespace axp2101 {

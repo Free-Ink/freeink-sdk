@@ -5,7 +5,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <mutex>
-#include "I2cBusLock.h"
+#include "../../../../include/I2cBusLock.h"
 
 namespace freeink {
 namespace metalio {

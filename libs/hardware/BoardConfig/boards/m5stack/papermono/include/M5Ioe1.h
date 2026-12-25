@@ -21,7 +21,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 
-#include "M5Pm1.h"
+#include "../../common/include/M5Pm1.h"
 
 namespace freeink {
 namespace m5ioe1 {

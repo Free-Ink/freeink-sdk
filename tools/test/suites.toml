@@ -72,6 +72,11 @@ cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_pro.py"]
 expect = "facade controller identity and unselected state passed"
 
 [[suite]]
+id = "FreeInkDisplay:squid-policy"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_squid_policy.py"]
+expect = "SQUID refresh choices, pixel mapping and VCOM storage passed"
+
+[[suite]]
 id = "FreeInkDisplay:text-aa"
 cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_text_aa.py"]
 expect = "Text AA: scalar parity across 400 pages"

@@ -5,3 +5,7 @@
 	path = libs/display/epdiy
 	url = https://github.com/Free-Ink/epdiy.git
 	branch = esp32s31
+[submodule "libs/display/squid"]
+	path = libs/display/squid
+	url = https://github.com/Tcenova/squid.git
+	branch = main

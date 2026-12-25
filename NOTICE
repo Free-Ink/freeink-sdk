@@ -5,6 +5,11 @@ This product is licensed under the MIT License (see LICENSE), except
 the EPDiy submodule at libs/display/epdiy, which is licensed under the GNU
 LGPL v3 (see libs/display/epdiy/LICENSE and FREEINK.md).
 
+The SQUID submodule at libs/display/squid is MIT licensed, and bundles
+waveform data and type declarations from other projects under their own
+licenses (MIT, Apache-2.0, LGPL-3.0). Its README lists them, and each folder
+in its third_party directory holds the license and the origin.
+
 -----------------------------------------------------------------------------
 Third-party attribution
 -----------------------------------------------------------------------------

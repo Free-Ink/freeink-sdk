@@ -13,8 +13,8 @@ where [Verification](#verification) says otherwise.
 
 | Peripheral | SDK support |
 |---|---|
-| E0470A14-AF, 1216×684, no on-glass controller | `EpdiyDriver`: full, half and fast B/W refresh, grayscale overlay (anti-aliasing and images) |
-| TPS65185 panel PMIC, 0x68 | Rails and VCOM through the EPDiy board glue (`MetalioPlusBoard`) |
+| E0470A14-AF, 1216×684, no on-glass controller | `SquidDriver` (default) or `EpdiyDriver`: full, half and fast B/W refresh, grayscale overlay (anti-aliasing and images) |
+| TPS65185 panel PMIC, 0x68 | Rails and VCOM through SQUID, or the EPDiy board glue (`MetalioPlusBoard`) |
 | FT6336U touch, 0x38 | Tap, swipe, hold, two-contact gestures (pinch, rotate, two-finger swipe) and the HOME/PREV/NEXT bezel keys |
 | TCA9555, 0x20 | Rails, touch reset, volume and power keys, vibration motor, power-off pulse |
 | microSD | Native 4-bit SDMMC through SDCardManager |
@@ -96,13 +96,16 @@ test build in which that corruption occurred, so not an available mode.
 
 ## Display
 
-The panel has no controller. EPDiy (the `libs/display/epdiy` submodule,
-LGPL-3.0; see its `FREEINK.md`) clocks a 4-bit-per-pixel frame out
+The panel has no controller, so a library on the S31 scans it: SQUID by default
+(see "The SQUID driver" below), or EPDiy. This section describes the EPDiy
+driver, which set the refresh choices that both follow.
+
+EPDiy (the `libs/display/epdiy` submodule, LGPL-3.0; see its `FREEINK.md`) clocks a 4-bit-per-pixel frame out
 of the S31 LCD peripheral, and `EpdiyDriver` expands FreeInk's 1-bit frames
 into it. The driver uses the bus itself (`usesExternalBus()`), so `EpdBus` is
 never brought up.
 
-Fetch the submodule before building: `git submodule update --init
+Fetch its submodule before building it: `git submodule update --init
 libs/display/epdiy`.
 
 | Mode | Waveform |
@@ -152,6 +155,42 @@ maps each level to a waveform level through a table interpolated from the ramp
 scan above (`kInkLevel` in `EpdiyDriver.cpp`). A fast request for the same exact image skips the draw. If DU approximated
 gray edges, repeating the target redraws them with the gray table. 16-level images are exercised on a physical unit
 by the keyboard's grey composition and the tuned whole-panel passes.
+
+### The SQUID driver
+
+By default SQUID (the `libs/display/squid` submodule, MIT) drives the panel
+through `SquidDriver`. Fetch it with
+`git submodule update --init libs/display/squid` and list `squid` in `lib_deps`;
+the `epdiy` submodule and the `MetalioPlusBoard` library are then not needed.
+
+To use EPDiy instead, build with `-DFREEINK_USE_SQUID=0` and list `epdiy` and
+`MetalioPlusBoard` instead of `squid`. `platformio.sample.ini` has both
+environments (`metalio_eink4_plus` and `metalio_eink4_plus_epdiy`). The driver is
+picked at build time; a binary holds only one.
+
+The board's side of it (wiring, power chip access, waveforms, grey levels,
+default VCOM) is `MetalioEInk4PlusSquidPanel.h` in BoardConfig. `SquidDriver`
+itself names no board; `SquidPanel.h` says how to describe another one. SQUID
+does the rest: buffers, scan and the hold between frames
+(`squid/squid_display.h`), and the power chip's sequence
+(`squid/squid_tps65185_power.h`).
+
+SQUID renders frames ahead into PSRAM and streams them at a steady 85 Hz. It
+differs from the EPDiy driver in these ways:
+
+| | EPDiy | SQUID |
+|---|---|---|
+| Fast, a quarter of the screen or less | DU, unchanged white topped up | DU on the changed pixels only |
+| Fast, larger change | GC16 on the changed pixels | Trimmed GC16 on the changed pixels |
+| 16-level images | Calibration table supported | `setGray16Levels()` returns false |
+| VCOM | Read on every boot | Calibrated once and stored |
+
+Like the EPDiy driver, it holds the rails for 30 s after a frame with VCOM off.
+
+The calibration takes about 7 s. It runs on boots without a stored value, at
+most three times, and on request through `FreeInkDisplay::calibrateVcom()`,
+which returns the VCOM in mV. Until one succeeds the panel gets the default of
+1200 mV. The image can fade while it runs, so redraw afterwards.
 
 ### Calibrating the 16 levels
 

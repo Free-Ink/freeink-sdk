@@ -53,6 +53,8 @@ SAMPLE_INI = ROOT / "platformio.sample.ini"
 
 # Public headers the matrix does not compile, and why. Paths are relative to the SDK root.
 EXCLUDED = {
+    "libs/hardware/BoardConfig/include/MetalioEInk4PlusSquidPanel.h": "needs the squid submodule (squid/squid_tps65185_power.h)",
+    "libs/hardware/BoardConfig/include/SquidPanel.h": "needs the squid submodule (squid/squid_display.h)",
     "libs/ui/FreeInkUI/include/FreeInkUIGfxRenderer.h": "adapts the consumer's GfxRenderer.h",
     "libs/hardware/MetalioPlusBoard/include/MetalioPlusBoard.h": "needs the epdiy submodule (epd_board.h)",
     "libs/hardware/MetalioPlusBoard/include/MetalioPlusEpdBoard.h": "needs the epdiy submodule (epd_board.h)",

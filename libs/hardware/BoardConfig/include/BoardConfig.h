@@ -237,6 +237,10 @@
 #endif
 
 // --- 4) Derive default capabilities (override with -DFREEINK_CAP_*=0/1) -------
+// Drivers that implement PanelDriver::calibrateVcom().
+#ifndef FREEINK_CAP_VCOM_CALIBRATION
+#define FREEINK_CAP_VCOM_CALIBRATION FREEINK_DRIVER_UC8279C
+#endif
 // Every device whose profile has a touch controller. Adding a touch device or
 // controller: follow the checklist in docs/adding-a-touch-controller.md.
 #define FREEINK_TOUCH_DEVICE_SELECTED                                                                   \

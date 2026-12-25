@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#define FREEINK_CAP_VCOM_CALIBRATION 1
 namespace BoardConfig {
 enum class Board { XteinkX3, XteinkX3Uc8279, XteinkX4, XteinkX4Pro, XteinkX4Classic, OnePage, Sticky, WsEpaper397, MetalioEInk4 };
 enum class DisplayController { SSD1677, UC8179, UC8279 };

@@ -591,7 +591,11 @@ int main(int argc, char** argv) {
   assert(sampleIndex == 3 && saves == 1 && bus.vcom == 0x3c);
   sampleIndex = 0;
   saveOk = true;
-  assert(driver.calibrateVcom(bus) == 0x44);
+  // Reached through the interface, as the facade does.
+  PanelDriver& panel = driver;
+  assert(panel.supportsVcomCalibration());
+  assert(panel.vcomCalibrationSeconds() > 0);
+  assert(panel.calibrateVcom(bus) == 0x44);
   assert(sampleIndex == 3 && saves == 2 && bus.vcom == 0x44);
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
                "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "

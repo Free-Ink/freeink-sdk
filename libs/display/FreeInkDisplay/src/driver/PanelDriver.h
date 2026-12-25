@@ -13,6 +13,7 @@
 // controller's own RAM holds the previous frame).
 
 #include <Arduino.h>
+#include <BoardConfig.h>
 
 #include "../../include/GrayscaleCapabilities.h"
 #include "../bus/EpdBus.h"
@@ -22,6 +23,13 @@
 #define FREEINK_PLUS_VIRTUAL virtual
 #else
 #define FREEINK_PLUS_VIRTUAL
+#endif
+
+// Virtual only in builds with a driver that calibrates VCOM.
+#if FREEINK_CAP_VCOM_CALIBRATION
+#define FREEINK_VCOM_VIRTUAL virtual
+#else
+#define FREEINK_VCOM_VIRTUAL
 #endif
 
 namespace freeink {
@@ -63,6 +71,16 @@ class PanelDriver {
   // takes several seconds and disturbs the image, so the caller redraws the
   // screen afterwards (the sleep image is drawn after it).
   virtual void refreshVcom(EpdBus& bus) { (void)bus; }
+  // Measures the panel's VCOM, applies it and stores it. Returns the new VCOM in
+  // the driver's unit, or 0 on failure (the stored VCOM is kept). Blocks and
+  // disturbs the image: the caller redraws. Drivers that override these must be
+  // listed in FREEINK_CAP_VCOM_CALIBRATION (BoardConfig.h).
+  FREEINK_VCOM_VIRTUAL bool supportsVcomCalibration() const { return false; }
+  FREEINK_VCOM_VIRTUAL int vcomCalibrationSeconds() const { return 0; }  // about how long it takes
+  FREEINK_VCOM_VIRTUAL int calibrateVcom(EpdBus& bus) {
+    (void)bus;
+    return 0;
+  }
   // How light the four image gray levels (black, dark, light, white) look on
   // the panel, 0 = black to 255 = white, as measured with a gray chart. Image
   // dithering quantizes to these. Unmeasured panels report even spacing.
@@ -401,3 +419,4 @@ class PanelDriver {
 }  // namespace freeink
 
 #undef FREEINK_PLUS_VIRTUAL
+#undef FREEINK_VCOM_VIRTUAL

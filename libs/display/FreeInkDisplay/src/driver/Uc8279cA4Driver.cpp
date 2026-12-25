@@ -274,7 +274,8 @@ void Uc8279cA4Driver::refreshVcom(EpdBus& bus) {
   bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
 }
 
-uint8_t Uc8279cA4Driver::calibrateVcom(EpdBus& bus) {
+#if FREEINK_CAP_VCOM_CALIBRATION
+int Uc8279cA4Driver::calibrateVcom(EpdBus& bus) {
   uint8_t readings[3] = {};
   for (int i = 2; i >= 0; --i) {
     prepareVcom(bus);
@@ -288,6 +289,7 @@ uint8_t Uc8279cA4Driver::calibrateVcom(EpdBus& bus) {
   bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
   return saved ? _vcom : 0;
 }
+#endif
 
 void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, const RefreshMode mode,
                               const bool turnOff) {

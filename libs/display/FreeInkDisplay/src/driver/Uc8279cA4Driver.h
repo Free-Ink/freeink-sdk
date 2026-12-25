@@ -19,7 +19,12 @@ class Uc8279cA4Driver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
-  uint8_t calibrateVcom(EpdBus& bus);
+#if FREEINK_CAP_VCOM_CALIBRATION
+  bool supportsVcomCalibration() const override { return true; }
+  int vcomCalibrationSeconds() const override { return 35; }
+  // Median of three fresh readings, as the VCOM_DC register code.
+  int calibrateVcom(EpdBus& bus) override;
+#endif
   // Measured with the tuned four-gray waveform (see loadGrayLut): dark and
   // light gray at 0.34 and 0.66 of the way from black to white.
   void imageGrayLevels(uint8_t levels[4]) const override {

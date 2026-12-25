@@ -33,6 +33,7 @@ inline void delay(unsigned long) {}
 inline int digitalRead(int) { return 0; }
 ''')
     (root / "BoardConfig.h").write_text('''#pragma once
+#define FREEINK_CAP_VCOM_CALIBRATION 1
 namespace BoardConfig {
 inline struct { unsigned short displayWidth=768, displayHeight=552; unsigned displaySpiHz=0; } ACTIVE;
 }

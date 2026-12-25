@@ -228,19 +228,24 @@
 #else
 #define FREEINK_DRIVER_UC8279C 0
 #endif
-// Metalio E-Ink4-Plus: raw-parallel E0470A14-AF (1216x684) driven by the EPDiy
-// core (libs/display/epdiy submodule, LGPL-3.0) on the S31 LCD peripheral. External bus.
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-#define FREEINK_DRIVER_EPDIY 1
-#else
-#define FREEINK_DRIVER_EPDIY 0
+// Metalio E-Ink4-Plus: raw-parallel E0470A14-AF (1216x684) on the S31 LCD
+// peripheral, external bus. Driven by SQUID (libs/display/squid submodule, MIT),
+// or by the EPDiy core (libs/display/epdiy submodule, LGPL-3.0) with
+// -DFREEINK_USE_SQUID=0.
+#ifndef FREEINK_USE_SQUID
+#define FREEINK_USE_SQUID FREEINK_DEVICE_METALIO_EINK4_PLUS  // no other board defaults to SQUID
 #endif
+#define FREEINK_DRIVER_SQUID (FREEINK_DEVICE_METALIO_EINK4_PLUS && FREEINK_USE_SQUID)
+#define FREEINK_DRIVER_EPDIY (FREEINK_DEVICE_METALIO_EINK4_PLUS && !FREEINK_USE_SQUID)
 
 // --- 4) Derive default capabilities (override with -DFREEINK_CAP_*=0/1) -------
 // Drivers that implement PanelDriver::calibrateVcom().
 #ifndef FREEINK_CAP_VCOM_CALIBRATION
-#define FREEINK_CAP_VCOM_CALIBRATION FREEINK_DRIVER_UC8279C
+#define FREEINK_CAP_VCOM_CALIBRATION (FREEINK_DRIVER_UC8279C || FREEINK_DRIVER_SQUID)
 #endif
+// Drivers of raw-parallel panels: they implement PanelDriver's 16-level image
+// and setGlassFrame() hooks. Follows the driver: not an option.
+#define FREEINK_CAP_RAW_PANEL (FREEINK_DRIVER_SQUID || FREEINK_DRIVER_EPDIY)
 // Every device whose profile has a touch controller. Adding a touch device or
 // controller: follow the checklist in docs/adding-a-touch-controller.md.
 #define FREEINK_TOUCH_DEVICE_SELECTED                                                                   \
@@ -534,7 +539,7 @@ enum class Board : uint8_t {
   Picco,        // Onyx Picco / BOOX Tiles: ESP32-S3 (16MB flash, 8MB octal PSRAM), SSD1677/2677 800x480 portrait,
                 // capacitive touch, 2-ch I2C frontlight, 4-bit SDMMC, ADC battery. RE'd from retail
                 // firmware.
-  MetalioEInk4Plus,  // ESP32-S31, E0470A14-AF 1216x684 raw parallel (EPDiy), FT6336U, TCA9555
+  MetalioEInk4Plus,  // ESP32-S31, E0470A14-AF 1216x684 raw parallel (SQUID or EPDiy), FT6336U, TCA9555
   SeeedE1001,   // Seeed reTerminal E1001: ESP32-S3, UC8179 7.5" 800x480 SPI panel, 3 keys, microSD over SPI
   DeLink [[deprecated("renamed to Board::Silkscreen")]] = Silkscreen,
 };
@@ -571,7 +576,8 @@ enum class DisplayController : uint8_t {
   UC8279 = 6,
   UC8179 = 7,
   UC8279C = 8,  // EEGO A4 768x552 sibling of the UC8279 family (Uc8279cA4Driver)
-  Epdiy = 9     // raw-parallel EPD driven by the EPDiy core (Metalio E-Ink4-Plus)
+  Epdiy = 9,    // raw-parallel EPD driven by the EPDiy core
+  Squid = 10    // raw-parallel EPD driven by SQUID
 };
 
 // Optional capacitive touch controller.
@@ -1994,8 +2000,9 @@ constexpr MicConfig METALIO_PLUS_MIC = {MicInput::MetalioModule, 42, 45, PIN_UNA
 
 // --- Metalio E-Ink4-Plus — ESP32-S31 (16MB flash, octal PSRAM), raw parallel EPD ---
 // Pins follow the vendor's config.h for board rev 1.3/1.4 (CloudZao/Metalio-E-INK4-Plus).
-// The 1216x684 E0470A14-AF panel is driven by the EPDiy core; its bus pins, the
-// TPS65185 PMIC and the TCA9555 rails live in libs/hardware/MetalioPlusBoard.
+// The 1216x684 E0470A14-AF panel is driven by SQUID or the EPDiy core. Its bus
+// pins and the TPS65185 PMIC are described in MetalioEInk4PlusSquidPanel.h for
+// SQUID and in libs/hardware/MetalioPlusBoard for EPDiy.
 // Input: BOOT (GPIO61) = confirm; volume +/- and the power key sit on the TCA9555
 // (P1.0/P1.1/P1.7) and are read in InputManager. FT6336U touch at 0x38 (INT=GPIO5,
 // reset on TCA P1.2) also reports the HOME/PREV/NEXT bezel keys below the glass.
@@ -2007,11 +2014,11 @@ constexpr BoardProfile METALIO_EINK4_PLUS = {
     Board::MetalioEInk4Plus,
     "metalio_eink4_plus",
     InputStyle::DigitalButtons,
-    DisplayController::Epdiy,
+    FREEINK_DRIVER_SQUID ? DisplayController::Squid : DisplayController::Epdiy,
     1216,
     684,
     {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED,
-     PIN_UNASSIGNED},  // no SPI display pins: the parallel bus belongs to the EPDiy board glue
+     PIN_UNASSIGNED},  // no SPI display pins: the parallel bus belongs to the raw-panel driver
     0,                 // displaySpiHz n/a (external bus)
     {PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, PIN_UNASSIGNED, false, 0},
     // BOOT (GPIO61, active-low) = confirm. The other keys sit on the TCA9555.

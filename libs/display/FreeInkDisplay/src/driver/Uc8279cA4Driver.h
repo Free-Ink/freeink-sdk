@@ -56,6 +56,7 @@ class Uc8279cA4Driver : public PanelDriver {
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void setOverlayFullTone(bool fullTone) override { _fullTone = fullTone; }
+  void setTextDarkness(uint8_t level) override { _textDarkness = level <= 2 ? level : 0; }
   void setBackgroundHint(bool darkBackground) override { _darkBackground = darkBackground; }
   // Runs during a Gray3 page-turn waveform, where the CPU otherwise only
   // polls BUSY for about 0.6 s. Cleared by every display() and displayGray().
@@ -82,10 +83,10 @@ class Uc8279cA4Driver : public PanelDriver {
   };
   void showGray3(EpdBus& bus, bool inverted, bool twoGrays);
   // Sends the DTM1 plane, fills _gray3Code (and _gray3Lighten) and updates the Gray3 history.
-  void writeGray3Page(EpdBus& bus, bool inverted, bool twoGrays, Gray3Use& use);
+  void writeGray3Page(EpdBus& bus, bool inverted, bool twoGrays, bool redrawExistingGray, Gray3Use& use);
   void loadGray3LightenLut(EpdBus& bus);
   void sendGray3Plane(EpdBus& bus, bool dtm1, const uint8_t* codes);
-  void loadGray3Lut(EpdBus& bus, bool anyBlack, bool anyWhiteClear);
+  void loadGray3Lut(EpdBus& bus, bool anyBlack, bool anyWhiteClear, uint8_t grayWhiteFrames);
   void fillControllerRam(EpdBus& bus, uint8_t command, uint8_t fill);
   void refresh(EpdBus& bus, const uint8_t* bwBaseline = nullptr, bool runIdleHook = false);
   // display() without ending the idle hook's lifetime, for use inside displayGray().
@@ -105,6 +106,8 @@ class Uc8279cA4Driver : public PanelDriver {
   bool _grayControllerMode = false;
   bool _readerRefresh = false;  // the host is presenting book pages
   bool _fullTone = false;       // overlay pages keep both gray levels
+  uint8_t _textDarkness = 0;    // 0 = Normal, 1 = Dark, 2 = Darker (single-gray Gray3)
+  uint8_t _gray3LastWhiteFrames = 5;  // white frames used by the last Gray3 pass
   bool _darkBackground = false;  // the facade renders inverted frames
   bool _uiShown = false;        // a B/W paint that was not a book page is on the panel
   bool _redriveAfterGray = false;  // re-drive all target pixels after AA, using the requested waveform

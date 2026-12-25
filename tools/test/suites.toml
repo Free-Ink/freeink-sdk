@@ -137,6 +137,11 @@ cmd = ["sh", "libs/hardware/BatteryMonitor/test/host/run.sh"]
 expect = "estimator checks, 0 failures"
 
 [[suite]]
+id = "BoardConfig:metalio-plus-expander"
+cmd = ["python", "libs/hardware/BoardConfig/test/host/run_metalio_plus_expander.py"]
+expect = "Metalio E-Ink4-Plus expander outputs passed"
+
+[[suite]]
 id = "BoardConfig:papermono-boot"
 cmd = ["python", "libs/hardware/BoardConfig/test/host/run_papermono_boot.py"]
 expect = "Paper Mono bring-up touch-never-verifies PASS"

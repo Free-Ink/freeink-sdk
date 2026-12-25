@@ -43,8 +43,9 @@ python3 tools/test/build_matrix.py --cxx clang++ --stdlib libc++    # as CI's se
 python3 tools/test/build_matrix.py --list                           # the compiles, without running them
 ```
 
-`tools/test/build_matrix.py` compiles the public headers (`libs/*/*/include/**`) with `-fsyntax-only
--Wall -Wextra -Werror` in the configurations a consumer can pick:
+`tools/test/build_matrix.py` compiles the public headers (`libs/*/*/include/**` and BoardConfig's
+`boards/*/*/include/**`) with `-fsyntax-only -Wall -Wextra -Werror` in the configurations a consumer can
+pick:
 
 - **alone**: each header as the only include of a file, for the X4. A header that uses a class from a header
   it does not include fails here.

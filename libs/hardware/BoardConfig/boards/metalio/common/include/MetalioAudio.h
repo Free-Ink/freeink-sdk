@@ -6,7 +6,7 @@
 #include <BoardConfig.h>
 #include <HardwareSerial.h>
 #include <driver/i2s_std.h>
-#include <detail/MetalioPcm.h>
+#include "detail/MetalioPcm.h"
 
 namespace freeink { namespace metalio {
 

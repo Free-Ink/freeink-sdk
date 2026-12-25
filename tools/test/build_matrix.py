@@ -3,8 +3,8 @@
 
 Checks, each a `-fsyntax-only -Werror` compile against the declaration stubs in tools/test/stubs:
 
-  alone     every public header (libs/*/*/include/**) as the only include of a file, for the X4: it includes
-            what it uses.
+  alone     every public header (libs/*/*/include/** and BoardConfig's boards/*/*/include/**) as the only
+            include of a file, for the X4: it includes what it uses.
   device    all public headers together, once per FREEINK_DEVICE_* flag BoardConfig.h knows.
   env       the configuration-dependent public headers together, with the -D flags of each env in
             platformio.sample.ini.
@@ -49,19 +49,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 STUBS = Path(__file__).resolve().with_name("stubs")
 BOARD_CONFIG = ROOT / "libs/hardware/BoardConfig/include/BoardConfig.h"
+INCLUDE_GLOBS = ("libs/*/*/include", "libs/hardware/BoardConfig/boards/*/*/include")
 SAMPLE_INI = ROOT / "platformio.sample.ini"
 
 # Public headers the matrix does not compile, and why. Paths are relative to the SDK root.
 EXCLUDED = {
     "libs/ui/FreeInkUI/include/FreeInkUIGfxRenderer.h": "adapts the consumer's GfxRenderer.h",
-    "libs/hardware/MetalioPlusBoard/include/MetalioPlusBoard.h": "needs the epdiy submodule (epd_board.h)",
-    "libs/hardware/MetalioPlusBoard/include/MetalioPlusEpdBoard.h": "needs the epdiy submodule (epd_board.h)",
+    "libs/hardware/BoardConfig/boards/metalio/eink4plus/include/MetalioPlusEpdBoard.h":
+        "needs the epdiy submodule (epd_board.h)",
 }
 
 # Public headers only some devices may include: the alone check compiles each for its first device; the device,
 # env and cap checks include it only for its devices. The reason says where the SDK draws that line.
 DEVICE_ONLY = {
-    "libs/hardware/BoardConfig/include/MetalioAudio.h": (
+    "libs/hardware/BoardConfig/boards/metalio/common/include/MetalioAudio.h": (
         ("METALIO_EINK4",),
         "says 'only include in Metalio audio paths'; AudioManager and Microphone include it under "
         "FREEINK_DEVICE_METALIO_EINK4"),
@@ -95,9 +96,13 @@ class Compile:
     defines: list[str]
 
 
+def include_folders() -> list[Path]:
+    return sorted(p for pattern in INCLUDE_GLOBS for p in ROOT.glob(pattern))
+
+
 def public_headers() -> list[str]:
     headers = []
-    for include in sorted(ROOT.glob("libs/*/*/include")):
+    for include in include_folders():
         for path in sorted(include.rglob("*")):
             if path.suffix in (".h", ".hpp") and path.is_file():
                 rel = path.relative_to(ROOT).as_posix()
@@ -107,7 +112,7 @@ def public_headers() -> list[str]:
 
 
 def include_dirs() -> list[str]:
-    return [str(STUBS)] + [str(p) for p in sorted(ROOT.glob("libs/*/*/include"))]
+    return [str(STUBS)] + [str(p) for p in include_folders()]
 
 
 def device_flags() -> list[str]:

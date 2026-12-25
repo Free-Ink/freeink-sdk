@@ -23,7 +23,7 @@
 #include <Arduino.h>
 
 #include "M5Ioe1.h"
-#include "M5Pm1.h"
+#include "../../common/include/M5Pm1.h"
 
 namespace freeink {
 namespace papermono {

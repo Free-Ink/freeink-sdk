@@ -68,7 +68,12 @@ class InputManager {
   // sleep-sliced idle loop) should re-poll quickly while this is set —
   // otherwise a press shorter than the poll period lands in a single sample and
   // is dropped.
-  bool isDebouncePending() const { return lastState != currentState; }
+  bool isDebouncePending() const {
+#if FREEINK_DEVICE_GRAYREADER
+    if (confirmPowerRawPressed != confirmPowerPhysicalPressed) return true;
+#endif
+    return lastState != currentState;
+  }
 
   // Duration between the first button press and final release.
   unsigned long getHeldTime() const;
@@ -532,6 +537,12 @@ class InputManager {
   unsigned long confirmPowerPressStart;
   bool confirmPowerPhysicalPressed;
   bool confirmPowerLongPressActive;
+#if FREEINK_DEVICE_GRAYREADER
+  // Mechanical shared key; match the combined hardware diagnostic's filter.
+  static constexpr unsigned long GRAYREADER_CONFIRM_DEBOUNCE_MS = 25;
+  unsigned long confirmPowerRawChangedAt = 0;
+  bool confirmPowerRawPressed = false;
+#endif
   uint8_t twoButtonPhysicalState;
   unsigned long twoButtonPressStart;
   bool twoButtonLongPressActive;

@@ -52,6 +52,11 @@ cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_e1001.py"]
 expect = "E1001 UC8179: full, windowed fast, waveform switch and deep sleep passed"
 
 [[suite]]
+id = "FreeInkDisplay:grayreader"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_grayreader.py"]
+expect = "GrayReader differential refresh and baseline checks passed"
+
+[[suite]]
 id = "FreeInkDisplay:epdiy-policy"
 cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_epdiy_policy.py"]
 expect = "EPDiy refresh policy: DU small changes"

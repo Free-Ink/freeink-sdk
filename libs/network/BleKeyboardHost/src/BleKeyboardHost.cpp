@@ -246,6 +246,17 @@ uint32_t rawButtonCode(const RawFrame& f, const uint8_t* rest) {
 
 BleKeyboardHost& self() { return BleKeyboardHost::getInstance(); }
 
+// Ends the link without NimBLEClient::disconnect(). That one writes DISCONNECTING after
+// ble_gap_terminate() returns; when the host task has handled the disconnect event by then,
+// the client stays DISCONNECTING for good and end() never finishes (seen on an Xteink X4,
+// h2zero/NimBLE-Arduino#1237). Here only the event changes the client's status.
+void dropLink() {
+  const int rc = ble_gap_terminate(g_client->getConnHandle(), BLE_ERR_REM_USER_CONN_TERM);
+  if (rc != 0 && rc != BLE_HS_EALREADY && rc != BLE_HS_ENOTCONN) {
+    Serial.printf("[BleHid] terminate failed: rc=%d\n", rc);
+  }
+}
+
 // The client can be deleted: its disconnect callback ran and NimBLE reports it
 // DISCONNECTED. deleteClient() on a CONNECTED or DISCONNECTING client only
 // defers the delete, and a deinit() after that leaks NimBLE's client slot.
@@ -457,7 +468,7 @@ bool hasHidService(NimBLEClient* client) {
 void cancelPendingConnect() {
   if (!g_client) return;
   g_client->cancelConnect();
-  if (g_client->isConnected()) g_client->disconnect();
+  if (g_client->isConnected()) dropLink();
 }
 
 // Ends the attempt the connection task is making and waits, at most kTeardownConnectWaitMs, until
@@ -514,7 +525,7 @@ void doConnect(const char* addrStr, uint8_t type) {
 #if FREEINK_BLE_HID_SCAN_DEBUG
     Serial.printf("[BleHid] no HID service: %s\n", addrStr);
 #endif
-    g_client->disconnect();
+    dropLink();
     self().onConnectFailed("Not a HID device");
     return;
   }
@@ -522,7 +533,7 @@ void doConnect(const char* addrStr, uint8_t type) {
 #if FREEINK_BLE_HID_SCAN_DEBUG
     Serial.printf("[BleHid] security failed: %s err=%d\n", addrStr, g_client->getLastError());
 #endif
-    g_client->disconnect();
+    dropLink();
     self().onConnectFailed("Pairing failed");
     return;
   }
@@ -530,7 +541,7 @@ void doConnect(const char* addrStr, uint8_t type) {
 #if FREEINK_BLE_HID_SCAN_DEBUG
     Serial.printf("[BleHid] HID setup failed: %s\n", addrStr);
 #endif
-    g_client->disconnect();
+    dropLink();
     self().onConnectFailed("No HID input report");
     return;
   }
@@ -785,7 +796,7 @@ bool BleKeyboardHost::end(uint32_t timeoutMs) {
   // begin()'s createClient() returns null for good.
   if (g_client) {
     while (!clientReleased()) {
-      if (g_client->isConnected()) g_client->disconnect();
+      if (g_client->isConnected()) dropLink();
       if (millis() - startMs >= budgetMs) return false;
       vTaskDelay(pdMS_TO_TICKS(kTeardownPollMs));
     }
@@ -1090,7 +1101,7 @@ void BleKeyboardHost::disconnect() {
   clearReconnectPlansLocked();
   portEXIT_CRITICAL(&g_mux);
   if (bondedScan) stopScan();
-  if (g_client && g_client->isConnected()) g_client->disconnect();
+  if (g_client && g_client->isConnected()) dropLink();
 }
 
 // --- Pairings ----------------------------------------------------------------

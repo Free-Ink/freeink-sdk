@@ -347,6 +347,7 @@ class FreeInkDisplay {
   bool displayCommitted() const;
   void runMaintenance();
   bool hasPendingMaintenance() const;
+  bool needsControllerIdle() const;
   void controllerIdle();
 
   // debug function

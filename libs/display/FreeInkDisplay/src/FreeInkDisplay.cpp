@@ -1340,6 +1340,10 @@ void FreeInkDisplay::runMaintenance() {
 
 bool FreeInkDisplay::hasPendingMaintenance() const { return _driver && _driver->hasPendingMaintenance(); }
 
+bool FreeInkDisplay::needsControllerIdle() const {
+  return _driver && !_refreshPending && _driver->needsControllerIdle();
+}
+
 void FreeInkDisplay::controllerIdle() {
   if (!_driver) return;
   DisplayPmLock pmLock;

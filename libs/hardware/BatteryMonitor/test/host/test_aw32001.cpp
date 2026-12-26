@@ -2,7 +2,8 @@
 // SGM41562 at 0x03 (crosspoint-reader#4631): status comes from the AW32001's REG08
 // (CHG_STAT [4:3], PG_STAT bit 1), nothing is polled at 0x03 after the first
 // check, and configureCharger() only turns the watchdog off, enables charging and
-// clears EN_HIZ.
+// clears EN_HIZ. Any single transfer of that may be lost: the charger is set up all
+// the same.
 #include <cstdio>
 #include <vector>
 
@@ -25,11 +26,26 @@ bool present = true;
 unsigned awReads = 0;
 unsigned sgmAttempts = 0;
 unsigned writes = 0;
+// Transfers with the AW32001, and the one to lose (0 = none).
+unsigned transfers = 0;
+unsigned lostTransfer = 0;
+bool lost() { return ++transfers == lostTransfer; }
+
+// Charging off and the watchdog on, as the charger powers up.
+void powerUp() {
+  regs[0x01] = 0xAC;
+  regs[0x02] = 0x0F;
+  regs[0x04] = 0xA3;
+  regs[0x05] = 0x7A;
+  regs[0x06] = 0xC0;
+  regs[0x0B] = 0x00;
+}
 }  // namespace
 
 bool hostI2cWrite(const uint8_t addr, const std::vector<uint8_t>& bytes) {
   if (addr == 0x03) ++sgmAttempts;
   if (addr != 0x49 || !present || bytes.size() != 2 || bytes[0] >= sizeof(regs)) return false;
+  if (lost()) return false;
   ++writes;
   regs[bytes[0]] = bytes[1];
   return true;
@@ -40,6 +56,7 @@ bool hostI2cRead(const uint8_t addr, const uint8_t reg, uint8_t* out, const size
     return false;
   }
   if (addr != 0x49 || !present || length != 1 || reg >= sizeof(regs)) return false;
+  if (lost()) return false;
   ++awReads;
   *out = regs[reg];
   return true;
@@ -64,25 +81,20 @@ int main() {
     CHECK(s.externalPowerKnown && s.externalPower == c.usb);
   }
 
-  // The failed SGM41562 check happens once, not on every poll.
-  CHECK(sgmAttempts == 1);
+  // The SGM41562 is looked for at the start only, not on every poll.
+  CHECK(sgmAttempts == 2);
   awReads = 0;
   regs[0x08] = 0x1A;
   hostAdcMv = 2140;
   const auto full = bm.readStatus();
   CHECK(full.chargeCompleteKnown && full.chargeComplete && full.externalPower && !full.charging);
   CHECK(full.chargerStatus == 0x1A);
-  CHECK(awReads == 1 && sgmAttempts == 1);
+  CHECK(awReads == 1 && sgmAttempts == 2);
 
   // Setup: power-on defaults (datasheet reset values) leave charging disabled.
   // Only the watchdog bits, CEB and EN_HIZ change; voltage, current and the
   // SGM41562 steps are not written.
-  regs[0x01] = 0xAC;
-  regs[0x02] = 0x0F;
-  regs[0x04] = 0xA3;
-  regs[0x05] = 0x7A;
-  regs[0x06] = 0xC0;
-  regs[0x0B] = 0x00;
+  powerUp();
   CHECK(BatteryMonitor::configureCharger());
   CHECK(regs[0x05] == 0x1A);  // watchdog off, other bits kept
   CHECK(regs[0x01] == 0xA4);  // CEB cleared: charging enabled
@@ -104,6 +116,25 @@ int main() {
   for (size_t i = 0; i < sizeof(stuck); ++i) CHECK(i == 0x01 || regs[i] == stuck[i]);
   CHECK(BatteryMonitor::configureCharger());  // already set: no writes
   CHECK(writes == 1);
+
+  // Setup is asked for once, at boot: whichever transfer is lost, the check of the chip among them, charging is on
+  // after it.
+  powerUp();
+  activeChargerState = {};
+  transfers = 0;
+  CHECK(BatteryMonitor::configureCharger());
+  const unsigned sound = transfers;
+  CHECK(sound == 5);  // chip ID, then a read and a write for each of the two registers
+  for (lostTransfer = 1; lostTransfer <= sound; ++lostTransfer) {
+    powerUp();
+    activeChargerState = {};
+    transfers = 0;
+    CHECK(BatteryMonitor::configureCharger());
+    CHECK(transfers == sound + 1);
+    CHECK(regs[0x05] == 0x1A && regs[0x01] == 0xA4);
+    CHECK(regs[0x02] == 0x0F && regs[0x04] == 0xA3 && regs[0x06] == 0xC0);
+  }
+  lostTransfer = 0;
 
   present = false;
   CHECK(!BatteryMonitor::configureCharger());

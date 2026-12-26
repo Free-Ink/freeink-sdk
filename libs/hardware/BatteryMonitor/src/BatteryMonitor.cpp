@@ -136,6 +136,18 @@ bool writeReg8(uint8_t addr, uint8_t reg, uint8_t val) {
   return w.endTransmission(true) == 0;
 }
 
+// For finding and setting up the charger, which happens once, at boot: a failed
+// transfer is repeated once. A single lost one would leave an AW32001 not charging,
+// or taken for an SGM41562, until the next boot. Every write sets a whole register,
+// so repeating it is safe.
+bool setupReadReg8(uint8_t addr, uint8_t reg, uint8_t& out) {
+  return readReg8(addr, reg, out) || readReg8(addr, reg, out);
+}
+
+bool setupWriteReg8(uint8_t addr, uint8_t reg, uint8_t val) {
+  return writeReg8(addr, reg, val) || writeReg8(addr, reg, val);
+}
+
 // The charger actually on the bus. A profile's SGM41562 is checked once: when it
 // does not answer and an AW32001 does (chip ID 0x49 at 0x49), status reads go to
 // the AW32001 instead, so every poll stops failing against an empty address.
@@ -154,8 +166,8 @@ const ActiveCharger& activeCharger() {
   c.type = g.chargerType;
   if (g.chargerAddr != 0 && g.chargerType == BoardConfig::ChargerType::Sgm41562) {
     uint8_t probe = 0;
-    if (!readReg8(g.chargerAddr, SGM41562_REG_STATUS, probe) &&
-        readReg8(AW32001_ADDR, AW32001_REG_CHIP_ID, probe) && probe == AW32001_CHIP_ID) {
+    if (!setupReadReg8(g.chargerAddr, SGM41562_REG_STATUS, probe) &&
+        setupReadReg8(AW32001_ADDR, AW32001_REG_CHIP_ID, probe) && probe == AW32001_CHIP_ID) {
       c.addr = AW32001_ADDR;
       c.type = BoardConfig::ChargerType::Aw32001;
     }
@@ -864,22 +876,22 @@ bool BatteryMonitor::configureCharger() {
     // off nothing else resets it. Charge voltage and current are left as found:
     // the SGM41562 steps below don't fit its map.
     uint8_t timer = 0, power = 0;
-    if (!readReg8(c.addr, AW32001_REG_TIMER, timer)) return false;
+    if (!setupReadReg8(c.addr, AW32001_REG_TIMER, timer)) return false;
     if ((timer & AW32001_WATCHDOG) != 0 &&
-        !writeReg8(c.addr, AW32001_REG_TIMER, static_cast<uint8_t>(timer & ~AW32001_WATCHDOG))) {
+        !setupWriteReg8(c.addr, AW32001_REG_TIMER, static_cast<uint8_t>(timer & ~AW32001_WATCHDOG))) {
       return false;
     }
-    if (!readReg8(c.addr, AW32001_REG_POWER_ON, power)) return false;
+    if (!setupReadReg8(c.addr, AW32001_REG_POWER_ON, power)) return false;
     constexpr uint8_t blocked = AW32001_CEB | AW32001_EN_HIZ;
     if ((power & blocked) != 0 &&
-        !writeReg8(c.addr, AW32001_REG_POWER_ON, static_cast<uint8_t>(power & ~blocked))) {
+        !setupWriteReg8(c.addr, AW32001_REG_POWER_ON, static_cast<uint8_t>(power & ~blocked))) {
       return false;
     }
     return true;
   }
   if (c.addr == 0 || c.type != BoardConfig::ChargerType::Sgm41562) return false;
   uint8_t gate = 0xFF;
-  if (!readReg8(c.addr, 0x0B, gate) || gate != 0) return false;
+  if (!setupReadReg8(c.addr, 0x0B, gate) || gate != 0) return false;
   // {register, mask, value}, in stock order (FUN_4200a2d0, build 2912).
   static const uint8_t steps[][3] = {
       {0x05, 0x60, 0x00},  // FUN_4200a1dc(0)
@@ -893,9 +905,9 @@ bool BatteryMonitor::configureCharger() {
   };
   for (const auto& s : steps) {
     uint8_t old = 0;
-    if (!readReg8(c.addr, s[0], old)) return false;
+    if (!setupReadReg8(c.addr, s[0], old)) return false;
     const uint8_t next = static_cast<uint8_t>((old & ~s[1]) | (s[2] & s[1]));
-    if (next != old && !writeReg8(c.addr, s[0], next)) return false;
+    if (next != old && !setupWriteReg8(c.addr, s[0], next)) return false;
   }
   return true;
 #else

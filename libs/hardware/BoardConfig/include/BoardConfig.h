@@ -1164,7 +1164,7 @@ constexpr BoardProfile XTEINK_X3 = {
     // card stays powered through sleep -> battery drain. Shares the display SPI bus
     // (SCLK 8 / MOSI 10); MISO 7, CS 12. NOTE: X4 uses the same GPIO13 but keeps it as
     // power.latch0 (driven by the consumer's sleep path), so it is left unchanged.
-    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 0},
+    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 20000000u},  // 20 MHz SPI (within 25 MHz SD SPI spec & C3 26.7 MHz GPIO-matrix limit)
     {0, 1, 2, 3, 4, 5, 3, false},
     0,
     PIN_UNASSIGNED,
@@ -1196,7 +1196,7 @@ constexpr BoardProfile XTEINK_X3_UC8279 = {
     528,
     {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED},
     XTEINK_DISPLAY_SPI_HZ,  // displaySpiHz: 16 MHz
-    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 0},  // SD powerEnable=GPIO13 (active-high) — see XTEINK_X3
+    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 20000000u},  // SD powerEnable=GPIO13 (active-high), 20 MHz SPI — see XTEINK_X3
     {0, 1, 2, 3, 4, 5, 3, false},
     0,
     PIN_UNASSIGNED,

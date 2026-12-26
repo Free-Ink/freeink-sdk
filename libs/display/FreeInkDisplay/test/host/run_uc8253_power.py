@@ -28,7 +28,21 @@ with tempfile.TemporaryDirectory(prefix="uc8253_power-test-") as directory:
 #define log_e(...) std::fprintf(stderr, __VA_ARGS__)
 inline unsigned long millis() { static unsigned long t; return ++t; }
 inline void delay(unsigned long) {}
-inline int digitalRead(int) { return 0; }
+inline unsigned g_busyHighReadsBeforeLow = 0;
+inline unsigned g_busyLowReadsRemaining = 0;
+inline unsigned g_digitalReads = 0;
+inline int digitalRead(int) {
+  ++g_digitalReads;
+  if (g_busyHighReadsBeforeLow > 0) {
+    --g_busyHighReadsBeforeLow;
+    return HIGH;
+  }
+  if (g_busyLowReadsRemaining > 0) {
+    --g_busyLowReadsRemaining;
+    return 0;
+  }
+  return HIGH;
+}
 ''')
     (root / "BoardConfig.h").write_text('''#pragma once
 namespace BoardConfig {
@@ -36,18 +50,19 @@ inline struct { unsigned short displayWidth=792, displayHeight=528; unsigned dis
 }
 ''')
     (root / "bus/EpdBus.h").write_text('''#pragma once
+#include <Arduino.h>
 #include <cstdint>
 #include <cstddef>
 #include <vector>
 #include <cstring>
 namespace freeink {
-enum class BusyPolarity { X3TwoPhase };
+enum class BusyPolarity { X3TwoPhase, UcIdleHigh };
 class EpdBus {
   uint8_t command=0;
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters;
-  unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0;
-  void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; }
+  unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, idleHighWaits=0, twoPhaseFallbackWaits=0, interruptWaits=0, partialIns=0, partialOuts=0;
+  void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; if(c == 0x91) ++partialIns; if(c == 0x92) ++partialOuts; }
   void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); data(a); data(b); }
   void data(uint8_t) {}
   void data(const uint8_t* p, size_t n) {
@@ -65,7 +80,19 @@ public:
     (c == 0x10 ? oldPlane : newPlane).assign(size_t(h)*wb,v);
   }
   void reset(int) {}
-  void waitBusy(const char* tag) { if (!std::strcmp(tag, " X3_DRF")) ++pollingRefreshWaits; }
+  void waitBusy(const char* tag) {
+    if (tag && !std::strcmp(tag, " X3_DRF")) ++pollingRefreshWaits;
+    if (tag && (!std::strcmp(tag, " X3_GRAY_BASE_DRF") || !std::strcmp(tag, " X3_PRECOND_DRF"))) ++twoPhaseFallbackWaits;
+  }
+  void waitBusy(BusyPolarity p, const char* tag = nullptr) {
+    (void)tag;
+    if (p == BusyPolarity::UcIdleHigh) {
+      ++idleHighWaits;
+      while (digitalRead(0) == 0) {}
+    } else {
+      waitBusy(tag ? tag : "");
+    }
+  }
   void waitRefreshComplete(const char*) { ++interruptWaits; }
   struct Pins { int8_t busy=0; };
   Pins pins() const { return {}; }
@@ -125,6 +152,45 @@ int main() {
  const auto before = bus.refreshes;
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
  assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
+ // Deferred grayscale base and async precondition: polling finish via EpdBus::waitBusy
+ // (zero interrupt waits, busy-wait hooks enabled) and paired PARTIAL_IN/OUT.
+ assert(d.supportsDeferredGrayscaleBase());
+ d.cleanupGrayscaleBuffers(bus, fb.data());
+ const auto preIn = bus.partialIns, preOut = bus.partialOuts, preRef = bus.refreshes;
+ // Normal path: BUSY goes LOW after 1 HIGH read, then returns HIGH after 2 more reads.
+ g_busyHighReadsBeforeLow = 1;
+ g_busyLowReadsRemaining = 3;
+ assert(d.preconditionGrayscaleStart(bus, 0, 0, 792, 528));
+ assert(bus.partialIns == preIn + 1 && bus.partialOuts == preOut && bus.refreshes == preRef + 1);
+ assert(g_busyHighReadsBeforeLow == 0 && g_busyLowReadsRemaining == 2);
+ d.displayFinish(bus, fb.data());
+ assert(bus.partialOuts == preOut + 1 && bus.idleHighWaits == 1 && bus.twoPhaseFallbackWaits == 0 && bus.interruptWaits == 0);
+ assert(g_busyLowReadsRemaining == 0);
+ // Normal deferred grayscale base path: BUSY is LOW immediately and returns HIGH during displayFinish.
+ g_busyHighReadsBeforeLow = 0;
+ g_busyLowReadsRemaining = 3;
+ const auto beforeDeferred = bus.refreshes;
+ assert(d.displayGrayscaleBaseStart(bus, fb.data(), freeink::RefreshMode::Fast, false));
+ assert(bus.refreshes == beforeDeferred + 1 && bus.interruptWaits == 0);
+ assert(g_busyLowReadsRemaining == 2);
+ d.displayFinish(bus, fb.data());
+ assert(bus.partialOuts == preOut + 1 && bus.idleHighWaits == 2 && bus.twoPhaseFallbackWaits == 0 && bus.interruptWaits == 0);
+ assert(g_busyLowReadsRemaining == 0);
+ // Fallback path: BUSY never asserted LOW during start poll -> two-phase waitBusy fallback.
+ d.cleanupGrayscaleBuffers(bus, fb.data());
+ g_busyHighReadsBeforeLow = 0;
+ g_busyLowReadsRemaining = 0;
+ assert(d.displayGrayscaleBaseStart(bus, fb.data(), freeink::RefreshMode::Fast, false));
+ d.displayFinish(bus, fb.data());
+ assert(bus.idleHighWaits == 2 && bus.twoPhaseFallbackWaits == 1 && bus.interruptWaits == 0);
+ // One-shot skipInitPlaneFill skips the 104 KB white-fill in begin(), then resets.
+ bus.oldPlane.clear();
+ bus.newPlane.clear();
+ d.setSkipInitPlaneFill(true);
+ d.begin(bus);
+ assert(bus.oldPlane.empty() && bus.newPlane.empty());
+ d.begin(bus);
+ assert(bus.oldPlane.size() == fb.size() && bus.newPlane.size() == fb.size());
  std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
 }
 """)

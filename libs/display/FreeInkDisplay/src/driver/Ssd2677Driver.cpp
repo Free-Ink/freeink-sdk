@@ -517,7 +517,12 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     if (!isSticky()) powerOn(bus);
     else if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
     sendPacked(bus, _textAa.high(), _textAa.low());
+    // The Picco's table drives gray at the start of the refresh; the Sticky keeps the shared one.
+#if FREEINK_DEVICE_PICCO
+    const auto* text = isSticky() ? lut_picco_se0400_text : lut_picco_se0400_text_early_gray;
+#else  // do not link the Picco's table
     const auto* text = lut_picco_se0400_text;
+#endif
     startRefresh(bus, text);
     const bool sawBusy = bus.isBusy();
     // Both planes are in controller RAM; update charge while the glass drives.

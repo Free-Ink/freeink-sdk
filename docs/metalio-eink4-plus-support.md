@@ -39,6 +39,17 @@ high again afterwards, as the vendor does.
 Not supported yet: the 4G modem and the camera connector. The charger is left
 as the hardware configures it.
 
+Some units carry other chips, which the vendor firmware detects from v2.0.93 on
+and the SDK does not support yet:
+
+| Chip | In place of | Effect |
+|---|---|---|
+| SY7636A panel PMIC, 0x62 | TPS65185 | The panel cannot be powered: nothing is drawn, with either driver |
+| CX2271 gauge, 0x18 | BQ27220 | No battery percentage or voltage; SQUID assumes a panel temperature of 25 °C |
+
+The vendor firmware logs `PMIC detected TPS65185` or `PMIC detected SY7636A` at
+its first panel power-up.
+
 ## Pins
 
 | Function | Wiring |

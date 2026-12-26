@@ -64,7 +64,7 @@ inline bool readRegister(uint8_t reg, uint16_t& value) {
   return true;
 }
 
-// Output latch as last written. The panel power sequence changes these lines
+// Output levels last asked for. The panel power sequence changes these lines
 // several times per frame, so writes come from this copy instead of a re-read.
 inline uint16_t& outputLatch() {
   static uint16_t latch = (1u << PIN_SCREEN_POWER) | (1u << PIN_TOUCH_RESET) | (1u << PIN_RADIO_POWER);
@@ -77,15 +77,17 @@ inline std::mutex& outputMutex() {
 }
 
 // Sets the expander outputs in `mask` to the bits of `value`. Skips the bus when
-// nothing changes. Call from tasks, never an ISR.
+// nothing changes, except after a failed write, which may still have changed the
+// outputs. Call from tasks, never an ISR.
 inline bool setOutputs(uint16_t mask, uint16_t value) {
   std::lock_guard<std::mutex> lock(outputMutex());
+  static bool lastWriteFailed = false;
   uint16_t& latch = outputLatch();
   const uint16_t next = (latch & ~mask) | (value & mask);
-  if (next == latch) return true;
-  if (!writeRegister(2, next)) return false;
-  latch = next;
-  return true;
+  if (next == latch && !lastWriteFailed) return true;
+  latch = next;  // also when the write fails, so a later write does not bring the old levels back
+  lastWriteFailed = !writeRegister(2, next);
+  return !lastWriteFailed;
 }
 
 inline bool setOutput(uint8_t pin, bool high) { return setOutputs(1u << pin, high ? 1u << pin : 0); }

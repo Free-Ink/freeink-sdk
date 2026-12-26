@@ -66,6 +66,9 @@
 #if FREEINK_DRIVER_EPDIY
 #include "driver/EpdiyDriver.h"
 #endif
+#if FREEINK_DRIVER_SQUID
+#include "driver/SquidDriver.h"
+#endif
 #if FREEINK_DRIVER_PAPER_MONO
 #include "driver/PaperMonoDriver.h"
 #endif
@@ -254,6 +257,8 @@ void FreeInkDisplay::selectDriver() {
       _driver = &it8951Driver();
 #elif FREEINK_DRIVER_EPDIY
       _driver = &epdiyDriver();
+#elif FREEINK_DRIVER_SQUID
+      _driver = &squidDriver();
 #endif
       break;
   }
@@ -1401,15 +1406,16 @@ void FreeInkDisplay::refreshVcom() {
   _driver->refreshVcom(_bus);
 }
 
-#if FREEINK_DRIVER_UC8279C
-uint8_t FreeInkDisplay::calibrateVcom() {
-  auto& a4 = uc8279cA4Driver();
-  if (_driver != &a4) return 0;
+bool FreeInkDisplay::supportsVcomCalibration() const { return _driver && _driver->supportsVcomCalibration(); }
+
+int FreeInkDisplay::vcomCalibrationSeconds() const { return _driver ? _driver->vcomCalibrationSeconds() : 0; }
+
+int FreeInkDisplay::calibrateVcom() {
+  if (!supportsVcomCalibration()) return 0;
   DisplayPmLock pmLock;
   syncPendingAsync();
-  return a4.calibrateVcom(_bus);
+  return _driver->calibrateVcom(_bus);
 }
-#endif
 
 void FreeInkDisplay::deepSleep() {
   cancelGrayscalePass();

@@ -361,11 +361,13 @@ class FreeInkDisplay {
   // UC8179/UC8279 panels of the Xteink X4 Pro and X4 Classic): about 9 s, and
   // the image on screen is disturbed, so redraw afterwards.
   void refreshVcom();
-#if FREEINK_DRIVER_UC8279C
-  // Three fresh readings (~30 s). Returns the saved median, or zero on failure.
-  // Redraw after either outcome because measurement disturbs the image.
-  uint8_t calibrateVcom();
-#endif
+  // Measures the panel's VCOM, applies it and stores it. Returns the new VCOM in
+  // the driver's unit, or 0 if unsupported or failed (the old VCOM is kept).
+  // Blocks for several seconds and disturbs the image: redraw afterwards.
+  bool supportsVcomCalibration() const;
+  int calibrateVcom();
+  // About how long calibrateVcom() takes, for a prompt.
+  int vcomCalibrationSeconds() const;
   // How light the panel's four image gray levels look (black, dark, light,
   // white; 0 = black, 255 = white). Even spacing when no driver is selected.
   void imageGrayLevels(uint8_t levels[4]) const;

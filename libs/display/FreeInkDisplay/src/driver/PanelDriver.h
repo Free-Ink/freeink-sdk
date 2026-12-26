@@ -13,15 +13,23 @@
 // controller's own RAM holds the previous frame).
 
 #include <Arduino.h>
+#include <BoardConfig.h>
 
 #include "../../include/GrayscaleCapabilities.h"
 #include "../bus/EpdBus.h"
 
-// Only the Plus dispatches these hooks. Other drivers use the inline defaults.
-#if FREEINK_DEVICE_METALIO_EINK4_PLUS
-#define FREEINK_PLUS_VIRTUAL virtual
+// Virtual only in builds with a raw-parallel panel driver.
+#if FREEINK_CAP_RAW_PANEL
+#define FREEINK_RAW_PANEL_VIRTUAL virtual
 #else
-#define FREEINK_PLUS_VIRTUAL
+#define FREEINK_RAW_PANEL_VIRTUAL
+#endif
+
+// Virtual only in builds with a driver that calibrates VCOM.
+#if FREEINK_CAP_VCOM_CALIBRATION
+#define FREEINK_VCOM_VIRTUAL virtual
+#else
+#define FREEINK_VCOM_VIRTUAL
 #endif
 
 namespace freeink {
@@ -63,6 +71,16 @@ class PanelDriver {
   // takes several seconds and disturbs the image, so the caller redraws the
   // screen afterwards (the sleep image is drawn after it).
   virtual void refreshVcom(EpdBus& bus) { (void)bus; }
+  // Measures the panel's VCOM, applies it and stores it. Returns the new VCOM in
+  // the driver's unit, or 0 on failure (the stored VCOM is kept). Blocks and
+  // disturbs the image: the caller redraws. Drivers that override these must be
+  // listed in FREEINK_CAP_VCOM_CALIBRATION (BoardConfig.h).
+  FREEINK_VCOM_VIRTUAL bool supportsVcomCalibration() const { return false; }
+  FREEINK_VCOM_VIRTUAL int vcomCalibrationSeconds() const { return 0; }  // about how long it takes
+  FREEINK_VCOM_VIRTUAL int calibrateVcom(EpdBus& bus) {
+    (void)bus;
+    return 0;
+  }
   // How light the four image gray levels (black, dark, light, white) look on
   // the panel, 0 = black to 255 = white, as measured with a gray chart. Image
   // dithering quantizes to these. Unmeasured panels report even spacing.
@@ -150,9 +168,9 @@ class PanelDriver {
   // pixel, 0 = white .. 15 = darkest, two pixels per byte (high nibble = left
   // pixel), panel-native rows like the framebuffer. False = not supported
   // here; nothing was sent.
-  FREEINK_PLUS_VIRTUAL bool supportsGray16Image() const { return false; }
+  FREEINK_RAW_PANEL_VIRTUAL bool supportsGray16Image() const { return false; }
   // fast: drive less than a full redraw where the driver can (see each driver).
-  FREEINK_PLUS_VIRTUAL bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false, bool inverted = false) {
+  FREEINK_RAW_PANEL_VIRTUAL bool displayGray16Image(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast = false, bool inverted = false) {
     (void)inverted;
     (void)bus;
     (void)levels;
@@ -169,7 +187,7 @@ class PanelDriver {
   // consumed, when given, reports whether the image is on the glass or headed
   // there; false marks an inline draw failure so the caller can fall back
   // rather than keep a stale screen.
-  FREEINK_PLUS_VIRTUAL bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
+  FREEINK_RAW_PANEL_VIRTUAL bool displayGray16ImageStart(EpdBus& bus, const uint8_t* levels, bool turnOff, bool fast,
                                        bool* consumed = nullptr) {
     (void)fast;
     const bool shown = displayGray16Image(bus, levels, turnOff, fast);
@@ -181,13 +199,13 @@ class PanelDriver {
   // paths[l] holds three numbers for level l (0 = white .. 15 = darkest);
   // what they mean is the driver's (see each driver). nullptr goes back to the
   // driver's built-in levels. False = unsupported or out of range; nothing changed.
-  FREEINK_PLUS_VIRTUAL bool setGray16Levels(EpdBus& bus, const uint8_t (*paths)[3]) {
+  FREEINK_RAW_PANEL_VIRTUAL bool setGray16Levels(EpdBus& bus, const uint8_t (*paths)[3]) {
     (void)bus;
     (void)paths;
     return false;
   }
   // The numbers in use, or the driver's starting point when none were set.
-  FREEINK_PLUS_VIRTUAL bool getGray16Levels(uint8_t (*paths)[3]) const {
+  FREEINK_RAW_PANEL_VIRTUAL bool getGray16Levels(uint8_t (*paths)[3]) const {
     (void)paths;
     return false;
   }
@@ -314,7 +332,7 @@ class PanelDriver {
   // The glass shows this B/W frame (for example an image left on the panel
   // before a reboot). Drivers that track the glass level of each pixel draw
   // the next frame from it. Default: ignored.
-  FREEINK_PLUS_VIRTUAL void setGlassFrame(EpdBus& bus, const uint8_t* bw, bool inverted) {
+  FREEINK_RAW_PANEL_VIRTUAL void setGlassFrame(EpdBus& bus, const uint8_t* bw, bool inverted) {
     (void)inverted;
     (void)bus;
     (void)bw;
@@ -400,4 +418,5 @@ class PanelDriver {
 
 }  // namespace freeink
 
-#undef FREEINK_PLUS_VIRTUAL
+#undef FREEINK_RAW_PANEL_VIRTUAL
+#undef FREEINK_VCOM_VIRTUAL

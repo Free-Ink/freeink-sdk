@@ -26,6 +26,15 @@ wait, whichever manager starts first. A failed setup must stay cached, so no rai
 in use is switched off later, and the power button must keep working. A failed
 expander read or mode write must not leave the touch controller in reset.
 
+## E-Ink4-Plus IO expander
+
+```sh
+python3 libs/hardware/BoardConfig/test/host/run_metalio_plus_expander.py
+```
+
+Runs `MetalioEInk4PlusBoard.h` against a model expander. After a failed output
+write the next one must reach the bus, even when it changes nothing.
+
 ## UI, books, credentials, and input
 
 ```sh
@@ -162,6 +171,7 @@ python3 libs/display/FreeInkDisplay/test/host/run_uc8279.py
 python3 libs/display/FreeInkDisplay/test/host/run_uc8279c_a4.py
 python3 libs/display/FreeInkDisplay/test/host/run_uc8253_power.py
 python3 libs/display/FreeInkDisplay/test/host/run_picco.py
+python3 libs/display/FreeInkDisplay/test/host/run_squid_policy.py
 python3 libs/display/FreeInkDisplay/test/host/run_e1001.py
 ```
 

@@ -275,3 +275,23 @@ releasing storage ownership.
 
 Real-device checks must include host sleep/resume, clean eject, slow writes and
 SPI/SDMMC card flush failures.
+
+## Firmware builds
+
+```sh
+tools/build-test/build_boards.py sdk --ref HEAD
+tools/build-test/build_boards.py crosspoint --project ../crosspoint-reader --ref HEAD
+```
+
+Needs PlatformIO (or the pioarduino IDE extension). `sdk` builds every env in
+`platformio.sample.ini` the way an external project would; `crosspoint` builds
+one env per board of a CrossPoint checkout, which is copied and not modified.
+The SDK is copied from this checkout, including uncommitted files. With
+`--ref`, each env is also built from that git ref and the firmware is compared
+section by section: a change that should not alter behaviour must report
+`identical`. An env that builds only with this checkout is reported as
+`NOT COMPARED` and the run fails. `sdk` builds the ref from the ref's own sample
+ini, so moved libraries compare; for `crosspoint`, pass a CrossPoint checkout that
+matches the ref with `--ref-project`. `__DATE__` and `__TIME__` are pinned so unchanged code produces
+identical bytes. Builds go to `--work-dir` (default: the system temporary
+directory), which needs several GB.

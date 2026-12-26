@@ -2733,6 +2733,10 @@ constexpr unsigned long PICCO_TOUCH_STALE_MS = 3000;
 // confirms a lift with two more reads 1 ms apart.
 constexpr uint8_t PICCO_DRAIN_REPORTS = 16;
 constexpr uint8_t PICCO_LIFT_CONFIRM_READS = 2;
+// Read as they come, a lift stands once those two reads show no contact. A batch read late holds the contact that
+// follows it as well: one stamped more than this many controller ticks after the lift is the next touch, not a
+// dropout. Well above the 2 ms of the live rule, well below the pause between two taps of a finger.
+constexpr uint16_t PICCO_DROPOUT_TICKS = 20;
 #if FREEINK_DEVICE_PICCO
 // The TMA525C's default initial movement threshold (PIP parameter 0x0A)
 // suppresses position updates until the finger moves 30 px from touch-down.
@@ -2813,6 +2817,7 @@ int piccoInitialDistance(bool write) {
 
 void InputManager::beginTma525c() {
   piccoUseFt6336 = false;
+  piccoNextTouchLen = 0;
   const auto caps = probeTma525c();
   touchDataEnabled = (caps & TMA525C_PRESENT) != 0;
 #if FREEINK_DEVICE_PICCO
@@ -3098,7 +3103,7 @@ bool InputManager::pollTma525c(const unsigned long now) {
   // INT low = report pending. Release comes from the lift-off record; the
   // controller can go quiet while a finger rests still, so the hold-over is only
   // a long safety net for a missed lift-off (it must outlast a long press).
-  if (t.irq >= 0 && digitalRead(t.irq) != LOW) {
+  if (piccoNextTouchLen == 0 && t.irq >= 0 && digitalRead(t.irq) != LOW) {
     if (touchPressed && static_cast<int32_t>(now - touchReleaseAt) >= 0) {
 #if FREEINK_DEVICE_PICCO
       piccoTap.valid = false;
@@ -3130,8 +3135,12 @@ bool InputManager::pollTma525c(const unsigned long now) {
       ++confirmReads;
       continue;
     }
-    const auto report = readTma525cReport(now);
+    const auto report = readTma525cReport(now, lifted);
     if (report == Tma525cReport::None) continue;  // not a touch report; the cap bounds a stuck INT
+    if (report == Tma525cReport::NextTouch) {
+      releaseTma525c(now);
+      return true;
+    }
     if (report == Tma525cReport::Contacts) {
       sawContact = true;
       lifted = false;
@@ -3146,10 +3155,16 @@ bool InputManager::pollTma525c(const unsigned long now) {
   return n >= PICCO_DRAIN_REPORTS && sawContact && t.irq >= 0 && digitalRead(t.irq) == LOW;
 }
 
-InputManager::Tma525cReport InputManager::readTma525cReport(const unsigned long now) {
+InputManager::Tma525cReport InputManager::readTma525cReport(const unsigned long now, const bool lifted) {
   const auto& t = BoardConfig::ACTIVE.touch;
   uint8_t buf[128];
-  const uint16_t len = piccoReadReport(t.i2cAddress, buf, sizeof(buf));
+  uint16_t len = piccoNextTouchLen;
+  if (len != 0) {
+    memcpy(buf, piccoNextTouch, len);
+    piccoNextTouchLen = 0;
+  } else {
+    len = piccoReadReport(t.i2cAddress, buf, sizeof(buf));
+  }
   if (len < 7 || buf[2] != PICCO_REPORT_TOUCH) return Tma525cReport::None;
   const uint8_t count = buf[5] & 0x1F;
   constexpr uint8_t headerBytes = 7;
@@ -3212,14 +3227,23 @@ InputManager::Tma525cReport InputManager::readTma525cReport(const unsigned long 
     }
   }
   next.reportedCount = next.count;
+  const uint16_t tick = buf[3] | (buf[4] << 8);
   // No live contact: the caller confirms the lift before releasing.
-  if (next.count == 0 && touchPressed) return Tma525cReport::Lifted;
+  if (next.count == 0 && touchPressed) {
+    if (!lifted) piccoLiftTick = tick;
+    return Tma525cReport::Lifted;
+  }
+  if (lifted && next.count != 0 && static_cast<uint16_t>(tick - piccoLiftTick) > PICCO_DROPOUT_TICKS) {
+    // One poll reports one tap, so this touch waits for the next.
+    piccoNextTouchLen = static_cast<uint8_t>(headerBytes + count * recordBytes);
+    memcpy(piccoNextTouch, buf, piccoNextTouchLen);
+    return Tma525cReport::NextTouch;
+  }
 #if FREEINK_DEVICE_PICCO
   if (piccoRefining && next.count) {
     // Trust the ghost filter, but exclude frames that also contained a lift.
     const bool singleContact = next.count == 1 && liveCount == count;
     const auto& point = next.points[0].point;
-    const uint16_t tick = buf[3] | (buf[4] << 8);
     if (!touchPressed) {
       piccoDownTick = tick;
       piccoTap = point;

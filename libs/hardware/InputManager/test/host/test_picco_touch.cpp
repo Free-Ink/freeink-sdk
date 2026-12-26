@@ -238,6 +238,88 @@ static void checkTapRefinement() {
   Wire.sync();
 }
 
+// One contact record as the controller sends it, with its clock: 1 down, 2 moved, 3 lift.
+static std::vector<uint8_t> stamped(uint8_t id, uint16_t x, uint16_t y, uint8_t event, uint16_t tick) {
+  auto report = contacts({{id, x, y, event}});
+  report[3] = tick & 255;
+  report[4] = tick >> 8;
+  return report;
+}
+
+// A poll that comes late finds a tap's lift and the next tap's reports in one queue.
+static void checkTapsReadInOneGo() {
+  for (const bool refining : {false, true}) {
+    InputManager input;
+    Wire.maxContacts = refining ? 2 : 1;
+    Wire.stockDistance = 30;
+    input.begin();
+    float x, y;
+    // Polls until the queue is read and one pass more; the taps reported, by the first tap's screen y and the last's.
+    auto poll = [&](float& firstY, float& lastY) {
+      int taps = 0;
+      for (int i = 0; i < 5; ++i) {
+        fakeNow += 10;
+        input.update();
+        assert(!input.wasTouchLongPress(x, y));
+        if (!input.wasTouchTap(x, y)) continue;
+        if (taps++ == 0) firstY = y;
+        lastY = y;
+      }
+      assert(!input.isTouchPressed());
+      return taps;
+    };
+    float firstY = 0, lastY = 0;
+    struct Second {
+      uint8_t id;
+      uint16_t x;
+    };
+    // The same finger number or a new one, on the same spot or elsewhere.
+    for (const Second second : {Second{0, 100}, Second{1, 100}, Second{0, 160}, Second{1, 300}}) {
+      // Clock values that also run over the 16-bit end between lift and touch.
+      for (const uint16_t start : {uint16_t(1000), uint16_t(65436)}) {
+        const auto at = [&](int t) { return static_cast<uint16_t>(start + t); };
+        Wire.push(stamped(0, 100, 200, 1, at(0)));
+        Wire.push(stamped(0, 101, 200, 3, at(60)));
+        Wire.push(stamped(second.id, second.x, 200, 1, at(140)));
+        Wire.push(stamped(second.id, second.x, 200, 3, at(200)));
+        assert(poll(firstY, lastY) == 2);
+        assert(std::lround(firstY * 479) == 99 && std::lround(lastY * 479) == second.x - 1);
+
+        // The first tap's touch was read in time, only its lift was not.
+        send(input, stamped(0, 100, 200, 1, at(0)));
+        Wire.push(stamped(0, 100, 200, 3, at(60)));
+        Wire.push(stamped(second.id, second.x, 200, 1, at(140)));
+        Wire.push(stamped(second.id, second.x, 200, 3, at(200)));
+        assert(poll(firstY, lastY) == 2);
+      }
+    }
+    // Three taps, and one whose lift is still to come.
+    for (int i = 0; i < 3; ++i) {
+      Wire.push(stamped(0, 100, 200, 1, 1000 + 150 * i));
+      Wire.push(stamped(0, 100, 200, 3, 1060 + 150 * i));
+    }
+    assert(poll(firstY, lastY) == 3);
+    Wire.push(stamped(0, 100, 200, 1, 1000));
+    Wire.push(stamped(0, 100, 200, 3, 1060));
+    Wire.push(stamped(0, 100, 200, 1, 1140));
+    fakeNow += 10;
+    input.update();
+    assert(input.wasTouchTap(x, y));
+    fakeNow += 10;
+    input.update();
+    assert(input.wasTouchPressed() && input.isTouchPressed() && !input.wasTouchTap(x, y));
+    send(input, stamped(0, 100, 200, 3, 1200));
+    assert(input.wasTouchTap(x, y));
+
+    // A contact that is back within a few ticks is the same touch: a dropout, not a second tap.
+    Wire.push(stamped(0, 100, 200, 1, 1000));
+    Wire.push(stamped(0, 100, 200, 3, 1060));
+    Wire.push(stamped(0, 100, 200, 2, 1068));
+    Wire.push(stamped(0, 100, 200, 3, 1100));
+    assert(poll(firstY, lastY) == 1);
+  }
+}
+
 // Exercise the actual FT6336U fallback through the same public SDK entry
 // point as the original Picco controller. Coordinates are raw portrait.
 static void ftFrame(InputManager& input, unsigned count, std::initializer_list<Finger> fingers, bool irq = true) {
@@ -617,6 +699,7 @@ int main() {
     assert(in2.wasTouchTap(tx, ty));
   }
 
+  checkTapsReadInOneGo();
   std::puts("Picco TMA525C touch and power-on initialization passed");
   checkFt6336();
 }

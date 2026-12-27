@@ -1,5 +1,7 @@
 #pragma once
 
+#include <type_traits>
+
 #include "../../FreeInkUICore.h"
 #include "../controls/button.h"
 #include "../keyboard/key-grid.h"
@@ -429,7 +431,7 @@ class TouchHoldRouter {
         // occlude and slide low on e-paper). A tap is bounded by the slop
         // radius, so dispatching the key the press landed on is what the
         // user meant — a >slop drag is a swipe and never reaches here.
-        if (!result.event && heldActive >= 0) {
+        if (!result.event && heldActive >= 0 && static_cast<size_t>(heldActive) < interactions.publishedCount()) {
           const Interaction& held = interactions.publishedData()[heldActive];
           if (!hasState(held.state, StateDisabled) && acceptsInput(held.inputMask, InputTouch)) {
             result.event = ActionEvent{held.action, held.value, held.state};
@@ -593,8 +595,9 @@ inline bool keyboardSingleCharacter(const char* label) {
   return label[i] == '\0';
 }
 
-template <size_t MaxInteractions>
-void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& props) {
+template <size_t MaxInteractions, bool BlackFlash = false>
+void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& props,
+              std::integral_constant<bool, BlackFlash> = {}) {
   if (!props.layout || !props.layout->rows || props.layout->rowCount == 0) return;
   StyleSet styles = props.keyStyles.unset() ? defaultKeyStyles() : props.keyStyles;
   if (props.keyRadius > 0) setStyleRadius(styles, props.keyRadius);
@@ -715,7 +718,70 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
       trim = static_cast<int16_t>(trim > 8 ? trim - 8 : 0);
       altHintTopInset = static_cast<int16_t>(trim / 2);
     }
+    // Delete, Shift, and the script switch use universal glyphs. Symbol-page
+    // Shift keys keep their explicit "#+=" / "123" labels. Hoisted above the
+    // flash block so a BlackFill flash can draw the same glyph inverted.
+    const bool iconShift = key.kind == KeyKind::Shift && !key.label && !props.shiftLabel;
+    const BitmapRef kindIcon = key.kind == KeyKind::Delete
+                                   ? lucideDeleteIcon28()
+                                   : (key.kind == KeyKind::Lang ? lucideGlobeIcon24() : lucideArrowBigUpIcon24());
+    // BlackFill flash: the key draws at rest with a solid black square inset
+    // past the border and the corner anti-aliasing on top, and its content
+    // (label or icon) drawn white over the square. The focused style must not
+    // paint under it — a flash cycle that touches gray pixels cannot be
+    // converged by the fast black/white refresh paths some panels run
+    // between full passes.
+    const bool blackFlash = BlackFlash && frame.isFlashing(action, key.value);
+    const char* flashLabel = nullptr;
+    BitmapRef flashIcon{};
+    if (blackFlash) {
+      // The key's content re-draws inverted (white) over the black square:
+      // its core pixels stay pure black/white, so the flash cycle keeps that
+      // property. Alt-hint keys lose their tiny corner hint for the flash.
+      flashLabel = bp.label && bp.label[0] ? bp.label : (hasAltHint || wideCharacter ? label : nullptr);
+      if (key.kind == KeyKind::Delete || key.kind == KeyKind::Lang || iconShift) flashIcon = kindIcon;
+      bp.label = nullptr;
+      bp.icon = {};
+      bp.iconAsset = {};
+      bp.styles.focused = styles.normal;
+    }
     button(frame, keyRect, bp);
+    if (blackFlash) {
+      const int16_t inset = static_cast<int16_t>(props.keyRadius) + 1;
+      if (keyRect.width > 2 * inset && keyRect.height > 2 * inset) {
+        frame.target().fill(Rect{static_cast<int16_t>(keyRect.x + inset), static_cast<int16_t>(keyRect.y + inset),
+                             static_cast<int16_t>(keyRect.width - 2 * inset),
+                             static_cast<int16_t>(keyRect.height - 2 * inset)},
+                            Paint::solid(Color::Black));
+        if (flashIcon) {
+          const int16_t maxSize =
+              static_cast<int16_t>((keyRect.height < keyRect.width ? keyRect.height : keyRect.width) - 2 * inset);
+          const int16_t nativeSize = static_cast<int16_t>(flashIcon.width < flashIcon.height ? flashIcon.width : flashIcon.height);
+          const int16_t iconSize = nativeSize < maxSize ? nativeSize : maxSize;
+          frame.target().bitmap(centeredRect(keyRect, Size{iconSize, iconSize}), flashIcon, BitmapMode::Contain,
+                                Paint::solid(Color::White));
+        } else if (flashLabel) {
+          TextStyle flashText = bp.text;
+          flashText.align = TextAlign::Center;
+          flashText.maxLines = 1;
+          flashText.color = Color::White;
+          if (wideCharacter) {
+            drawCharacter(keyRect.inset(bp.padding), flashLabel, flashText);
+            return;
+          }
+          const int16_t lh = frame.target().lineHeight(flashText.font);
+          const Size ts = frame.target().measureText(flashText.font, flashLabel, flashText);
+          const int16_t availW = static_cast<int16_t>(keyRect.width - 2 * inset);
+          const int16_t availH = static_cast<int16_t>(keyRect.height - 2 * inset);
+          if (ts.width > 0 && availW >= ts.width && availH >= lh) {
+            frame.target().text(Rect{static_cast<int16_t>(keyRect.x + (keyRect.width - ts.width) / 2),
+                                     static_cast<int16_t>(keyRect.y + (keyRect.height - lh) / 2), ts.width, lh},
+                                flashLabel, flashText);
+          }
+        }
+      }
+      return;
+    }
 
     if (wideCharacter) {
       const State resolvedState = frame.stateFor(action, key.value, state);
@@ -725,18 +791,12 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
       return;
     }
 
-    // Delete, Shift, and the script switch use universal glyphs. Symbol-page
-    // Shift keys keep their explicit "#+=" / "123" labels.
-    const bool iconShift = key.kind == KeyKind::Shift && !key.label && !props.shiftLabel;
     if (key.kind == KeyKind::Delete || key.kind == KeyKind::Lang || iconShift) {
       const Paint ink = styles.resolve(frame.stateFor(action, key.value, state)).foreground;
       const int16_t maxSize = keyRect.height < keyRect.width ? keyRect.height : keyRect.width;
-      const BitmapRef icon = key.kind == KeyKind::Delete
-                                 ? lucideDeleteIcon28()
-                                 : (key.kind == KeyKind::Lang ? lucideGlobeIcon24() : lucideArrowBigUpIcon24());
-      const int16_t nativeSize = static_cast<int16_t>(icon.width < icon.height ? icon.width : icon.height);
+      const int16_t nativeSize = static_cast<int16_t>(kindIcon.width < kindIcon.height ? kindIcon.width : kindIcon.height);
       const int16_t iconSize = nativeSize < maxSize ? nativeSize : maxSize;
-      frame.target().bitmap(centeredRect(keyRect, Size{iconSize, iconSize}), icon, BitmapMode::Contain, ink);
+      frame.target().bitmap(centeredRect(keyRect, Size{iconSize, iconSize}), kindIcon, BitmapMode::Contain, ink);
       return;
     }
 

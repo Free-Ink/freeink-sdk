@@ -1,12 +1,14 @@
 // Boards with a usbDetect pin but no charger IC can still report external power:
-// the pin is the input rail's presence signal. The PaperS3 needs exactly this —
-// with a full battery the charger stops (isCharging() goes false) while the cable
-// stays plugged in, so isCharging() alone cannot answer "am I on USB?".
+// the pin is the input rail's presence signal. With a full battery the charger
+// stops (isCharging() goes false) while the cable stays plugged in, so
+// isCharging() alone cannot answer "am I on USB?".
 //
-// The polarity matters: the PaperS3's GPIO5 is actively driven LOW while a cable
-// is attached (measured on hardware), which is why BoardProfile carries
-// usbDetectActiveHigh and the pin is read with the pull that puts a disconnected
-// line in the absent state.
+// The polarity matters: some boards drive the pin LOW while a cable is attached,
+// which is why BoardProfile carries usbDetectActiveHigh and the pin is read with
+// the pull that puts a disconnected line in the absent state.
+//
+// The PaperS3 itself has no usable detect pin: GPIO5 reads LOW with and without
+// a cable (measured on hardware), so its profile leaves usbDetect unassigned.
 
 #include <Arduino.h>  // the host stub (hostDigitalPin)
 #include <cstddef>
@@ -35,8 +37,12 @@ void check(bool ok, const char* what) {
 }  // namespace
 
 int main() {
-  // PaperS3: usbDetect GPIO5, active-low, no gauge, no charger.
+  check(BoardConfig::M5PAPER_S3.usbDetect == BoardConfig::PIN_UNASSIGNED, "PaperS3: no USB-detect pin");
+
+  // An active-low detect pin on a board with no gauge and no charger.
   BoardConfig::ACTIVE = BoardConfig::M5PAPER_S3;
+  BoardConfig::ACTIVE.usbDetect = 5;
+  BoardConfig::ACTIVE.usbDetectActiveHigh = false;
   BatteryMonitor monitor;
 
   bool known = false;
@@ -51,7 +57,6 @@ int main() {
 
   // The default polarity (documented "HIGH = USB present") still reads the other
   // way round, so boards that rely on it are unaffected.
-  BoardConfig::ACTIVE = BoardConfig::M5PAPER_S3;
   BoardConfig::ACTIVE.usbDetectActiveHigh = true;
   hostDigitalPin = HIGH;
   check(monitor.isExternalPowerPresent(&known), "active-high board: HIGH -> present");

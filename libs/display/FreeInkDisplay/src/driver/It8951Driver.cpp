@@ -61,11 +61,11 @@ const It8951Config& it8951DefaultConfig() {
       13,                   // miso (M5Paper: GPIO13, shared with SD)
       10000000,             // 10 MHz SPI
       IT8951_ROTATE_AUTO,   // pick 0°/90° from the reported panel orientation
-      0,                    // vcomMv: 0 -> keep the panel's factory OTP VCOM
+      2300,                 // vcomMv: -2.30 V, as M5Stack's M5EPD driver sets on every init. An SPI-set
+                            // VCOM does not survive a reset, so 0 would leave the controller default.
       2,                    // fullMode  = GC16 (ghost-clearing; Full/Half/wake/periodic)
       1,                    // fastMode  = DU   (2-level B/W, fast)
-      6,                    // grayMode  = DU4  (4-level DIRECT update: differential,
-                            //                   only changed pixels move -> no flash)
+      7,                    // grayMode  = DU4  (4-level differential direct update; mode 6 is A2)
       8,                    // ghostClearInterval: GC16 clear every 8 differential refreshes
       0x001236E0,           // imgBufFallbackAddr (typical M5Paper IT8951 buffer base)
   };
@@ -357,6 +357,12 @@ void It8951Driver::begin(EpdBus& bus) {
   waitReady();
   getDeviceInfo();
   writeReg(REG_I80CPCR, 0x0001);  // enable host packed write
+#ifdef IT8951_PROBE_DEBUG
+  // Diagnostic: the VCOM the controller woke with, before the config's value is applied.
+  writeCommand(CMD_VCOM);
+  writeData(0x0000);  // 0 = get
+  if (Serial) Serial.printf("[it8951] VCOM at init: %u mV, config: %u mV\n", readData(), _cfg.vcomMv);
+#endif
   setVcom(_cfg.vcomMv);
 
   // Resolve rotation: AUTO picks 90° when the panel reports portrait so the

@@ -149,6 +149,11 @@ void PowerManager::powerDownRailsForSleep() {
   // gated-rail equivalent, and the wake path (piccoReadId) releases the hold
   // before the reset pulse.
   const uint8_t resetSleepLevel = LOW;
+#elif FREEINK_DEVICE_WS397
+  // The panel rail is PMIC ALDO3 (switched off above), not display.powerEnable,
+  // so the heuristic below would pick HIGH and back-power the off SSD1677.
+  // EpdBus releases the hold before the wake reset pulse.
+  const uint8_t resetSleepLevel = LOW;
 #else
   const uint8_t resetSleepLevel = b.display.powerEnable >= 0 ? LOW : HIGH;
 #endif
@@ -157,14 +162,34 @@ void PowerManager::powerDownRailsForSleep() {
   // SD enable OFF = the inactive level: LOW for active-high enables, HIGH for the
   // active-low ones (e.g. X4 Pro's GPIO5, which powers the card while held LOW).
   holdRailOff(b.sd.powerEnable, b.sd.powerActiveHigh ? LOW : HIGH);
+  // With no rail to cut, the card stays powered through sleep, and
+  // esp_sleep_config_gpio_isolate() would leave its chip-select floating — an
+  // undefined selection state for a card that is still listening. Hold CS
+  // DEASSERTED (HIGH) instead, so it idles deselected. Skipped where the rail
+  // IS cut, for the same reason RESET is not held HIGH there: driving an input
+  // of an unpowered chip can back-power it through its protection diode.
+  // SDCardManager::begin() and BoardConfig::releaseSdRail() drop the hold.
+  // Opt-in per board: see SdPins::holdCsInSleep.
+  if (b.sd.holdCsInSleep && b.sd.powerEnable < 0) holdRailOff(b.sd.cs, HIGH);
   holdRailOff(b.touch.powerEnable, b.touch.powerEnableActiveHigh ? LOW : HIGH);
+  // Boards with no touch rail have nothing to cut, so the digitizer would keep
+  // scanning all through deep sleep — a GT911 costs several mA there, which on
+  // its own is the difference between a milliamp-class and a microamp-class
+  // sleep. Park it in reset instead (asserted LOW). Opt-in per board: see
+  // TouchConfig::holdResetInSleep for why this is not inferred from a missing
+  // powerEnable. InputManager's touch bring-up releases the hold on wake.
+  if (b.touch.holdResetInSleep) holdRailOff(b.touch.reset, LOW);
   // The mic enable also carries a polarity flag; OFF is the inactive level.
   holdRailOff(b.mic.enable, b.mic.enableActiveHigh ? LOW : HIGH);
 }
 
 void PowerManager::deepSleep() {
+  // ESP-IDF 6.1 declares this for the S31 but does not build it.
+#if !CONFIG_IDF_TARGET_ESP32S31
   esp_sleep_config_gpio_isolate();
-#if !FREEINK_MCU_C61
+#endif
+  // Chips that hold single pads through deep sleep (C61, S31) have no global switch.
+#if !SOC_GPIO_SUPPORT_HOLD_SINGLE_IO_IN_DSLP
   gpio_deep_sleep_hold_en();
 #endif
   esp_deep_sleep_start();

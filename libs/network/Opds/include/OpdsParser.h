@@ -62,7 +62,8 @@ class OpdsParser final : public Print {
   void flush() override;
 
   bool error() const;
-  bool truncated() const { return feedTruncated; }
+  bool truncated() const { return facetsTruncated || omittedEntryCount != 0; }
+  size_t truncatedEntryTotal() const { return omittedEntryCount == 0 ? 0 : entryLimit + omittedEntryCount; }
 
   operator bool() { return !error(); }
 
@@ -121,11 +122,13 @@ class OpdsParser final : public Print {
   // Parser state
   bool inEntry = false;
   bool inFeedTitle = false;
-  bool inTitle = false;
+  size_t titleDepth = 0;
   bool inAuthor = false;
   bool inAuthorName = false;
   bool inId = false;
   bool collectCurrentEntry = false;
+  bool entryHasTitle = false;
+  bool entryHasHref = false;
   // Best acquisition rank committed for the current entry, and whether that
   // href points at a plain EPUB (see opdsAcquisitionRank()).
   int entryAcqRank = -1;
@@ -152,5 +155,6 @@ class OpdsParser final : public Print {
   bool descInMarkup = false;
 
   bool errorOccured = false;
-  bool feedTruncated = false;
+  bool facetsTruncated = false;
+  size_t omittedEntryCount = 0;
 };

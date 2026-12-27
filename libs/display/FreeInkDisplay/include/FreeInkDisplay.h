@@ -325,6 +325,15 @@ class FreeInkDisplay {
   void requestResync(uint8_t settlePasses = 0);
   // True while book pages are presented (see PanelDriver::setReaderRefresh).
   void setReaderRefresh(bool reading);
+#if FREEINK_DEVICE_EEGO_A4
+  // Opt in after begin() to split gray turns and shorter monochrome drives.
+  // Call controllerIdle() under the display lock between turns to finish
+  // any pending gray correction, then to upload the next predicted page.
+  void enableDirectGray();
+  // Fill the three contiguous BW, LSB and MSB planes under the display lock.
+  // The next idle call may use them. A null pointer means no prediction.
+  uint8_t* nextGrayPage(size_t planeBytes);
+#endif
   // True asks overlay passes for every gray level (see PanelDriver::setOverlayFullTone).
   void setOverlayFullTone(bool fullTone);
   // One-shot work to run while the next display call's page-turn waveform

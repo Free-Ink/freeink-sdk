@@ -154,6 +154,7 @@ int main() {
   // Stock charger init: gated on REG0B == 0, then read-modify-write per step.
   regs[0x0B] = 0x01;
   CHECK(!BatteryMonitor::configureCharger());
+  CHECK(!BatteryMonitor::chargerSetupOwed());  // it answered: there is nothing to do
   CHECK(regs[0x04] == 0x00);  // nothing written
   regs[0x0B] = 0x00;
   regs[0x01] = 0xFF;  // other bits must survive
@@ -192,6 +193,15 @@ int main() {
     CHECK(std::memcmp(regs, set, sizeof(regs)) == 0);
   }
   lostTransfer = 0;
+
+  // Not reached at boot: still owed, until a later call gets through.
+  present = false;
+  CHECK(!fromPowerUp());
+  CHECK(BatteryMonitor::chargerSetupOwed());
+  present = true;
+  CHECK(BatteryMonitor::configureCharger());
+  CHECK(!BatteryMonitor::chargerSetupOwed());
+  CHECK(std::memcmp(regs, set, sizeof(regs)) == 0);
 
   regs[0x06] = 0x81;
   CHECK(BatteryMonitor::enterShipMode());

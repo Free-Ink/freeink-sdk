@@ -26,10 +26,15 @@ bool present = true;
 unsigned awReads = 0;
 unsigned sgmAttempts = 0;
 unsigned writes = 0;
+unsigned attempts = 0;  // transfers asked for at any address
 // Transfers with the AW32001, and the one to lose (0 = none).
 unsigned transfers = 0;
 unsigned lostTransfer = 0;
-bool lost() { return ++transfers == lostTransfer; }
+bool lostTwice = false;  // its repeat too
+bool lost() {
+  ++transfers;
+  return transfers == lostTransfer || (lostTwice && transfers == lostTransfer + 1);
+}
 
 // Charging off and the watchdog on, as the charger powers up.
 void powerUp() {
@@ -43,6 +48,7 @@ void powerUp() {
 }  // namespace
 
 bool hostI2cWrite(const uint8_t addr, const std::vector<uint8_t>& bytes) {
+  ++attempts;
   if (addr == 0x03) ++sgmAttempts;
   if (addr != 0x49 || !present || bytes.size() != 2 || bytes[0] >= sizeof(regs)) return false;
   if (lost()) return false;
@@ -51,6 +57,7 @@ bool hostI2cWrite(const uint8_t addr, const std::vector<uint8_t>& bytes) {
   return true;
 }
 bool hostI2cRead(const uint8_t addr, const uint8_t reg, uint8_t* out, const size_t length) {
+  ++attempts;
   if (addr == 0x03) {
     ++sgmAttempts;
     return false;
@@ -136,10 +143,55 @@ int main() {
   }
   lostTransfer = 0;
 
+  // The bus dead at boot, for the check of the chip too: the setup is still owed, and done by the next call that gets
+  // through. Before, the reader took the charger for an SGM41562 from then on.
+  CHECK(!BatteryMonitor::chargerSetupOwed());
+  powerUp();
+  activeChargerState = {};
   present = false;
   CHECK(!BatteryMonitor::configureCharger());
-  CHECK(!bm.isExternalPowerPresent(&known) && !known);
+  CHECK(BatteryMonitor::chargerSetupOwed());
+  // Until then a status read looks for neither chip again.
+  attempts = 0;
   CHECK(!bm.readStatus().chargingKnown);
+  CHECK(attempts == 1);
+  present = true;
+  regs[0x08] = 0x0A;
+  CHECK(BatteryMonitor::chargerSetupOwed());
+  CHECK(BatteryMonitor::configureCharger());
+  CHECK(!BatteryMonitor::chargerSetupOwed());
+  CHECK(bm.isCharging());
+  CHECK(regs[0x05] == 0x1A && regs[0x01] == 0xA4);
+
+  // Both tries of any one transfer lost: owed as well.
+  for (lostTransfer = 1; lostTransfer <= sound; ++lostTransfer) {
+    powerUp();
+    activeChargerState = {};
+    transfers = 0;
+    lostTwice = true;
+    CHECK(!BatteryMonitor::configureCharger());
+    CHECK(BatteryMonitor::chargerSetupOwed());
+    lostTwice = false;
+    CHECK(BatteryMonitor::configureCharger());
+    CHECK(!BatteryMonitor::chargerSetupOwed());
+    CHECK(regs[0x05] == 0x1A && regs[0x01] == 0xA4);
+  }
+  lostTransfer = 0;
+
+  // No charger at all: a call is two tries at each address, a status read one at the profile's.
+  activeChargerState = {};
+  present = false;
+  for (int call = 0; call < 3; ++call) {
+    attempts = 0;
+    CHECK(!BatteryMonitor::configureCharger());
+    CHECK(BatteryMonitor::chargerSetupOwed());
+    CHECK(attempts == 4);
+    attempts = 0;
+    CHECK(!bm.isExternalPowerPresent(&known) && !known);
+    CHECK(!bm.readStatus().chargingKnown);
+    CHECK(!bm.isCharging());
+    CHECK(attempts == 3);
+  }
 
   std::printf("%d checks, %d failures\n", checksRun, checksFailed);
   return checksFailed == 0 ? 0 : 1;

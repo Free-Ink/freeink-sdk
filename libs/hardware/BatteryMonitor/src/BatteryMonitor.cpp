@@ -136,10 +136,10 @@ bool writeReg8(uint8_t addr, uint8_t reg, uint8_t val) {
   return w.endTransmission(true) == 0;
 }
 
-// For finding and setting up the charger, which happens once, at boot: a failed
-// transfer is repeated once. A single lost one would leave an AW32001 not charging,
-// or taken for an SGM41562, until the next boot. Every write sets a whole register,
-// so repeating it is safe.
+// For finding and setting up the charger at boot: a failed transfer is repeated
+// once. A single lost one would leave an AW32001 not charging, or taken for an
+// SGM41562, until the app sets it up again (chargerSetupOwed()). Every write sets a
+// whole register, so repeating it is safe.
 bool setupReadReg8(uint8_t addr, uint8_t reg, uint8_t& out) {
   return readReg8(addr, reg, out) || readReg8(addr, reg, out);
 }
@@ -148,26 +148,32 @@ bool setupWriteReg8(uint8_t addr, uint8_t reg, uint8_t val) {
   return writeReg8(addr, reg, val) || writeReg8(addr, reg, val);
 }
 
-// The charger actually on the bus. A profile's SGM41562 is checked once: when it
-// does not answer and an AW32001 does (chip ID 0x49 at 0x49), status reads go to
-// the AW32001 instead, so every poll stops failing against an empty address.
+// The charger actually on the bus. A profile's SGM41562 is checked at the first use:
+// when it does not answer and an AW32001 does (chip ID 0x49 at 0x49), status reads go
+// to the AW32001 instead, so every poll stops failing against an empty address. With
+// neither heard the bus is at fault: the next configureCharger() asks again (taken for
+// an SGM41562, an AW32001 never charged until the next boot). A status read does not:
+// with a dead charger each would be four failed transfers more, on the touch bus.
 struct ActiveCharger {
   bool resolved = false;
+  bool asked = false;
   uint8_t addr = 0;
   BoardConfig::ChargerType type = BoardConfig::ChargerType::Bq25896;
 };
 ActiveCharger activeChargerState;
+bool chargerSetupOwedState = false;
 
 const ActiveCharger& activeCharger() {
   ActiveCharger& c = activeChargerState;
-  if (c.resolved) return c;
+  if (c.resolved || c.asked) return c;
+  c.asked = true;
   const auto& g = BoardConfig::ACTIVE.batteryGauge;
   c.addr = g.chargerAddr;
   c.type = g.chargerType;
   if (g.chargerAddr != 0 && g.chargerType == BoardConfig::ChargerType::Sgm41562) {
     uint8_t probe = 0;
-    if (!setupReadReg8(g.chargerAddr, SGM41562_REG_STATUS, probe) &&
-        setupReadReg8(AW32001_ADDR, AW32001_REG_CHIP_ID, probe) && probe == AW32001_CHIP_ID) {
+    if (!setupReadReg8(g.chargerAddr, SGM41562_REG_STATUS, probe)) {
+      if (!setupReadReg8(AW32001_ADDR, AW32001_REG_CHIP_ID, probe) || probe != AW32001_CHIP_ID) return c;
       c.addr = AW32001_ADDR;
       c.type = BoardConfig::ChargerType::Aw32001;
     }
@@ -867,7 +873,12 @@ bool BatteryMonitor::enterShipMode() {
 
 bool BatteryMonitor::configureCharger() {
 #if FREEINK_BATTERY_I2C_GAUGE
+  activeChargerState.asked = false;
   const auto& c = activeCharger();
+  // Until every transfer below has gone through.
+  chargerSetupOwedState = c.addr != 0 && (c.type == BoardConfig::ChargerType::Aw32001 ||
+                                          c.type == BoardConfig::ChargerType::Sgm41562);
+  if (!c.resolved) return false;
   if (c.addr != 0 && c.type == BoardConfig::ChargerType::Aw32001) {
     // The AW32001 powers up with charging disabled (CEB = 1) and a 160 s
     // watchdog that would put CEB back, so turn the watchdog off first and
@@ -887,11 +898,16 @@ bool BatteryMonitor::configureCharger() {
         !setupWriteReg8(c.addr, AW32001_REG_POWER_ON, static_cast<uint8_t>(power & ~blocked))) {
       return false;
     }
+    chargerSetupOwedState = false;
     return true;
   }
   if (c.addr == 0 || c.type != BoardConfig::ChargerType::Sgm41562) return false;
   uint8_t gate = 0xFF;
-  if (!setupReadReg8(c.addr, 0x0B, gate) || gate != 0) return false;
+  if (!setupReadReg8(c.addr, 0x0B, gate)) return false;
+  if (gate != 0) {
+    chargerSetupOwedState = false;
+    return false;
+  }
   // {register, mask, value}, in stock order (FUN_4200a2d0, build 2912).
   static const uint8_t steps[][3] = {
       {0x05, 0x60, 0x00},  // FUN_4200a1dc(0)
@@ -909,7 +925,16 @@ bool BatteryMonitor::configureCharger() {
     const uint8_t next = static_cast<uint8_t>((old & ~s[1]) | (s[2] & s[1]));
     if (next != old && !setupWriteReg8(c.addr, s[0], next)) return false;
   }
+  chargerSetupOwedState = false;
   return true;
+#else
+  return false;
+#endif
+}
+
+bool BatteryMonitor::chargerSetupOwed() {
+#if FREEINK_BATTERY_I2C_GAUGE
+  return chargerSetupOwedState;
 #else
   return false;
 #endif

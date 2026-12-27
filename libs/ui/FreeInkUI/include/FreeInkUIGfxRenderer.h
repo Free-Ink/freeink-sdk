@@ -66,7 +66,10 @@ class GfxRendererTarget final : public DrawTarget {
   static constexpr FontId FONT_NOTOSANS_14 = 5;
   static constexpr FontId FONT_NOTOSANS_16 = 6;
   static constexpr FontId FONT_NOTOSANS_18 = 7;
-  static constexpr size_t FONT_SLOTS = 8;
+  // User-configured reader body font (e.g. CrossPoint's reader font & size).
+  // Follows FONT_BODY unless bound explicitly.
+  static constexpr FontId FONT_READER = 8;
+  static constexpr size_t FONT_SLOTS = 9;
 
   explicit GfxRendererTarget(const GfxRenderer& renderer, const bool hasTouch = false)
       : renderer(renderer), hasTouch_(hasTouch) {
@@ -445,6 +448,8 @@ class GfxRendererTarget final : public DrawTarget {
   int gfxFont(const FontId slot) const {
     // FONT_LABEL follows FONT_SMALL until an app binds it explicitly.
     if (slot == FONT_LABEL && fonts[FONT_LABEL] == 0) return fonts[FONT_SMALL];
+    // FONT_READER follows FONT_BODY until a firmware binds the reader font.
+    if (slot == FONT_READER && fonts[FONT_READER] == 0) return fonts[FONT_BODY];
     return slot < FONT_SLOTS ? fonts[slot] : fonts[FONT_BODY];
   }
 
@@ -466,7 +471,10 @@ class GfxRendererTarget final : public DrawTarget {
   }
 
   static EpdFontFamily::Style fontStyle(const TextStyle& style) {
-    return style.bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    if (style.bold && style.italic) return EpdFontFamily::BOLD_ITALIC;
+    if (style.bold) return EpdFontFamily::BOLD;
+    if (style.italic) return EpdFontFamily::ITALIC;
+    return EpdFontFamily::REGULAR;
   }
 };
 

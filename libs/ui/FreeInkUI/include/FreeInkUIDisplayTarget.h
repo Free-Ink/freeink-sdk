@@ -67,7 +67,7 @@ class DisplayTarget final : public DrawTarget {
  public:
   // Logical font slots. ThemeTokens.fontSmall/Body/Title are just FontId values
   // the app assigns; they index these slots. All default to the bundled font.
-  static constexpr FontId FONT_SLOTS = 8;
+  static constexpr FontId FONT_SLOTS = 9;
 
   Rect clipRect() const override { return clip_; }
   bool setClipRect(Rect rect) override { clip_ = rect; return true; }

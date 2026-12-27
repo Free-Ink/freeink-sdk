@@ -6384,6 +6384,17 @@ void testComponentStyleOverrides() {
   CHECK(!text.bold);
   CHECK_EQ(text.maxLines, 3);
   CHECK(text.align == TextAlign::Center);
+  {
+    TextStyle italicText;
+    CHECK(textStyleUnset(italicText));
+    italicText.italic = true;
+    CHECK(!textStyleUnset(italicText));
+    TextStyleOverride ov;
+    ov.fields = TextStyleOverride::Italic;
+    ov.value.italic = false;
+    ov.apply(italicText);
+    CHECK(!italicText.italic);
+  }
   StyleSet styles = defaultListRowStyles();
   styles.selected.borderWidth = 3;
   style.apply(styles);

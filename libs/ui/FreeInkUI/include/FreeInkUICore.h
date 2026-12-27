@@ -537,6 +537,7 @@ struct TextStyle {
   Color color = Color::Black;
   uint8_t maxLines = 1;
   bool bold = false;
+  bool italic = false;
   bool inverted = false;
   // Rotated text is single-line; the rect is interpreted in screen space and
   // the text flows along the rotated axis.
@@ -549,7 +550,7 @@ struct TextStyle {
 // field (maxLines, align, bold, ...) marks the style as caller-owned.
 inline bool textStyleUnset(const TextStyle &s) {
   return s.font == 0 && s.align == TextAlign::Left && s.color == Color::Black &&
-         s.maxLines == 1 && !s.bold && !s.inverted &&
+         s.maxLines == 1 && !s.bold && !s.italic && !s.inverted &&
          s.rotation == Rotation::None;
 }
 

@@ -1299,6 +1299,18 @@ void FreeInkDisplay::requestResync(uint8_t settlePasses) {
   if (_driver) _driver->requestResync(settlePasses);
 }
 
+#if FREEINK_DEVICE_EEGO_A4
+void FreeInkDisplay::enableDirectGray() {
+  auto& panel = uc8279cA4Driver();
+  if (_driver == &panel) panel.enableDirectGray();
+}
+
+uint8_t* FreeInkDisplay::nextGrayPage(size_t planeBytes) {
+  auto& panel = uc8279cA4Driver();
+  return _driver == &panel && !_inverted ? panel.nextGrayPage(planeBytes) : nullptr;
+}
+#endif
+
 void FreeInkDisplay::setReaderRefresh(const bool reading) {
   if (_driver) _driver->setReaderRefresh(reading);
 }

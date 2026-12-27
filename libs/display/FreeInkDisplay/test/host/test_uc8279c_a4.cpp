@@ -11,7 +11,7 @@
 namespace freeink {
 extern unsigned vcomRecords, sampleIndex, failAt, saves;
 extern bool saveOk;
-}
+}  // namespace freeink
 #include "esp_heap_caps.h"
 
 int main(int argc, char** argv) {
@@ -594,6 +594,92 @@ int main(int argc, char** argv) {
   assert(driver.calibrateVcom(bus) == 0x44);
   assert(sampleIndex == 3 && saves == 2 && bus.vcom == 0x44);
   {
+    Uc8279cA4Driver reader;
+    EpdBus panel;
+    reader.begin(panel);
+    reader.enableDirectGray();
+    std::vector<uint8_t> base(bytes, 255), edge(bytes, 0), zero(bytes, 0);
+    reader.display(panel, base.data(), nullptr, RefreshMode::Full, false);
+    reader.setReaderRefresh(true);
+    reader.display(panel, base.data(), nullptr, RefreshMode::Fast, false);
+    assert(panel.lut20s.back()[1] == 62);
+    reader.display(panel, base.data(), nullptr, RefreshMode::Fast, false);
+    assert(panel.lut20s.back()[1] == 12 && panel.lut22[1] == 0x8c && panel.lut23[1] == 0x4c);
+
+    auto paint = [&](RefreshMode mode = RefreshMode::Fast) {
+      reader.beginGrayscale(panel, base.data(), GrayscaleMode::Overlay, mode, false);
+      reader.copyGrayscaleLsb(panel, zero.data());
+      reader.copyGrayscaleMsb(panel, edge.data());
+      reader.displayGray(panel, base.data(), false, nullptr, false);
+      reader.cleanupGrayscaleBuffers(panel, base.data());
+    };
+    auto predict = [&]() {
+      auto* planes = reader.nextGrayPage(bytes);
+      assert(planes);
+      std::copy(base.begin(), base.end(), planes);
+      std::fill_n(planes + bytes, bytes, 0);
+      std::copy(edge.begin(), edge.end(), planes + 2 * bytes);
+      const auto count = panel.refreshes;
+      reader.controllerIdle(panel);
+      assert(panel.refreshes == count && "upload must not move pigment");
+      panel.commands.clear();
+    };
+    // The six normal page buffers still render when the optional history fails.
+    failOnAllocation = 6;
+    paint();
+    assert(!failOnAllocation && reader.canUpdateGrayscaleWindow() && !reader.nextGrayPage(bytes));
+    paint();
+    assert(!reader.nextGrayPage(bytes - 1));
+    base[0] = 0x7f;
+    edge[0] = 0x40;
+    predict();
+    fakeMillis() += 550;
+    reader.controllerIdle(panel);
+    paint();
+    assert(std::count(panel.commands.begin(), panel.commands.end(), 0x10) == 0);
+    assert(panel.oldAtRefresh[551 * 96] == 0x80 && panel.newAtRefresh[551 * 96] == 0x40);
+    assert(panel.lut22[1] == 0x52 && panel.lut23[1] == 0x43 && panel.lut23[2] == 15);
+    reader.controllerIdle(panel);
+    assert(panel.lut20s.back()[1] == 6 && panel.lut24[1] == 0x86);
+
+    predict();
+    edge[0] = 0;
+    paint();
+    assert(std::count(panel.commands.begin(), panel.commands.end(), 0x10) == 1);
+    assert(panel.lut20s.back()[1] != 18);
+    base[0] = 0xff;
+    predict();
+    paint();
+    assert(!reader.canUpdateGrayscaleWindow() && "a window must not strand a partial erase");
+    const auto midTurn = panel.refreshes;
+    base[1] = 0xfe;
+    paint();
+    assert(panel.refreshes == midTurn + 1);
+    reader.controllerIdle(panel);
+    assert(panel.oldAtRefresh[551 * 96] == 0x80 && panel.newAtRefresh[551 * 96] == 0x80);
+    predict();
+    const auto beforeCleanup = panel.refreshes;
+    paint(RefreshMode::Half);
+    assert(panel.refreshes == beforeCleanup + 3);
+    predict();
+    panel.result = EpdBus::WaitResult::Stuck;
+    paint();
+    assert(!reader.canUpdateGrayscaleWindow() && !reader.nextGrayPage(bytes));
+    panel.result = EpdBus::WaitResult::Complete;
+    paint();
+    assert(reader.canUpdateGrayscaleWindow());
+    predict();
+    base[1] ^= 1;
+    paint();
+    assert(std::count(panel.commands.begin(), panel.commands.end(), 0x10) == 1 && "a changed base must miss");
+    predict();
+    reader.setOverlayFullTone(true);
+    edge[0] = 1;
+    const auto beforeImage = panel.refreshes;
+    paint();
+    assert(panel.refreshes == beforeImage + 2 && !reader.nextGrayPage(bytes));
+  }
+  {
     // An unannounced overlay goes straight to Gray3, with no intervening B/W base.
     const auto overlay = [&] {
       driver.copyGrayscaleLsb(bus, lsbMask.data());
@@ -673,6 +759,7 @@ int main(int argc, char** argv) {
     expectReset();  // unconfirmed power-on
   }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
-               "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
+               "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM "
+               "refresh, Gray3 codes against "
                "a reference\n";
 }

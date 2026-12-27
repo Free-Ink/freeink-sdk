@@ -759,6 +759,76 @@ int main(int argc, char** argv) {
     expectReset();  // unconfirmed power-on
   }
   {
+    // Non-blocking early power-on overlaps rail ramp-up with page composition.
+    gray3Page(page.data(), RefreshMode::Fast);
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    const auto ons = bus.powerOns, waits = bus.busyWaits, offs = bus.powerOffs;
+    driver.preparePowerOn(bus);
+    driver.preparePowerOn(bus);  // idempotent while settling
+    assert(bus.powerOns == ons + 1 && bus.busyWaits == waits &&
+           "preparePowerOn must send CMD_POWER_ON once without blocking");
+    fakeMillis() += 100;
+    driver.controllerIdle(bus);
+    assert(bus.powerOffs == offs && "idle must hold a prepared power-on for the usual 500 ms");
+    // Composition exceeded the 60 ms power-on window and BUSY is idle: no wait needed.
+    const auto before = bus.refreshes;
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.powerOns == ons + 1 && bus.refreshes == before + 1 &&
+           bus.busyWaits == waits + 1 && "settled power-on must not re-power or wait again");
+
+    // When BUSY is still asserted when settlePower() runs, waitActiveLow drains it.
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    const auto ons2 = bus.powerOns, waits2 = bus.busyWaits;
+    driver.preparePowerOn(bus);
+    bus.busyPolls = 1;  // BUSY still asserted when showGray3 calls ensurePowerOn
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.powerOns == ons2 + 1 && bus.busyWaits == waits2 + 2 &&
+           "still-busy power-on must finish waiting before refresh");
+
+    // beginGrayscale() also starts non-blocking power-on when resuming from idle.
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    const auto ons3 = bus.powerOns, waits3 = bus.busyWaits;
+    driver.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    assert(bus.powerOns == ons3 + 1 && bus.busyWaits == waits3 &&
+           "beginGrayscale from idle must overlap CMD_POWER_ON with plane rendering");
+    driver.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsbMask.data(), 0, 552);
+    driver.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msbMask.data(), 0, 552);
+    fakeMillis() += 60;
+    driver.displayGray(bus, page.data(), false, nullptr, false);
+    assert(bus.powerOns == ons3 + 1 && bus.busyWaits == waits3 + 1);
+
+    // A page that is never drawn does not leave the panel powered.
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    const auto off4 = bus.powerOffs;
+    driver.preparePowerOn(bus);
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    assert(bus.powerOffs == off4 + 1 && "an unused prepared power-on must time out");
+
+    // An unwatched power-on is not a confirmed one: Gray3 after B/W resets.
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    driver.preparePowerOn(bus);
+    const auto resets4 = resetPulses;
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(resetPulses > resets4);
+
+    // Deep sleep straight after it settles, then powers off.
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    driver.preparePowerOn(bus);
+    bus.busyPolls = 1;
+    const auto waits4 = bus.busyWaits, offs4 = bus.powerOffs;
+    driver.deepSleep(bus);
+    assert(bus.busyWaits == waits4 + 2 && bus.powerOffs == offs4 + 1);
+    driver.begin(bus);
+  }
+  {
     // Quick Resume wake via restoreVisibleFrame(): seeds DTM1 and Gray3 history
     // so an AA reader wake paints in one Gray3 refresh without a B/W clear pass.
     driver.begin(bus);

@@ -63,6 +63,7 @@ void Uc8279cA4Driver::waitPower(EpdBus& bus, const char* tag) {
 
 void Uc8279cA4Driver::hardwareReset(EpdBus& bus) {
   discardPrediction();
+  settlePower(bus);
   // Refreshes leave the rails up: discharge them before reset.
   if (_screenOn) {
     bus.cmd(CMD_POWER_OFF);
@@ -111,7 +112,38 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
   _grayControllerMode = session != Session::Bw;
 }
 
+void Uc8279cA4Driver::preparePowerOn(EpdBus& bus) {
+  if (_screenOn) return;
+  bus.cmd(CMD_POWER_ON);
+  // The idle power-off counts from here, so a page that is never drawn does
+  // not leave the panel powered.
+  _powerCommandMs = _lastRefreshMs = millis();
+  _powerSettling = true;
+  _screenOn = true;
+  // BUSY is not watched through this power-on, so it does not count as confirmed.
+  _bwState = BwState::Unknown;
+}
+
+void Uc8279cA4Driver::settlePower(EpdBus& bus) {
+  if (!_powerSettling) return;
+  _powerSettling = false;
+  // Give BUSY a short window to assert after CMD_POWER_ON. If asserted, wait
+  // for release; if never asserted (already finished or floating BUSY input),
+  // bound the remaining wait to the bench power-on ceiling (60 ms).
+  bool busy = bus.isBusy();
+  while (!busy && millis() - _powerCommandMs < 10) {
+    delay(1);
+    busy = bus.isBusy();
+  }
+  if (busy) {
+    waitPower(bus, " A4 power-on");
+  } else {
+    while (millis() - _powerCommandMs < 60) delay(1);
+  }
+}
+
 void Uc8279cA4Driver::ensurePowerOn(EpdBus& bus) {
+  settlePower(bus);
   if (_screenOn) return;
   bus.cmd(CMD_POWER_ON);
   waitPower(bus, " A4 power-on");
@@ -196,6 +228,7 @@ void Uc8279cA4Driver::loadGrayLut(EpdBus& bus) {
 }
 
 void Uc8279cA4Driver::writeFrame(EpdBus& bus, const uint8_t command, const uint8_t* fb, const bool invert) {
+  settlePower(bus);
   uint8_t white[96];
   memset(white, 0xff, sizeof(white));
   uint8_t rowBuf[96];
@@ -215,6 +248,7 @@ void Uc8279cA4Driver::writeFrame(EpdBus& bus, const uint8_t command, const uint8
 }
 
 void Uc8279cA4Driver::fillControllerRam(EpdBus& bus, const uint8_t command, const uint8_t fill) {
+  settlePower(bus);
   bus.fillPlane(command, fill, CONTROLLER_HEIGHT, _widthBytes);
 }
 
@@ -477,6 +511,9 @@ void Uc8279cA4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, const Grays
   memcpy(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height);
   _basePending = true;
   _cleanupPage = fallback != RefreshMode::Fast;
+  // Overlap panel rail ramp-up with the caller's gray-plane rendering when
+  // resuming from idle in an active Gray3 session.
+  if (_gray3Session && !_screenOn) preparePowerOn(bus);
 }
 
 void Uc8279cA4Driver::writeGrayscalePlaneStrip(EpdBus& bus, const GrayPlane plane, const uint8_t* rows,
@@ -629,6 +666,7 @@ uint8_t* Uc8279cA4Driver::nextGrayPage(size_t planeBytes) {
 }
 
 void Uc8279cA4Driver::uploadDirectGray(EpdBus& bus, const uint8_t* base, const uint8_t* edge, bool refining) {
+  settlePower(bus);
   // Keep the scratch mask intact until BUSY confirms this refresh. In
   // particular an interrupted erase can still be owed on the next page.
   for (bool low : {false, true}) {
@@ -926,6 +964,7 @@ void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
     }
   }
   if (!_screenOn || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
+  settlePower(bus);
   bus.cmd(CMD_POWER_OFF);
   waitPower(bus, " A4 power-off");
   _screenOn = false;
@@ -934,6 +973,7 @@ void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
 void Uc8279cA4Driver::deepSleep(EpdBus& bus) {
   discardPrediction();
   _bwState = BwState::Unknown;
+  settlePower(bus);
   if (_screenOn) {
     bus.cmd(CMD_POWER_OFF);
     waitPower(bus, " A4 power-off");

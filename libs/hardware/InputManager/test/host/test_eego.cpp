@@ -3,8 +3,15 @@
 #include <Logging.h>
 #include <Wire.h>
 #include <driver/gpio.h>
+// InputManager.h pulls these in, and with them <mutex> and <thread>. Included under the macro below,
+// libstdc++'s own private members turn public and its headers stop compiling.
+#include <freertos/FreeRTOS.h>
+#include <freertos/queue.h>
+#include <freertos/task.h>
 
+#include <atomic>
 #include <cassert>
+#include <cstdint>
 #include <cstdio>
 
 #define private public

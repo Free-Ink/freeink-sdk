@@ -1,6 +1,6 @@
 #include "FrontlightManager.h"
 
-#if FREEINK_DEVICE_PICCO
+#if FREEINK_DEVICE_PICCO || FREEINK_DEVICE_EEGO_A4
 #include <algorithm>
 #include <cmath>
 #endif
@@ -182,6 +182,18 @@ void parkPinForSleep(int8_t gpio, uint8_t ch, bool activeHigh) {
 }  // namespace
 #endif
 
+#if FREEINK_CAP_FRONTLIGHT && FREEINK_DEVICE_EEGO_A4
+namespace {
+// Nothing repeats a lost LM3630A transfer until the user changes the light
+// again, so one bus error could leave it dark or at the wrong level. Repeating
+// is safe: every write sets a whole register.
+template <typename Transfer>
+bool tryTwice(const Transfer& transfer) {
+  return transfer() || transfer();
+}
+}  // namespace
+#endif
+
 void FrontlightManager::begin() {
 #if FREEINK_CAP_FRONTLIGHT
   const auto& fl = BoardConfig::ACTIVE.frontlight;
@@ -202,8 +214,10 @@ void FrontlightManager::begin() {
     // capability merely because its driver exists in a shared firmware image.
     digitalWrite(i2c.enable, HIGH);
     delay(2);
-    Wire.beginTransmission(i2c.address);
-    const bool detected = Wire.endTransmission() == 0;
+    const bool detected = tryTwice([&] {
+      Wire.beginTransmission(i2c.address);
+      return Wire.endTransmission() == 0;
+    });
     digitalWrite(i2c.enable, LOW);
     if (!detected) return;
     // The controller is fitted on some unlit units too; stock lists those.
@@ -294,21 +308,25 @@ void FrontlightManager::begin() {
 bool FrontlightManager::lm3630aWrite(const uint8_t reg, const uint8_t value) {
   const freeink::I2cBusLock busLock;
   const auto& cfg = BoardConfig::ACTIVE.i2cFrontlight;
-  Wire.beginTransmission(cfg.address);
-  Wire.write(reg);
-  Wire.write(value);
-  return Wire.endTransmission() == 0;
+  return tryTwice([&] {
+    Wire.beginTransmission(cfg.address);
+    Wire.write(reg);
+    Wire.write(value);
+    return Wire.endTransmission() == 0;
+  });
 }
 
 bool FrontlightManager::lm3630aRead(const uint8_t reg, uint8_t& value) {
   const freeink::I2cBusLock busLock;
   const auto& cfg = BoardConfig::ACTIVE.i2cFrontlight;
-  Wire.beginTransmission(cfg.address);
-  Wire.write(reg);
-  if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom(cfg.address, static_cast<uint8_t>(1), static_cast<uint8_t>(true)) != 1) return false;
-  value = Wire.read();
-  return true;
+  return tryTwice([&] {
+    Wire.beginTransmission(cfg.address);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0) return false;
+    if (Wire.requestFrom(cfg.address, static_cast<uint8_t>(1), static_cast<uint8_t>(true)) != 1) return false;
+    value = Wire.read();
+    return true;
+  });
 }
 
 bool FrontlightManager::lm3630aUpdate(const uint8_t reg, const uint8_t mask, const uint8_t value) {
@@ -324,8 +342,10 @@ bool FrontlightManager::configureLm3630a() {
   bool present = false;
   {
     const freeink::I2cBusLock busLock;
-    Wire.beginTransmission(cfg.address);
-    present = Wire.endTransmission() == 0;
+    present = tryTwice([&] {
+      Wire.beginTransmission(cfg.address);
+      return Wire.endTransmission() == 0;
+    });
   }
   if (!present) {
     digitalWrite(cfg.enable, LOW);
@@ -379,28 +399,72 @@ void FrontlightManager::applyLm3630a() {
     return code >= 255.0f ? 255 : static_cast<uint8_t>(code + 0.5f);
   };
   const float total = codeToLight(level);
-  const float warmShare = static_cast<float>(_warmPercent) / 100.0f;
-  uint8_t warm = _warmPercent == 0 ? 0 : lightToCode(total * warmShare);
-  uint8_t cool = _warmPercent == 100 ? 0 : lightToCode(total * (1.0f - warmShare));
-  // At low brightness a share can fall below the IC's lowest visible code.
-  // Give that light to the other channel so the total still matches.
-  if (warm == 0 && cool == 0) {
-    (_warmPercent >= 50 ? warm : cool) = std::max<uint8_t>(4, lightToCode(total));
-  } else if (warm == 0) {
-    cool = lightToCode(total);
-  } else if (cool == 0) {
-    warm = lightToCode(total);
+  // Warm share of the light. kWarmCurve 1 is a straight share; above 1 the
+  // middle of the slider leans toward the nearer end while 0, 50 and 100% stay
+  // where they are.
+  constexpr float kWarmCurve = 1.5f;
+  const float warmFraction = static_cast<float>(_warmPercent) / 100.0f;
+  const float warmPow = powf(warmFraction, kWarmCurve);
+  const float coolPow = powf(1.0f - warmFraction, kWarmCurve);
+  float warmShare = warmPow / (warmPow + coolPow);
+
+  // Each bank has its own full-scale current: 5 mA + 0.75 mA per step
+  // (SNVS974B), 17 mA at the step configureLm3630a() sets. The lowest visible
+  // code at 17 mA is too bright to split a dim total between two colours, so a
+  // small share runs its bank at 5 mA, where the same light needs a higher
+  // code. That keeps both colours lit down to the lowest brightness.
+  constexpr uint8_t kFullCurrent = 0x10, kLowCurrent = 0x00;
+  constexpr float kLowScale = 5.0f / 17.0f;
+  const float lowBelow = codeToLight(64.0f);
+  // The smallest share a lit colour gets at this brightness. Spread the slider
+  // over what is left so both colours stay lit between the ends. Adjacent
+  // positions can share a blend. The floor is 3% more light than code 16, so
+  // the lowest code in a blend is 17, not the lowest visible code 4: down there
+  // the steps are coarse enough to see as jumps while dragging the slider.
+  constexpr float kBlendFloorCode = 16.0f;
+  const float floorShare = 1.03f * kLowScale * codeToLight(kBlendFloorCode) / total;
+  if (_warmPercent > 0 && _warmPercent < 100 && floorShare < 0.5f) {
+    warmShare = floorShare + (1.0f - 2.0f * floorShare) * warmShare;
   }
-  // The IC ignores brightness codes 1..3; preserve a visible nonzero request.
-  if (warm != 0 && warm < 4) warm = 4;
-  if (cool != 0 && cool < 4) cool = 4;
+  struct Drive {
+    uint8_t code;
+    uint8_t current;
+  };
+  const auto drive = [&](const float light) -> Drive {
+    if (light < lowBelow) return {lightToCode(light / kLowScale), kLowCurrent};
+    return {lightToCode(light), kFullCurrent};
+  };
+  Drive warm = _warmPercent == 0 ? Drive{0, kFullCurrent} : drive(total * warmShare);
+  Drive cool = _warmPercent == 100 ? Drive{0, kFullCurrent} : drive(total * (1.0f - warmShare));
+  // The floor above keeps both colours of every blend visible. If it is ever
+  // lowered and a share falls below the lowest visible code, give that light to
+  // the other channel so the total still matches.
+  if (warm.code == 0 && cool.code == 0) {
+    Drive& only = _warmPercent >= 50 ? warm : cool;
+    only = drive(total);
+    if (only.code < 4) only.code = 4;  // the IC ignores codes 1..3
+  } else if (warm.code == 0) {
+    cool = drive(total);
+  } else if (cool.code == 0) {
+    warm = drive(total);
+  }
 
   lm3630aUpdate(0x00, 0x80, 0x00);  // leave software sleep
   delay(2);
-  lm3630aWrite(0x03, warm);
-  lm3630aWrite(0x04, cool);
-  lm3630aUpdate(0x00, 0x04, warm >= 4 ? 0x04 : 0x00);
-  lm3630aUpdate(0x00, 0x02, cool >= 4 ? 0x02 : 0x00);
+  // Read both currents before changing either bank. Lower the current before
+  // writing the code, or write the code first when raising the current.
+  uint8_t warmCurrent = 0, coolCurrent = 0;
+  if (!lm3630aRead(0x05, warmCurrent) || !lm3630aRead(0x06, coolCurrent)) return;
+  const auto writeBank = [&](const uint8_t codeReg, const uint8_t currentReg, const uint8_t now, const Drive& d) {
+    const uint8_t current = now & 0x1f;
+    const uint8_t next = (now & 0xe0) | d.current;
+    if (d.current < current && !lm3630aWrite(currentReg, next)) return false;
+    if (!lm3630aWrite(codeReg, d.code)) return false;
+    return d.current <= current || lm3630aWrite(currentReg, next);
+  };
+  if (!writeBank(0x03, 0x05, warmCurrent, warm) || !writeBank(0x04, 0x06, coolCurrent, cool)) return;
+  lm3630aUpdate(0x00, 0x04, warm.code >= 4 ? 0x04 : 0x00);
+  lm3630aUpdate(0x00, 0x02, cool.code >= 4 ? 0x02 : 0x00);
 }
 #endif
 

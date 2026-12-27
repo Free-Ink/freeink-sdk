@@ -19,6 +19,12 @@
 
 #define BLE_HS_ETIMEOUT 13
 #define BLE_HS_EREJECT 16
+#define BLE_HS_EALREADY 2
+#define BLE_HS_ENOTCONN 7
+#define BLE_ERR_REM_USER_CONN_TERM 0x13
+
+// Ends the fake client's link; the disconnect callback runs before it returns.
+int ble_gap_terminate(uint16_t connHandle, uint8_t reason);
 #define BLE_HS_IO_DISPLAY_ONLY 0
 #define BLE_SM_PAIR_KEY_DIST_ENC 0x01
 
@@ -128,6 +134,8 @@ class NimBLEClient {
  public:
   bool connect(const NimBLEAddress& address);
   bool disconnect();
+  bool endLink();  // what ble_gap_terminate() does here
+  uint16_t getConnHandle() const { return connected_ ? 1 : 0xffff; }
   bool isConnected() const;
   bool secureConnection();
   bool cancelConnect();

@@ -311,6 +311,16 @@ class PanelDriver {
     (void)ctx;
   }
   virtual void skipInitialResync() {}
+  // Restore the controller's baseline from `fb`, which already matches the
+  // visible Quick Resume frame on the glass, without triggering a refresh.
+  // Returns true when a differential first paint is now safe. Default: unsupported.
+  // Only for glass that shows a pure black and white frame: any gray on it is
+  // recorded as white or black, then held, so it stays on the next page.
+  virtual bool restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
+    (void)bus;
+    (void)fb;
+    return false;
+  }
   // The glass shows this B/W frame (for example an image left on the panel
   // before a reboot). Drivers that track the glass level of each pixel draw
   // the next frame from it. Default: ignored.
@@ -352,6 +362,7 @@ class PanelDriver {
   // waveform need it.
   virtual void runMaintenance(EpdBus& bus) { (void)bus; }
   virtual bool hasPendingMaintenance() const { return false; }
+  virtual bool needsControllerIdle() const { return false; }
   // Called by the single controller-work consumer only after both foreground
   // and maintenance queues are empty. Panels which keep their analog/clock
   // domains alive across adjacent waveforms can shut them down here.

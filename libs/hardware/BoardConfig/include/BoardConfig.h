@@ -415,10 +415,39 @@
 #ifndef FREEINK_CAP_TEMP_HUMIDITY
 #define FREEINK_CAP_TEMP_HUMIDITY (FREEINK_DEVICE_STICKY)
 #endif
+// Every device whose profile has an IMU.
+#define FREEINK_IMU_DEVICE_SELECTED                                                                  \
+  (FREEINK_DEVICE_X3 || FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_WS397 || \
+   FREEINK_DEVICE_METALIO_EINK4 || FREEINK_DEVICE_METALIO_EINK4_PLUS || FREEINK_DEVICE_PICCO ||      \
+   FREEINK_DEVICE_PAPERMONO)
 #ifndef FREEINK_CAP_IMU
-#define FREEINK_CAP_IMU \
-  (FREEINK_DEVICE_X3 || FREEINK_DEVICE_STICKY || FREEINK_DEVICE_X4CLASSIC || FREEINK_DEVICE_WS397 || FREEINK_DEVICE_METALIO_EINK4 || \
-   FREEINK_DEVICE_PICCO || FREEINK_DEVICE_PAPERMONO || FREEINK_DEVICE_METALIO_EINK4_PLUS)
+#define FREEINK_CAP_IMU FREEINK_IMU_DEVICE_SELECTED
+#endif
+// IMU drivers, one flag per BoardConfig::ImuType, as FREEINK_TOUCH_* does for touch. Imu
+// dispatches on ACTIVE.sensors.imuType at runtime, so without these an IMU build carries every
+// part's driver, the BMI270's 8 KiB configuration file among them. Each flag is 1 when a selected
+// device's profile names that part. Override any with -DFREEINK_IMU_<PART>=0/1: switching off a
+// part a selected profile needs fails the static_asserts after DEFAULT_DEVICE. An IMU build whose
+// selected profiles name no part (CAP_IMU forced on) keeps every driver;
+// -DFREEINK_IMU_ALL_DRIVERS=1 forces that anywhere.
+#ifndef FREEINK_IMU_ALL_DRIVERS
+#define FREEINK_IMU_ALL_DRIVERS (!FREEINK_IMU_DEVICE_SELECTED)
+#endif
+#ifndef FREEINK_IMU_QMI8658  // X3, X4 Classic, Waveshare 3.97, Picco
+#define FREEINK_IMU_QMI8658                                                                           \
+  (FREEINK_CAP_IMU && (FREEINK_IMU_ALL_DRIVERS || FREEINK_DEVICE_X3 || FREEINK_DEVICE_X4CLASSIC || \
+                       FREEINK_DEVICE_WS397 || FREEINK_DEVICE_PICCO))
+#endif
+#ifndef FREEINK_IMU_LSM6DS3  // Sticky
+#define FREEINK_IMU_LSM6DS3 (FREEINK_CAP_IMU && (FREEINK_IMU_ALL_DRIVERS || FREEINK_DEVICE_STICKY))
+#endif
+#ifndef FREEINK_IMU_BMI270  // Paper Mono
+#define FREEINK_IMU_BMI270 (FREEINK_CAP_IMU && (FREEINK_IMU_ALL_DRIVERS || FREEINK_DEVICE_PAPERMONO))
+#endif
+#ifndef FREEINK_IMU_SC7A20H  // Metalio E-Ink 4 and E-Ink4-Plus
+#define FREEINK_IMU_SC7A20H                                        \
+  (FREEINK_CAP_IMU && (FREEINK_IMU_ALL_DRIVERS || FREEINK_DEVICE_METALIO_EINK4 || \
+                       FREEINK_DEVICE_METALIO_EINK4_PLUS))
 #endif
 // Consumer-triggered vibration output; independent of audio and input events.
 #ifndef FREEINK_CAP_HAPTIC
@@ -1164,7 +1193,7 @@ constexpr BoardProfile XTEINK_X3 = {
     // card stays powered through sleep -> battery drain. Shares the display SPI bus
     // (SCLK 8 / MOSI 10); MISO 7, CS 12. NOTE: X4 uses the same GPIO13 but keeps it as
     // power.latch0 (driven by the consumer's sleep path), so it is left unchanged.
-    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 0},
+    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 20000000u},  // 20 MHz SPI (within 25 MHz SD SPI spec & C3 26.7 MHz GPIO-matrix limit)
     {0, 1, 2, 3, 4, 5, 3, false},
     0,
     PIN_UNASSIGNED,
@@ -1196,7 +1225,7 @@ constexpr BoardProfile XTEINK_X3_UC8279 = {
     528,
     {8, 10, 21, 4, 5, 6, PIN_UNASSIGNED},
     XTEINK_DISPLAY_SPI_HZ,  // displaySpiHz: 16 MHz
-    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 0},  // SD powerEnable=GPIO13 (active-high) — see XTEINK_X3
+    {PIN_UNASSIGNED, 7, PIN_UNASSIGNED, 12, 13, false, 20000000u},  // SD powerEnable=GPIO13 (active-high), 20 MHz SPI — see XTEINK_X3
     {0, 1, 2, 3, 4, 5, 3, false},
     0,
     PIN_UNASSIGNED,
@@ -1968,12 +1997,28 @@ constexpr BoardProfile PICCO = {
     // deep sleep (FUN_420094f4).
     {4},
     0,      // displayControllerVariant: not probed
-    {},     // viewableInsets: none measured
+    // viewableInsets (portrait): the default's 9 px top is tuned on the X4's bezel.
+    // 3 px, like the other sides, looks right on one unit; the overlap is not measured.
+    {3, 3, 3, 3},
     false,  // batteryChargeStatusActiveHigh
     // Frontlight: dual-channel warm/cool I2C LED driver @0x38 on the SHARED I2C bus
     // (SDA7/SCL8, same as touch), no separate enable GPIO. FrontlightManager's
     // PiccoDualLed backend drives it from the recovered 10x10x4 LUT.
-    {I2cFrontlightController::PiccoDualLed, 7, 8, 400000, 0x38, PIN_UNASSIGNED}};
+    {I2cFrontlightController::PiccoDualLed, 7, 8, 400000, 0x38, PIN_UNASSIGNED},
+    {},    // haptic: none
+    0,     // headerOffsetY
+    0,     // cornerRadius
+    // Tab row 7px lower and narrower: icons clear the cover row above, and the
+    // outer tabs sit under the outer cover columns (hardware checked).
+    2,     // tabBarOffsetY
+    86,    // tabBarHeightPct
+    82,    // tabBarWidthPct
+    0,     // wifiMaxTxPower: radio default
+    true,  // usbDetectActiveHigh: default (no USB detect pin)
+    0,     // statusBarOffsetY
+    // Bottom-corner readouts (reader status line, footers) keep 7px from the
+    // side edges, clear of the rounded bezel corners (hardware checked).
+    7};    // bottomCornerRadius
 
 static_assert(PICCO.displayWidth / 8 * PICCO.displayHeight == 48000,
               "Picco framebuffer must be 48,000 bytes (800/8 x 480)");
@@ -2222,7 +2267,16 @@ constexpr BoardProfile XTEINK_X4_PRO = {
     // firmware's hardcoded X4 Pro scrollbar inset); top/bottom keep the X4
     // historical values pending measurement.
     {9, 7, 3, 7},
-    true};  // batteryChargeStatusActiveHigh: GPIO21 STAT is driven HIGH while charging
+    true,  // batteryChargeStatusActiveHigh: GPIO21 STAT is driven HIGH while charging
+    NO_I2C_FRONTLIGHT,
+    {},   // haptic: none
+    0,    // headerOffsetY
+    0,    // cornerRadius
+    // Tab row 6px lower and narrower: icons clear the cover row above, and the
+    // outer tabs sit under the outer cover columns (hardware checked).
+    1,    // tabBarOffsetY
+    86,   // tabBarHeightPct
+    82};  // tabBarWidthPct
 
 // --- Xteink X4 Classic (X4C) — ESP32-S3, 800x480 EPD, NO touch, NO frontlight ---
 // The X4C shares the X4 Pro's ESP32-S3 board, glass, and display stack (SSD1677 /
@@ -2493,6 +2547,54 @@ FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_PICCO, PICCO);
 FREEINK_CHECK_TOUCH_DRIVER(FREEINK_DEVICE_METALIO_EINK4_PLUS, METALIO_EINK4_PLUS);
 FREEINK_CHECK_TOUCH_DRIVER(1, DEFAULT_DEVICE);  // a device missing above still boots as this
 #undef FREEINK_CHECK_TOUCH_DRIVER
+#endif
+
+// True when this build compiles Imu's driver for `t` (FREEINK_IMU_*).
+constexpr bool imuDriverCompiled(ImuType t) {
+  switch (t) {
+    case ImuType::None:
+      return true;
+    case ImuType::Lsm6ds3:
+      return FREEINK_IMU_LSM6DS3;
+    case ImuType::Qmi8658:
+      return FREEINK_IMU_QMI8658;
+    case ImuType::Sc7a20h:
+      return FREEINK_IMU_SC7A20H;
+    case ImuType::Bmi270:
+      return FREEINK_IMU_BMI270;
+  }
+  return false;
+}
+
+// Every profile selectDevice() can make ACTIVE in this build must find its IMU driver compiled
+// in, as for touch above. Builds with FREEINK_CAP_IMU=0 drop the IMU outright (Imu::begin() is
+// false).
+#if FREEINK_CAP_IMU
+#define FREEINK_CHECK_IMU_DRIVER(device, profile)                          \
+  static_assert(!(device) || imuDriverCompiled(profile.sensors.imuType), \
+                #profile ".sensors.imuType has no Imu driver in this build (see FREEINK_IMU_*)")
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_X4, XTEINK_X4);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_X3, XTEINK_X3);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_X3, XTEINK_X3_UC8279);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_M5, M5STACK_PAPER_COLOR);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_MURPHY, MURPHY_M3);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_MURPHY_M4, MURPHY_M4);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_SILKSCREEN, SILKSCREEN);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_LILYGO, LILYGO_T5S3);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_M5PAPER, M5PAPER_V11);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_STICKY, STICKY);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_X4PRO, XTEINK_X4_PRO);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_X4CLASSIC, XTEINK_X4_CLASSIC);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_PAPERMONO, PAPER_MONO);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_PAPERS3, M5PAPER_S3);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_EEGO_A4, EEGO_A4);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_ONEPAGE, ONEPAGE);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_METALIO_EINK4, METALIO_EINK4);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_METALIO_EINK4_PLUS, METALIO_EINK4_PLUS);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_WS397, WS_EPAPER_397);
+FREEINK_CHECK_IMU_DRIVER(FREEINK_DEVICE_PICCO, PICCO);
+FREEINK_CHECK_IMU_DRIVER(1, DEFAULT_DEVICE);  // a device missing above still boots as this
+#undef FREEINK_CHECK_IMU_DRIVER
 #endif
 
 // Runtime-active profile. Defaults to DEFAULT_DEVICE — identical to the old

@@ -55,6 +55,55 @@ StyleSet defaultListRowStyles() {
   return styles;
 }
 
+ListSectionBlock measureListSectionBlock(const ListItem& item, const ListProps& props, const uint16_t index,
+                                         const int16_t headerH, const int16_t headerLh, const int16_t rowGap,
+                                         const bool first) {
+  ListSectionBlock block;
+  block.heading = item.sectionHeading != nullptr && item.sectionHeading[0] != '\0';
+  if (props.sectionSubheadings && !props.rowProvider) {
+    const char* line = props.sectionSubheadings[index - props.itemsWindowFirst];
+    if (line && line[0] != '\0') block.subheading = line;
+  }
+  if (!first)
+    block.pad = block.heading ? props.sectionGap : (block.subheading ? static_cast<int16_t>(props.sectionGap / 2) : 0);
+  int height = block.pad;
+  if (block.heading) height += headerH + rowGap;
+  if (block.subheading) height += headerLh + rowGap;
+  block.height = static_cast<int16_t>(height);
+  return block;
+}
+
+int16_t drawListSectionBlock(DrawTarget& target, const ListItem& item, const ListProps& props,
+                             const ListSectionBlock& block, const Rect rowArea, const int16_t sidePad,
+                             const int16_t headerH, const int16_t headerLh, const int16_t rowGap, int16_t cursorY,
+                             int16_t& headingBottom) {
+  if (block.pad && (block.heading || block.subheading)) cursorY = static_cast<int16_t>(cursorY + block.pad);
+  const int16_t lineX = static_cast<int16_t>(rowArea.x + sidePad);
+  const int16_t lineW = static_cast<int16_t>(rowArea.width - sidePad * 2);
+  if (block.heading) {
+    const Rect headerRow{lineX, cursorY, lineW, headerLh};
+    target.text(headerRow, item.sectionHeading, props.headerText);
+    if (props.headerUnderline)
+      target.fill(Rect{lineX, static_cast<int16_t>(cursorY + headerLh + 2), lineW, 1},
+                  Paint::solid(props.headerText.color));
+    cursorY = static_cast<int16_t>(cursorY + headerH + rowGap);
+  }
+  headingBottom = cursorY;
+  if (block.subheading) {
+    target.text(Rect{lineX, cursorY, lineW, headerLh}, block.subheading, props.headerText);
+    cursorY = static_cast<int16_t>(cursorY + headerLh + rowGap);
+  }
+  return cursorY;
+}
+
+Rect listSectionHeadingHit(const ListSectionBlock& block, const Rect rowArea, const int16_t top,
+                           const int16_t headingBottom) {
+  if (!block.heading) return Rect{};
+  const int16_t bottom = headingBottom < rowArea.bottom() ? headingBottom : rowArea.bottom();
+  if (bottom <= top) return Rect{};
+  return Rect{rowArea.x, top, rowArea.width, static_cast<int16_t>(bottom - top)};
+}
+
 StyleSet defaultKeyStyles() {
   StyleSet styles = defaultButtonStyles();
   const auto addOutline = [](BoxStyle& style) {
@@ -735,7 +784,8 @@ static const KeyboardRow EN_SHIFT_LANG_NUM_ROWS[] = {{NUM_SHIFT_ROW, 10, 0},
 
 // Greek. Key ids are the letters' code points (U+0386..U+03CE). The first
 // key is ς in lowercase and ";" (the Greek question mark) in uppercase, since
-// final sigma has no capital of its own.
+// final sigma has no capital of its own. Held, ";" gives ":", which the Greek
+// keyboard puts on the same key.
 static const KeyboardKey EL_ROW1[] = {K("ς", "ς", 0x3C2), KA("ε", "ε", 0x3B5, "έ"), K("ρ", "ρ", 0x3C1),
                                       K("τ", "τ", 0x3C4), KA("υ", "υ", 0x3C5, "ύ"), K("θ", "θ", 0x3B8),
                                       KA("ι", "ι", 0x3B9, "ί"), KA("ο", "ο", 0x3BF, "ό"), K("π", "π", 0x3C0),
@@ -748,7 +798,7 @@ static const KeyboardKey EL_ROW3[] = {K15(nullptr, KeyKind::Shift, QWERTY_KEY_SH
                                       K("χ", "χ", 0x3C7), K("ψ", "ψ", 0x3C8), KA("ω", "ω", 0x3C9, "ώ"),
                                       K("β", "β", 0x3B2), K("ν", "ν", 0x3BD), K("μ", "μ", 0x3BC),
                                       K15("Del", KeyKind::Delete, QWERTY_KEY_BACKSPACE)};
-static const KeyboardKey EL_SHIFT_ROW1[] = {K(";", ";", ';'), KA("Ε", "Ε", 0x395, "Έ"), K("Ρ", "Ρ", 0x3A1),
+static const KeyboardKey EL_SHIFT_ROW1[] = {KA(";", ";", ';', ":"), KA("Ε", "Ε", 0x395, "Έ"), K("Ρ", "Ρ", 0x3A1),
                                             K("Τ", "Τ", 0x3A4), KA("Υ", "Υ", 0x3A5, "Ύ"), K("Θ", "Θ", 0x398),
                                             KA("Ι", "Ι", 0x399, "Ί"), KA("Ο", "Ο", 0x39F, "Ό"), K("Π", "Π", 0x3A0),
                                             K("Ϊ", "Ϊ", 0x3AA)};
@@ -891,7 +941,7 @@ constexpr CompactLayout COMPACT_LAYOUTS[] = {
      COMPACT_ALWAYS_LANG | COMPACT_CASELESS | COMPACT_WIDE_DIGITS | COMPACT_FOOTER_DELETE},
     // GreekEl
     {{"ς εέ ρ τ υύ θ ιί οό π ϊΐ", "αά σ δ φ γ ηή ξ κ λ ϋΰ", "ζ χ ψ ωώ β ν μ"},
-     {"; ΕΈ Ρ Τ ΥΎ Θ ΙΊ ΟΌ Π Ϊ", "ΑΆ Σ Δ Φ Γ ΗΉ Ξ Κ Λ Ϋ", "Ζ Χ Ψ ΩΏ Β Ν Μ"},
+     {";: ΕΈ Ρ Τ ΥΎ Θ ΙΊ ΟΌ Π Ϊ", "ΑΆ Σ Δ Φ Γ ΗΉ Ξ Κ Λ Ϋ", "Ζ Χ Ψ ΩΏ Β Ν Μ"},
      COMPACT_ALWAYS_LANG},
 };
 static_assert(sizeof(COMPACT_LAYOUTS) / sizeof(COMPACT_LAYOUTS[0]) ==
@@ -943,6 +993,25 @@ uint32_t utf8Decode(const char* s, uint8_t len) {
   uint32_t cp = lead & (0x7F >> len);
   for (uint8_t i = 1; i < len; ++i) cp = (cp << 6) | (static_cast<unsigned char>(s[i]) & 0x3F);
   return cp;
+}
+
+// The other case of a letter the layouts type, or 0 for anything without
+// one. ASCII, Latin-1, Greek Α-ω and Cyrillic А-я are each one block per case
+// at a fixed offset; × and ÷ sit between the Latin-1 letters, ß has no capital
+// here, U+03A2 is unassigned and final ς has no capital. The Cyrillic letters
+// outside А-я (ё, ї, і, є, ў) mirror theirs 0x50 apart.
+uint32_t caseFlipped(const uint32_t cp) {
+  if ((cp >= 'a' && cp <= 'z') || (cp >= 0xE0 && cp <= 0xFE && cp != 0xF7) ||
+      (cp >= 0x3B1 && cp <= 0x3C9 && cp != 0x3C2) || (cp >= 0x430 && cp <= 0x44F)) {
+    return cp - 0x20;
+  }
+  if ((cp >= 'A' && cp <= 'Z') || (cp >= 0xC0 && cp <= 0xDE && cp != 0xD7) ||
+      (cp >= 0x391 && cp <= 0x3A9 && cp != 0x3A2) || (cp >= 0x410 && cp <= 0x42F)) {
+    return cp + 0x20;
+  }
+  if (cp >= 0x450 && cp <= 0x45F) return cp - 0x50;
+  if (cp >= 0x400 && cp <= 0x40F) return cp + 0x50;
+  return 0;
 }
 
 // Expands compact rows into a KeyboardLayoutBuffer. Anything that would
@@ -1151,43 +1220,28 @@ const char* keyboardAltOutputFor(const KeyboardLayout& layout, int16_t value) {
       if (key.value != value) continue;
       if (key.kind != KeyKind::Normal) return nullptr;
       if (key.alt) return key.alt;
-      // Letters without an explicit alt flip case (hold-for-capital).
+      // Letters without an explicit alt flip case (hold-for-capital), by the
+      // letter the key types rather than by its id: the Latin locale letters
+      // keep ids above 1000 (LEGACY_LETTER_IDS), and ü, ß and ö (1101..1103)
+      // are the code points of Cyrillic э, ю and я: held, they typed Э, Ю, Я.
+      if (!key.output) return nullptr;
+      const uint8_t len = utf8SequenceLength(key.output);
+      if (key.output[len] != 0) return nullptr;  // one character, or no case to flip
+      const uint32_t cp = caseFlipped(utf8Decode(key.output, len));
+      if (cp == 0) return nullptr;
       // Static buffer: single UI-loop caller assumption (see header doc). Three
-      // bytes because Cyrillic encodes to two in UTF-8, plus the terminator.
+      // bytes because every flip is below U+0800, two bytes in UTF-8, plus the
+      // terminator.
       static char flipped[3] = {0, 0, 0};
-      if (value >= 'a' && value <= 'z') {
-        flipped[0] = static_cast<char>(value - ('a' - 'A'));
+      if (cp < 0x80) {
+        flipped[0] = static_cast<char>(cp);
         flipped[1] = 0;
-        return flipped;
-      }
-      if (value >= 'A' && value <= 'Z') {
-        flipped[0] = static_cast<char>(value + ('a' - 'A'));
-        flipped[1] = 0;
-        return flipped;
-      }
-      // Cyrillic: А-Я is U+0410..U+042F and а-я is U+0430..U+044F, the same
-      // 0x20 offset as ASCII. Ё/ё sit outside that block at U+0401/U+0451.
-      int32_t cp = -1;
-      // Latin layouts reuse this id range for localized letters (QwertzDe's
-      // ü is 1101 == U+044D), so only flip when the id is the key's own
-      // code point.
-      const auto* out = reinterpret_cast<const unsigned char*>(key.output);
-      if (!out || (out[0] & 0xE0) != 0xC0 || (((out[0] & 0x1F) << 6) | (out[1] & 0x3F)) != value) return nullptr;
-      if (value >= 0x0410 && value <= 0x042F) cp = value + 0x20;
-      if (value >= 0x0430 && value <= 0x044F) cp = value - 0x20;
-      if (value == 0x0401) cp = 0x0451;
-      if (value == 0x0451) cp = 0x0401;
-      // Greek: Α-Ω is U+0391..U+03A9 and α-ω U+03B1..U+03C9, again 0x20
-      // apart (U+03A2 is unassigned; final ς has no capital).
-      if (value >= 0x0391 && value <= 0x03A9 && value != 0x03A2) cp = value + 0x20;
-      if (value >= 0x03B1 && value <= 0x03C9 && value != 0x03C2) cp = value - 0x20;
-      if (cp > 0) {
+      } else {
         // Two-byte UTF-8: 110xxxxx 10xxxxxx.
         flipped[0] = static_cast<char>(0xC0 | (cp >> 6));
         flipped[1] = static_cast<char>(0x80 | (cp & 0x3F));
-        return flipped;
       }
-      return nullptr;
+      return flipped;
     }
   }
   return nullptr;

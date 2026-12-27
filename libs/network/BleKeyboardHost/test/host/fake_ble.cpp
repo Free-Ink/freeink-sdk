@@ -473,13 +473,24 @@ bool NimBLEClient::connect(const NimBLEAddress& address) {
   return true;
 }
 
-bool NimBLEClient::disconnect() {
+bool NimBLEClient::endLink() {
   releaseHeld(false);
-  if (!connected_) return true;
+  if (!connected_) return false;
   connected_ = false;
   disconnecting_ = state().lingerOnDisconnect;
   if (callbacks_ != nullptr) callbacks_->onDisconnect(this, 0x16);
   return true;
+}
+
+// Like NimBLE 2.5/2.6 when the host task handles the disconnect event first: DISCONNECTING is
+// written over DISCONNECTED and nothing clears it again.
+bool NimBLEClient::disconnect() {
+  if (endLink()) disconnecting_ = true;
+  return true;
+}
+
+int ble_gap_terminate(uint16_t, uint8_t) {
+  return state().client != nullptr && state().client->endLink() ? 0 : BLE_HS_ENOTCONN;
 }
 
 bool NimBLEClient::isConnected() const { return connected_; }

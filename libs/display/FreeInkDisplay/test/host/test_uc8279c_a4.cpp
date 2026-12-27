@@ -593,6 +593,85 @@ int main(int argc, char** argv) {
   saveOk = true;
   assert(driver.calibrateVcom(bus) == 0x44);
   assert(sampleIndex == 3 && saves == 2 && bus.vcom == 0x44);
+  {
+    // An unannounced overlay goes straight to Gray3, with no intervening B/W base.
+    const auto overlay = [&] {
+      driver.copyGrayscaleLsb(bus, lsbMask.data());
+      driver.copyGrayscaleMsb(bus, msbMask.data());
+      driver.displayGray(bus, page.data(), false, nullptr, false);
+    };
+    const auto expectReset = [&] {
+      const auto resets = resetPulses, settings = bus.panelSettings, ons = bus.powerOns;
+      overlay();
+      assert(resetPulses == resets + 1 && bus.panelSettings == settings + 1 && bus.powerOns == ons + 1);
+    };
+    expectReset();  // VCOM calibration
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    driver.refreshVcom(bus);
+    expectReset();  // automatic VCOM measurement
+
+    driver.begin(bus);
+    const auto resets = resetPulses, before = bus.refreshes;
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(resetPulses == resets && bus.refreshes == before + 3 && "wake: inverse, B/W, then Gray3");
+
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    assert(resetPulses == resets + 1 && "Gray3 to B/W must still reset after reuse");
+    bus.commands.clear();
+    overlay();
+    const std::vector<uint8_t> shade = {0x10, 0x13, 0x50, 0x20, 0x21, 0x22, 0x23, 0x24, 0x12};
+    assert(resetPulses == resets + 1 && bus.commands == shade && bus.interval == 0x00);
+    assert(bus.oldAtRefresh.size() == 600 * 96 && bus.newAtRefresh.size() == 600 * 96);
+    assert(bus.oldAtRefresh[physical0] == 0x60 && bus.newAtRefresh[physical0] == 0x10);
+    for (const auto* record : {&bus.lut20s.back(), &bus.lut21, &bus.lut22, &bus.lut23, &bus.lut24})
+      assert(record->size() == 49);
+
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    driver.deepSleep(bus);
+    driver.begin(bus);
+    expectReset();  // powered, no completed B/W
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    expectReset();
+
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    driver.beginGrayscale(bus, page.data(), GrayscaleMode::Direct, RefreshMode::Full, false);
+    const auto beforeImage = resetPulses;
+    driver.displayGray(bus, page.data(), false, nullptr, true);
+    assert(resetPulses == beforeImage + 1 && "entering FourGray must reset");
+    expectReset();  // FourGray to Gray3
+
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.interval == 0xd7);
+    const auto afterFast = resetPulses;
+    overlay();
+    assert(resetPulses == afterFast && "a completed full-frame FAST paint also qualifies");
+
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    driver.displayWindow(bus, bw.data(), nullptr, 0, 0, 8, 1, false);
+    expectReset();  // a window is not a new full-page base
+
+    for (const auto failure : {EpdBus::WaitResult::Missing, EpdBus::WaitResult::Stuck}) {
+      driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+      bus.result = failure;
+      driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+      bus.result = EpdBus::WaitResult::Complete;
+      expectReset();  // a previous success cannot mask a failed target
+    }
+    driver.begin(bus);
+    bus.stuckRefresh = bus.refreshes + 1;
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    expectReset();  // a successful target cannot mask a failed inverse
+
+    driver.deepSleep(bus);  // isolate the next power-on from power-off
+    bus.result = EpdBus::WaitResult::Missing;
+    driver.begin(bus);
+    bus.result = EpdBus::WaitResult::Complete;
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    expectReset();  // unconfirmed power-on
+  }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
                "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
                "a reference\n";

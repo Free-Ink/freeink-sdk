@@ -82,6 +82,11 @@ struct Ssd1677Config {
   const unsigned char* textAaLut = nullptr;
   bool piccoStockGrayscale = false;  // YRD/OPM: 105-byte gray tables and OTP reader waveform.
   bool piccoWaveforms = false;  // BOOX panel-specific power sequences.
+  // Power the rails down after a custom-LUT gray pass (overlay or absolute)
+  // even when the caller keeps power. 0xCC carries no disable bits, so
+  // otherwise the gray LUT's VCOM (which overrides the panel's OTP value)
+  // stays applied as a DC bias until the next page turn.
+  bool grayPowerDownAfter = false;
 };
 
 // Standard config (Xteink X4 / GDEQ0426T82). Panel mounting (mirror/180°) is NOT
@@ -100,6 +105,7 @@ class Ssd1677Driver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  void imageGrayLevels(uint8_t levels[4]) const override;
   void powerOffBetweenFrames(EpdBus& bus) override;
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
@@ -162,6 +168,19 @@ class Ssd1677Driver : public PanelDriver {
   bool _piccoGrayPending = false;
   bool _piccoAbsoluteRetained = false;
   bool _pendingFrameSync = false;
+  // X4 Pro / X4 Classic page turns (turnRefresh). The last B/W frame shown, the
+  // baseline a turn is diffed against; while _ramHoldsTurn, the controller RAM
+  // holds a turn's changed-pixel planes instead of that frame.
+  uint8_t* _turnPrev = nullptr;
+  bool _turnPrevValid = false;
+  bool _ramHoldsTurn = false;
+  // X4 Pro: text pages pick one of four waveforms, as stock firmware does.
+  TextPagePolicy _textPolicy;
+  bool _stockTextPages = false;
+  const uint8_t* turnBaseline(const uint8_t* prev) const;
+  void rememberFrame(const uint8_t* fb);
+  void syncTurnRam(EpdBus& bus);
+  void turnRefresh(EpdBus& bus, const uint8_t* fb, const uint8_t* old, bool turnOff, bool async);
   bool _darkBackground = false;
   bool _readerRefresh = false;
   bool _afterReader = false;  // last refresh presented a book page

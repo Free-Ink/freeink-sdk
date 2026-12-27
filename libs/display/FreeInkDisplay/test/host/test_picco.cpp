@@ -4,6 +4,8 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <algorithm>
+
 #include "esp_heap_caps.h"
 #define private public
 #include "FreeInkDisplay.h"
@@ -465,8 +467,17 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   s.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
   s.copyGrayscaleLsb(bus, lsb.data());
   s.copyGrayscaleMsb(bus, msb.data());
-  assert(bus.writes.empty());  // nothing presented before the combined pass
+  // Nothing is presented before the combined pass; only the power-on has started.
+  assert(bus.writes.size() == 1 && bus.writes[0].command == 0x04 && bus.waits == 0);
+  bool waited = false;
+  bus.onRefreshWait = [&] {
+    assert(bus.writes.back().command == 0x12);
+    assert(s._textAa.onPanel() && !s._textAa.active());  // finish() ran during refresh
+    waited = true;
+  };
   s.displayGray(bus, base.data(), false, nullptr, false);
+  assert(waited);
+  bus.onRefreshWait = {};
   unsigned refreshes = 0;
   const Bytes* packed = nullptr;
   for (const auto& w : bus.writes) {
@@ -512,6 +523,42 @@ static void expectOnePassTextAa2677(Ssd2677Driver& s) {
   bus.clear();
   s.cleanupGrayscaleBuffers(bus, base.data());
   assert(!s._textAa.active() && !bus.writes.empty());
+
+  // BUSY can finish during bookkeeping; an observed pulse needs no second wait.
+  s.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  s.copyGrayscaleLsb(bus, lsb.data());
+  s.copyGrayscaleMsb(bus, msb.data());
+  bus.clear();
+  unsigned busyReads = 0;
+  // The first read belongs to the power-on that beginGrayscale started; the
+  // second is the refresh's own pulse.
+  bus.readBusy = [&] { return busyReads++ == 1; };
+  bus.onRefreshWait = [] { assert(false && "BUSY pulse already completed"); };
+  s.displayGray(bus, base.data(), false, nullptr, false);
+  assert(s._textAa.onPanel() && s._needsPowerOn);
+
+  // A timed-out waveform must not publish the new history or send power-off.
+  s.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  s.copyGrayscaleLsb(bus, lsb.data());
+  s.copyGrayscaleMsb(bus, msb.data());
+  bus.clear();
+  bus.onRefreshWait = {};
+  bool busy = true;
+  bus.readBusy = [&] { return busy; };
+  bus.onReset = [&] {
+    assert(busy && bus.writes.back().command == 0x12);
+    busy = false;
+  };
+  s.displayGray(bus, base.data(), false, nullptr, false);
+  assert(!busy && s._needsPowerOn);
+  assert(!s._textAa.onPanel() && !s._grayPending && s._needsInitialFull && s._glassUnknown);
+  bus.onReset = {};
+  bus.clear();
+  s.display(bus, next.data(), nullptr, RefreshMode::Fast, false);
+  refreshes = 0;
+  for (const auto& w : bus.writes) refreshes += w.command == 0x12;
+  assert(refreshes == 2 && !s._glassUnknown && !s._needsInitialFull);
+  bus.readBusy = {};
   s.setReaderRefresh(false);
 }
 
@@ -553,6 +600,12 @@ static void expectOnePassTextAa(Ssd1677Driver& d, bool expected) {
     activations += write.command == 0x22 && write.bytes == Bytes{0xcc};
   }
   assert(activations == 1);
+  // Pixels outside the window are coded hold, black included: the hold row drives nothing.
+  {
+    Bytes lut(lut_picco_depg_text, lut_picco_depg_text + 105);
+    for (unsigned i = 10; i < 20; ++i) lut[i] = 0;
+    assert(*lastLut(bus) == lut);
+  }
   assert(d.displayGrayscaleWindow(bus, base.data(), 6, 0, 2, 1));
   d.cleanupGrayscaleBuffers(bus, base.data());
   // Leaving the reader: gray pixels are driven to the new page, black/white are differential.
@@ -649,7 +702,7 @@ int main(int argc, char** argv) {
     unsigned frames = 0;
     for (const auto& w : bus.writes)
       if (w.command == 0x10) {
-        if (++frames == 1) assert(w.bytes == Bytes(96000, 0x55));
+         if (++frames == 1) assert(w.transactions == 1 && w.bytes == Bytes(96000, 0x55));
         data = &w.bytes;
       }
     assert(frames == 2 && data && data->size() == 96000);
@@ -708,6 +761,23 @@ int main(int argc, char** argv) {
       assert(lut && *lut == Bytes(expected, expected + 535));
       assert(data && data->size() == 96000 && (*data)[1] == 0xFF);
       assert(s._needsPowerOn == (uiFrame == 0));
+    }
+
+    // Exactly 1/8 changed bytes keeps mode 3; one more selects the redraw LUT,
+    // even if the deciding byte is in the last, partial scan block.
+    const auto planeSize = s.geometry().bufferSize;
+    Bytes scanBase(planeSize, 0xFF), scanTarget = scanBase;
+    memset(scanTarget.data(), 0, planeSize / 8);
+    for (bool redraw : {false, true}) {
+      s.display(bus, scanBase.data(), nullptr, RefreshMode::Full, false);
+      bus.clear();
+      scanTarget.back() = redraw ? 0xFE : 0xFF;
+      s.display(bus, scanTarget.data(), nullptr, RefreshMode::Fast, false);
+      lut = nullptr;
+      for (const auto& w : bus.writes)
+        if (w.command == 0x20) lut = &w.bytes;
+      const auto* expected = redraw ? lut_picco_se0400_fast : lut_picco_se0400_mode3;
+      assert(lut && *lut == Bytes(expected, expected + 535));
     }
 
     // Regression (single-buffer ghosting): the host builds with
@@ -770,18 +840,35 @@ int main(int argc, char** argv) {
     s.requestResync(1);  // facade finishes an absolute session this way
     {
       Bytes strip(48000, 0xF0);
-      for (const bool restore : {false, true}) {
+      struct OverlayCase {
+        uint16_t x, y, w, h;
+        bool restore = false;
+      };
+      const OverlayCase cases[] = {
+          {8, 2, 16, 3}, {91, 5, 23, 3}, {797, 479, 3, 1}, {0, 0, 800, 1}, {91, 5, 23, 3, true}};
+      for (const auto& test : cases) {
         bus.clear();
-        assert(s.displayRetainedGrayscaleOverlay(bus, restore ? nullptr : strip.data(), 8, 2, 16, 3));
+        assert(s.displayRetainedGrayscaleOverlay(bus, test.restore ? nullptr : strip.data(), test.x, test.y,
+                                                 test.w, test.h));
+        const unsigned endX = test.x + test.w;
+        const unsigned endY = test.y + test.h;
         std::vector<uint8_t> commands;
         for (const auto& w : bus.writes) {
           commands.push_back(w.command);
           if (w.command == 0x20) assert(w.bytes == Bytes(lut_picco_se0400_image, lut_picco_se0400_image + 535));
           if (w.command != 0x10) continue;
-          assert(w.bytes.size() == 96000);
-          for (size_t i = 0; i < 48000; ++i) {
-            const bool inside = !restore && i / 100 >= 2 && i / 100 < 5 && i % 100 >= 1 && i % 100 < 3;
-            assert(w.bytes[2 * i] == (inside ? 0xFF : 0x1B) && w.bytes[2 * i + 1] == (inside ? 0x00 : 0x1B));
+          assert(w.transactions == 1 && w.bytes.size() == 96000);
+          for (size_t i = 0; i < w.bytes.size(); ++i) {
+            const size_t row = i / 200;
+            uint8_t expected = 0;
+            for (unsigned pixel = 0; pixel < 4; ++pixel) {
+              const size_t column = (i % 200) * 4 + pixel;
+              const bool inside =
+                  !test.restore && row >= test.y && row < endY && column >= test.x && column < endX;
+              const unsigned code = inside ? (column % 8 < 4 ? 3 : 0) : pixel;
+              expected = (expected << 2) | code;
+            }
+            assert(w.bytes[i] == expected);
           }
         }
         assert((commands == std::vector<uint8_t>{0x04, 0x10, 0x20, 0x12, 0x02}));
@@ -819,7 +906,7 @@ int main(int argc, char** argv) {
     s.displayGray(bus, newFb.data(), false, nullptr, false);
     for (const auto& w : bus.writes)
       if (w.command == 0x20) lut = &w.bytes;
-    assert(*lut == Bytes(lut_picco_se0400_gray, lut_picco_se0400_gray + 535));
+    assert(*lut == Bytes(lut_picco_se0400_gray_reader, lut_picco_se0400_gray_reader + 535));
     assert(lastRegister(bus, 0x02) == 0 && s._needsPowerOn);
     const auto old = Bytes(s._old, s._old + 48000);
     bus.clear();

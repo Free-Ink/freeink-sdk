@@ -300,7 +300,9 @@ int32_t PairKernAdjustment(const uint8_t* gposBytes, size_t gposSize, uint32_t l
   uint16_t kernLookups[kMaxKernLookups];
   unsigned kernLookupCount = 0;
   auto addFeature = [&](unsigned featureIndex) {
-    if (featureIndex >= featureCount || ++work > kMaxWork) return;
+    // Counted before the range check: a LangSys may list 65,535 indices, and
+    // out-of-range ones must not be free to walk.
+    if (++work > kMaxWork || featureIndex >= featureCount) return;
     const size_t record = 2 + featureIndex * 6;
     if (memcmp(features.data + record, "kern", 4) != 0) return;
     View feature = features.sub(features.u16(record + 4));
@@ -318,7 +320,7 @@ int32_t PairKernAdjustment(const uint8_t* gposBytes, size_t gposSize, uint32_t l
     }
   };
   if (requiredFeatureIndex != 0xFFFFu) addFeature(requiredFeatureIndex);
-  for (unsigned i = 0; i < featureIndexCount; ++i) addFeature(langSys.u16(6 + i * 2));
+  for (unsigned i = 0; i < featureIndexCount && work <= kMaxWork; ++i) addFeature(langSys.u16(6 + i * 2));
   if (work > kMaxWork) return 0;
 
   int32_t total = 0;

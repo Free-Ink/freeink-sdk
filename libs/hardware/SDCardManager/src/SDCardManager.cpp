@@ -15,6 +15,26 @@
 #endif
 #if FREEINK_DEVICE_EEGO_A4
 #include <Wire.h>
+#include <nvs.h>
+
+// EEGO V1.1.7 binds GPIO6 to the SD switch on CW2015 boards. A missed
+// gauge probe must not turn off their card. Leave the OEM binding read-only.
+static bool eegoHasSdSwitch() {
+  const auto& g = BoardConfig::ACTIVE.batteryGauge;
+  if (Wire.begin(g.i2cSda, g.i2cScl, g.i2cHz)) {
+    for (int attempt = 0; attempt < 5; ++attempt) {
+      if (attempt) delay(2);
+      Wire.beginTransmission(g.gaugeAddr);
+      if (Wire.endTransmission() == 0) return true;
+    }
+  }
+  nvs_handle_t handle;
+  if (nvs_open("a4_hardware", NVS_READONLY, &handle) != ESP_OK) return false;
+  uint8_t profile = 0;
+  const bool bound = nvs_get_u8(handle, "power_profile", &profile) == ESP_OK;
+  nvs_close(handle);
+  return bound && profile == 2;
+}
 #endif
 
 SDCardManager SDCardManager::instance;
@@ -175,29 +195,21 @@ bool SDCardManager::begin() {
   if (_powerHook) _powerHook();  // board brings up its SD rail (e.g. PMIC) if needed
 
 #if FREEINK_DEVICE_EEGO_A4
-  // EEGO A4 revisions differ on GPIO6. Units whose CW2015 gauge answers use it as
-  // the SD card's active-low power enable (stock V1.0.3 logs "SD power enabled:
-  // GPIO6 active-low"); held HIGH, their card does not answer. Units without the
-  // gauge read the battery on the GPIO10 ADC only with GPIO6 HIGH, which the
-  // profile leaves to display initialization. Decided once, before SD and display
-  // initialization drive the pin.
+  // On legacy units GPIO6 must stay HIGH for the GPIO10 battery divider.
   if (BoardConfig::isEegoA4()) {
     static bool decided = false;
     const int8_t gpio6 = BoardConfig::ACTIVE.display.powerEnable;
     if (!decided && gpio6 >= 0) {
       decided = true;
-      const auto& g = BoardConfig::ACTIVE.batteryGauge;
-      Wire.begin(g.i2cSda, g.i2cScl, g.i2cHz);
-      Wire.beginTransmission(g.gaugeAddr);
-      const bool gauge = Wire.endTransmission() == 0;
-      if (gauge) {
+      const bool switched = eegoHasSdSwitch();
+      if (switched) {
         BoardConfig::ACTIVE.sd.powerEnable = gpio6;
         BoardConfig::ACTIVE.sd.powerActiveHigh = false;
         BoardConfig::ACTIVE.display.powerEnable = BoardConfig::PIN_UNASSIGNED;
       }
       if (Serial)
-        Serial.printf("[%lu] [SD] EEGO A4: CW2015 %s, GPIO%d = %s\n", millis(), gauge ? "present" : "absent", gpio6,
-                      gauge ? "SD power (active-low)" : "display enable (HIGH)");
+        Serial.printf("[%lu] [SD] EEGO A4: GPIO%d = %s\n", millis(), gpio6,
+                      switched ? "SD power (active-low)" : "display enable (HIGH)");
     }
   }
 #endif
@@ -212,7 +224,7 @@ bool SDCardManager::begin() {
     pinMode(BoardConfig::ACTIVE.sd.powerEnable, OUTPUT);
     // ON level: HIGH for active-high enables, LOW for active-low ones.
     digitalWrite(BoardConfig::ACTIVE.sd.powerEnable, BoardConfig::ACTIVE.sd.powerActiveHigh ? HIGH : LOW);
-    delay(BoardConfig::isOnePage() ? 80 : 10);
+    delay(BoardConfig::isOnePage() ? 80 : 25);
   }
 
   // Shared SPI bus: when the display controller sits on the same SCLK as the SD
@@ -224,6 +236,11 @@ bool SDCardManager::begin() {
     pinMode(BoardConfig::ACTIVE.display.cs, OUTPUT);
     digitalWrite(BoardConfig::ACTIVE.display.cs, HIGH);
   }
+
+  // The sleep path latches CS deasserted on boards with no SD rail, and the hold
+  // survives a reset. Release it before SdFat claims the pin, or CS is stuck
+  // HIGH and the card is never selected.
+  if (BoardConfig::ACTIVE.sd.cs >= 0) gpio_hold_dis(static_cast<gpio_num_t>(SD_CS));
 
   // A board with a dedicated SD SPI bus (separateSpi) MUST NOT reconfigure the
   // global SPI object: that bus belongs to the display, and Arduino's second
@@ -257,8 +274,9 @@ bool SDCardManager::begin() {
     if (SD_SCLK >= 0 && SD_MOSI >= 0 && SD_MISO >= 0) {
       SPI.begin(SD_SCLK, SD_MISO, SD_MOSI, SD_CS);
     }
-    // Other boards keep the single attempt so a missing card fails fast.
-    const int attempts = BoardConfig::isOnePage() ? 5 : 1;
+    // Retry cold-powered SD rails (e.g. X3 GPIO13) so slower UHS-I cards finish
+    // internal power-up; non-gated boards keep a single attempt for fast missing-card detection.
+    const int attempts = BoardConfig::isOnePage() ? 5 : (BoardConfig::ACTIVE.sd.powerEnable >= 0 ? 3 : 1);
     for (int attempt = 0; attempt < attempts; ++attempt) {
       cardReady = sd.cardBegin(SdSpiConfig(SD_CS, SHARED_SPI, SPI_FQ));
       if (cardReady) {
@@ -550,7 +568,8 @@ bool SDCardManager::recoverWrittenFile(const char* path) {
   const String backup = String(path) + ".bak";
   if (backup.length() != strlen(path) + 4) return false;
   if (!vol().exists(backup.c_str())) return true;
-  if ((vol().exists(path) && !vol().remove(path)) || !vol().rename(backup.c_str(), path)) {
+  // A main file next to the backup was renamed from a synced temporary, so it is complete and newer.
+  if (vol().exists(path) ? !vol().remove(backup.c_str()) : !vol().rename(backup.c_str(), path)) {
     if (Serial) Serial.printf("[%lu] [SD] Could not recover saved file: %s\n", millis(), path);
     return false;
   }
@@ -568,7 +587,9 @@ bool SDCardManager::replaceFile(const char* tmpPath, const char* path) {
     return false;
   }
   if (previous && !vol().remove(backup.c_str())) {
-    recoverWrittenFile(path);
+    if (!vol().remove(path) || !vol().rename(backup.c_str(), path)) {
+      if (Serial) Serial.printf("[%lu] [SD] Could not restore previous file: %s\n", millis(), path);
+    }
     return false;
   }
   return true;

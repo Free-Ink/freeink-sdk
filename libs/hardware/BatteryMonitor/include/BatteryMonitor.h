@@ -110,18 +110,33 @@ public:
     // about 8 s in all: call from the task that owns the gauge until it returns false.
     static bool loadDesignCapacity();
 
+    // A BQ27220's capacities in mAh. Its percentage is remaining over full charge, rounded
+    // up (StateOfCharge(), TRM SLUUBD4A 2.21): on a 650 mAh cell one step of it is about
+    // 6.5 mAh, while remainingMah moves by 1 mAh, so it shows whether the gauge counts a
+    // short session at all. designMah shows whether loadDesignCapacity() has taken.
+    struct GaugeCapacity {
+        uint16_t remainingMah = 0;
+        uint16_t fullChargeMah = 0;
+        uint16_t designMah = 0;
+    };
+    // false, with `out` left unchanged, on a board whose gauge is not a BQ27220 or when
+    // a read fails.
+    static bool readCapacity(GaugeCapacity& out);
+
     // Cuts the battery off from the system through the charger IC's BATFET
     // (ship mode) — a full power-off the MCU cannot undo; what turns the device
-    // back on is up to the charger. SGM41562 only (REG06 bit 5), not the AW32001
-    // some Picco units carry instead. Returns false
+    // back on is up to the charger. SGM41562 (REG06 bit 5) and BQ25896 (REG09
+    // bit 5) only, not the AW32001 some Picco units carry instead. Returns false
     // when the board has no such charger or the I2C write failed.
     static bool enterShipMode();
 
     // One-time charger setup at boot. SGM41562 (Onyx Picco): replays the stock
     // firmware's init (FUN_4200a2d0) — including the 4.35 V charge voltage for the
     // Picco's high-voltage cell — and only when REG0B reads 0, as stock does.
-    // Returns false (and changes nothing) on other boards, on a Picco whose charger
-    // is an AW32001, or if the charger can't be reached.
+    // AW32001 (some Picco units): turns its watchdog off and enables charging,
+    // which it powers up with disabled; its charge voltage and current are left
+    // at their power-on defaults. Returns false (and changes nothing) on other
+    // boards, or if the charger can't be reached.
     static bool configureCharger();
 
 private:

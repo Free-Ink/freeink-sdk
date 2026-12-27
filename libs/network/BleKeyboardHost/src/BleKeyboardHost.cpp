@@ -24,6 +24,11 @@ BleKeyboardHost& BleKeyboardHost::getInstance() {
 
 #include <NimBLEDevice.h>
 #include <Preferences.h>
+#ifdef USING_NIMBLE_ARDUINO_HEADERS
+#include "nimble/porting/nimble/include/nimble/nimble_port.h"
+#else
+#include "nimble/nimble_port.h"
+#endif
 
 #include <atomic>
 #include <cstring>
@@ -55,10 +60,36 @@ constexpr uint32_t kTeardownConnectWaitMs = kConnectTimeoutMs + 500;
 constexpr uint32_t kMaxTeardownTimeoutMs = 2000;
 constexpr uint32_t kTeardownPollMs = 10;
 constexpr size_t kScanDebugPayloadMax = 31;
+constexpr uint32_t kStopScanWaitMs = 2000;
 
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 
 NimBLEClient* g_client = nullptr;
+
+// Scans stop on the NimBLE host task. The host task adds each queued advertising
+// report to the scan's result list without a lock, so a stop from another task,
+// which clears that list, freed a device twice while reports were still arriving
+// (Metalio Plus, ESP32-S31, a dozen advertisers nearby). Queued in order with the
+// reports, the stop runs after them. g_stopScanQueued: posted and not yet run.
+ble_npl_event g_stopScanEvent;
+bool g_stopScanEventInitialized = false;
+std::atomic<bool> g_stopScanQueued{false};
+
+void stopScanEvent(ble_npl_event*) {
+  NimBLEDevice::getScan()->stop();
+  g_stopScanQueued.store(false);
+}
+
+// Stops the scan on the host task and waits for it. Not for the host task itself.
+bool stopScanOnHostTask(uint32_t timeoutMs = kStopScanWaitMs) {
+  if (!g_stopScanQueued.exchange(true)) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &g_stopScanEvent);
+  const uint32_t start = millis();
+  while (g_stopScanQueued.load()) {
+    if (millis() - start >= timeoutMs) return false;
+    vTaskDelay(1);
+  }
+  return true;
+}
 
 // Connection task: connect() stores a target and notifies it; it runs the
 // blocking connect+pair+discover sequence off the main and NimBLE host tasks.
@@ -214,6 +245,17 @@ uint32_t rawButtonCode(const RawFrame& f, const uint8_t* rest) {
 }
 
 BleKeyboardHost& self() { return BleKeyboardHost::getInstance(); }
+
+// Ends the link without NimBLEClient::disconnect(). That one writes DISCONNECTING after
+// ble_gap_terminate() returns; when the host task has handled the disconnect event by then,
+// the client stays DISCONNECTING for good and end() never finishes (seen on an Xteink X4,
+// h2zero/NimBLE-Arduino#1237). Here only the event changes the client's status.
+void dropLink() {
+  const int rc = ble_gap_terminate(g_client->getConnHandle(), BLE_ERR_REM_USER_CONN_TERM);
+  if (rc != 0 && rc != BLE_HS_EALREADY && rc != BLE_HS_ENOTCONN) {
+    Serial.printf("[BleHid] terminate failed: rc=%d\n", rc);
+  }
+}
 
 // The client can be deleted: its disconnect callback ran and NimBLE reports it
 // DISCONNECTED. deleteClient() on a CONNECTED or DISCONNECTING client only
@@ -426,7 +468,7 @@ bool hasHidService(NimBLEClient* client) {
 void cancelPendingConnect() {
   if (!g_client) return;
   g_client->cancelConnect();
-  if (g_client->isConnected()) g_client->disconnect();
+  if (g_client->isConnected()) dropLink();
 }
 
 // Ends the attempt the connection task is making and waits, at most kTeardownConnectWaitMs, until
@@ -448,7 +490,10 @@ void doConnect(const char* addrStr, uint8_t type) {
     self().onConnectFailed("BLE client unavailable");
     return;
   }
-  NimBLEDevice::getScan()->stop();
+  if (!stopScanOnHostTask()) {
+    self().onConnectFailed("Scan stop timed out");
+    return;
+  }
   NimBLEAddress addr(std::string(addrStr), type);
   g_disconnectObserved.store(false);
   if (!g_client->connect(addr)) {
@@ -480,7 +525,7 @@ void doConnect(const char* addrStr, uint8_t type) {
 #if FREEINK_BLE_HID_SCAN_DEBUG
     Serial.printf("[BleHid] no HID service: %s\n", addrStr);
 #endif
-    g_client->disconnect();
+    dropLink();
     self().onConnectFailed("Not a HID device");
     return;
   }
@@ -488,7 +533,7 @@ void doConnect(const char* addrStr, uint8_t type) {
 #if FREEINK_BLE_HID_SCAN_DEBUG
     Serial.printf("[BleHid] security failed: %s err=%d\n", addrStr, g_client->getLastError());
 #endif
-    g_client->disconnect();
+    dropLink();
     self().onConnectFailed("Pairing failed");
     return;
   }
@@ -496,7 +541,7 @@ void doConnect(const char* addrStr, uint8_t type) {
 #if FREEINK_BLE_HID_SCAN_DEBUG
     Serial.printf("[BleHid] HID setup failed: %s\n", addrStr);
 #endif
-    g_client->disconnect();
+    dropLink();
     self().onConnectFailed("No HID input report");
     return;
   }
@@ -699,6 +744,8 @@ bool BleKeyboardHost::begin(const char* hostName) {
   g_client->setClientCallbacks(&g_clientCb, false);
 
   xTaskCreate(connTaskFn, "ble-conn", 4096, nullptr, 3, &g_connTask);
+  ble_npl_event_init(&g_stopScanEvent, stopScanEvent, nullptr);
+  g_stopScanEventInitialized = true;
   begun_ = true;
 #if FREEINK_BLE_HID_SCAN_DEBUG
   Serial.println("[BleHid] begin: ok");
@@ -725,7 +772,7 @@ bool BleKeyboardHost::end(uint32_t timeoutMs) {
     g_teardownPending.store(true);
     begun_ = false;
     NimBLEScan* scan = NimBLEDevice::getScan();
-    if (scan && scan->isScanning()) scan->stop();
+    if (scan && scan->isScanning() && !stopScanOnHostTask(budgetMs)) return false;
   }
 
   // If the connection task is inside a connect, pairing or GATT wait, do not
@@ -749,12 +796,19 @@ bool BleKeyboardHost::end(uint32_t timeoutMs) {
   // begin()'s createClient() returns null for good.
   if (g_client) {
     while (!clientReleased()) {
-      if (g_client->isConnected()) g_client->disconnect();
+      if (g_client->isConnected()) dropLink();
       if (millis() - startMs >= budgetMs) return false;
       vTaskDelay(pdMS_TO_TICKS(kTeardownPollMs));
     }
     NimBLEDevice::deleteClient(g_client);
     g_client = nullptr;
+  }
+
+  // A timed-out stop still owns its event until the host handles it.
+  if (g_stopScanQueued.load()) return false;
+  if (g_stopScanEventInitialized) {
+    ble_npl_event_deinit(&g_stopScanEvent);
+    g_stopScanEventInitialized = false;
   }
 
   // Free the NimBLE host + BT controller memory back to the heap. Bonds live in
@@ -917,8 +971,7 @@ void BleKeyboardHost::stopScan() {
   Serial.printf("[BleHid] scan stop: wasScanning=%d devices=%u\n", NimBLEDevice::getScan()->isScanning() ? 1 : 0,
                 deviceCount_);
 #endif
-  NimBLEDevice::getScan()->stop();
-  scanning_ = false;
+  if (stopScanOnHostTask()) scanning_ = false;
 }
 
 const DiscoveredDevice& BleKeyboardHost::device(uint8_t i) const {
@@ -1048,7 +1101,7 @@ void BleKeyboardHost::disconnect() {
   clearReconnectPlansLocked();
   portEXIT_CRITICAL(&g_mux);
   if (bondedScan) stopScan();
-  if (g_client && g_client->isConnected()) g_client->disconnect();
+  if (g_client && g_client->isConnected()) dropLink();
 }
 
 // --- Pairings ----------------------------------------------------------------

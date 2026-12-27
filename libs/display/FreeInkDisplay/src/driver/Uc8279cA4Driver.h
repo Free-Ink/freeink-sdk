@@ -12,15 +12,29 @@ class Uc8279cA4Driver : public PanelDriver {
  public:
   const char* controllerName() const override { return "UC8279C"; }
   Uc8279cA4Driver();
+  void enableDirectGray() { _quickPages = true; }
+  uint8_t* nextGrayPage(size_t planeBytes);
 
   uint32_t spiHz() const override;
   BusyPolarity busyPolarity() const override { return BusyPolarity::ActiveLow; }
   PanelGeometry geometry() const override;
 
   void begin(EpdBus& bus) override;
+  void refreshVcom(EpdBus& bus) override;
+  uint8_t calibrateVcom(EpdBus& bus);
+  // Measured with the tuned four-gray waveform (see loadGrayLut): dark and
+  // light gray at 0.34 and 0.66 of the way from black to white.
+  void imageGrayLevels(uint8_t levels[4]) const override {
+    levels[0] = 0;
+    levels[1] = 87;
+    levels[2] = 168;
+    levels[3] = 255;
+  }
   void deepSleep(EpdBus& bus) override;
   void controllerIdle(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
+  void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
+                     uint16_t h, bool turnOff) override;
   // Overlay (anti-aliased text) uses stock's reader "Gray3" path: the B/W base
   // and its gray masks go out as a transition from the previous Gray3 page, so
   // a page turn drives only the pixels that change, in one refresh. A page has
@@ -40,7 +54,7 @@ class Uc8279cA4Driver : public PanelDriver {
   void copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) override;
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
-  bool canUpdateGrayscaleWindow() const override { return _gray3HistoryValid && _gray3Session && !_basePending; }
+  bool canUpdateGrayscaleWindow() const override;
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void setOverlayFullTone(bool fullTone) override { _fullTone = fullTone; }
@@ -53,13 +67,21 @@ class Uc8279cA4Driver : public PanelDriver {
   }
 
  private:
+  void discardPrediction();
+  void uploadDirectGray(EpdBus& bus, const uint8_t* base, const uint8_t* edge, bool refining);
+  void driveDirectGray(EpdBus& bus, bool refining);
+  bool _quickPages = false;
+  bool _confirmed = false;
+  struct A4DirectGray* _direct = nullptr;
+  void prepareVcom(EpdBus& bus);
+  void waitPower(EpdBus& bus, const char* tag);
   void hardwareReset(EpdBus& bus);
   enum class Session : uint8_t { Bw, Gray3, FourGray };
   void initController(EpdBus& bus, Session session);
   void ensurePowerOn(EpdBus& bus);
   void loadFullLut(EpdBus& bus);
   void loadHalfFullLut(EpdBus& bus);
-  void loadFastLut(EpdBus& bus, bool longToBlack = false);
+  void loadFastLut(EpdBus& bus, bool longToBlack, bool holdBlack);
   void loadGrayLut(EpdBus& bus);
   void writeFrame(EpdBus& bus, uint8_t command, const uint8_t* fb, bool invert = false);
   struct Gray3Use {
@@ -76,7 +98,7 @@ class Uc8279cA4Driver : public PanelDriver {
   void fillControllerRam(EpdBus& bus, uint8_t command, uint8_t fill);
   void refresh(EpdBus& bus, const uint8_t* bwBaseline = nullptr, bool runIdleHook = false);
   // display() without ending the idle hook's lifetime, for use inside displayGray().
-  void displayBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode);
+  void displayBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode, bool holdBlack = false);
   void clearIdleHook() {
     _idleHook = nullptr;
     _idleHookCtx = nullptr;
@@ -88,6 +110,8 @@ class Uc8279cA4Driver : public PanelDriver {
   uint16_t _height;
   uint16_t _widthBytes;
   bool _screenOn = false;
+  enum class BwState : uint8_t { Unknown, AwaitingRefresh, Complete };
+  BwState _bwState = BwState::Unknown;
   unsigned long _lastRefreshMs = 0;  // millis() when the last refresh() finished
   bool _grayControllerMode = false;
   bool _readerRefresh = false;  // the host is presenting book pages
@@ -100,6 +124,10 @@ class Uc8279cA4Driver : public PanelDriver {
   // paint. The first frame is driven to its inverse, then to the target with
   // DTM1 = inverse, so every pixel swings both ways under the full LUT.
   bool _firstRefreshPending = false;
+  // VCOM_DC for every session: the median of the recorded readings
+  // (refreshVcom), stock 0x32 until three exist.
+  static constexpr uint8_t STOCK_VCOM_DC = 0x32;
+  uint8_t _vcom = STOCK_VCOM_DC;
   uint8_t* _grayLsb = nullptr;
   uint8_t* _grayMsb = nullptr;
   // The overlay base (bit 1 = white): stashed undisplayed by beginGrayscale(),
@@ -127,6 +155,6 @@ class Uc8279cA4Driver : public PanelDriver {
   void* _idleHookCtx = nullptr;
 };
 
-PanelDriver& uc8279cA4Driver();
+Uc8279cA4Driver& uc8279cA4Driver();
 
 }  // namespace freeink

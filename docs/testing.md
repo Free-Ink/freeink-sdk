@@ -29,11 +29,13 @@ expander read or mode write must not leave the touch controller in reset.
 ## UI, books, credentials, and input
 
 ```sh
-sh libs/ui/FreeInkUI/test/host/run.sh
+sh libs/ui/FreeInkUI/test/host/run.sh  # runs twice: without and with FREEINK_UI_GRAY16
 sh libs/book/FreeInkBook/test/host/run.sh
 sh libs/book/ContentProtection/test/host/run.sh
 sh libs/hardware/InputManager/test/host/run.sh
 sh libs/hardware/InputManager/test/host/run_metalio.sh
+sh libs/hardware/InputManager/test/host/run_metalioplus_touch.sh
+sh libs/hardware/InputManager/test/host/run_buffered_touch.sh
 sh libs/hardware/InputManager/test/host/run_papermono.sh
 sh libs/hardware/HapticManager/test/host/run.sh
 ```
@@ -147,8 +149,10 @@ model with a wake-settling interval. Covers the first nonzero brightness write,
 off/on level restoration, warm/cool channels, slider updates without repeated
 wake delays, and retry after a failed wake transaction. Sweeps brightness in both
 directions at all 101 warmth settings, checking fine PWM steps, minimum and maximum
-output, disabled channels at zero PWM, and restoration after off/on. Physical light
-output and the actual controller settling time still require a device check.
+output, disabled channels at zero PWM, and restoration after off/on. The Metalio
+E-INK 4 Plus suite checks the 10% duty cap, the vendor warm/cool mix, and that
+every brightness from 1% to 100% gives a higher duty than the one before. Physical
+light output and the actual controller settling time still require a device check.
 
 ## Display drivers
 
@@ -216,6 +220,16 @@ sh libs/network/JsonSax/test/host/run.sh
 
 Checks optional bounded string prefixes, unchanged default overflow handling,
 continued parsing after long strings, and rejection of oversized keys under ASan/UBSan.
+
+## Buffered Metalio touch
+
+`run_buffered_touch.sh` compiles both Metalio profiles with ASan/UBSan. It
+captures controller samples independently of UI updates and checks 1.2-second
+UI stalls, ordered taps, original gesture timestamps, swipes/holds, single-sample
+taps, bezel keys, overflow cancellation, screen-transition discard,
+internal/PSRAM allocation failure, allocation placement, cleanup, and sampler
+start/stop. The desktop task/queue adapters
+cannot prove ESP32 scheduling, I2C contention or stack headroom.
 
 ## OPDS authentication
 

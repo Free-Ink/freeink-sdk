@@ -16,6 +16,8 @@
 #include <BoardConfig.h>  // device flags (sizes the framebuffer for the largest panel)
 #include <SPI.h>
 
+#include <atomic>
+
 #include "../src/bus/EpdBus.h"
 #include "GrayscaleCapabilities.h"
 
@@ -101,6 +103,29 @@ class FreeInkDisplay {
   uint16_t getDisplayHeight() const { return displayHeight; }
   uint16_t getDisplayWidthBytes() const { return displayWidthBytes; }
   uint32_t getBufferSize() const { return bufferSize; }
+
+  // Absolute 16-level image: `levels` is 4 bpp, 0 = white .. 15 = darkest, two
+  // pixels per byte (high nibble = left pixel), panel-native rows
+  // (getDisplayWidth() / 2 bytes each). The framebuffer is not used. `fast`
+  // asks for less than a full redraw; what that is depends on the panel.
+  // Under setInverted(true) the panel shows the complement of each level.
+  // False when the panel does not take 16-level images. Implemented by the
+  // EPDiy driver and checked on the Metalio E-Ink4-Plus only.
+  // FREEINK_HAS_GRAY16 lets a consumer test for these two calls.
+#define FREEINK_HAS_GRAY16 1
+  bool supportsGray16Image() const;
+  bool displayGray16Image(const uint8_t* levels, bool turnOffScreen = true, bool fast = false);
+  // Deferred variant: like displayBufferAsync(), the refresh is fired and
+  // waited out by the next waitRefreshComplete()/display call. Drivers that
+  // consume the image before returning need no framebuffer-intact window, so
+  // the caller may rebuild the image buffer immediately.
+  bool displayGray16ImageAsync(const uint8_t* levels, bool turnOffScreen = true, bool fast = false);
+  // Calibration hooks: three numbers per level (0 = white .. 15 = darkest),
+  // 16 rows, whose meaning is the panel driver's. setGray16Levels(nullptr)
+  // returns to the built-in levels; getGray16Levels() reads the ones in use,
+  // or the driver's starting point. False when the driver has no such tuning.
+  bool setGray16Levels(const uint8_t (*paths)[3]);
+  bool getGray16Levels(uint8_t (*paths)[3]) const;
 
   // Frame buffer operations
   void clearScreen(uint8_t color = 0xFF) const;
@@ -200,6 +225,13 @@ class FreeInkDisplay {
   // can skip overlap scaffolding (e.g. whole-plane grayscale buffers) when
   // there is nothing to overlap.
   bool supportsAsyncRefresh() const;
+  // True when the driver can defer and redraw-safe storage is available or
+  // can be allocated in PSRAM. Allocation can still fail at submission.
+#if defined(EINK_DISPLAY_SINGLE_BUFFER_MODE) && !FREEINK_FB_PSRAM
+  constexpr bool supportsAsyncShadowRefresh() const { return false; }
+#else
+  bool supportsAsyncShadowRefresh() const;
+#endif
   // End-of-frame idle power policy, currently Picco only. Call under the same
   // bus/render lock as drawing, after ALL grayscale uploads and cleanup.
   // Completes pending refreshes, then powers down analog circuitry, not RAM.
@@ -210,6 +242,28 @@ class FreeInkDisplay {
   bool supportsDeferredGrayscaleBase() const;
   // Framebuffer must remain unchanged until waitRefreshComplete().
   bool displayGrayscaleBaseAsync(RefreshMode fallback = FAST_REFRESH);
+
+  // What the facade does with this panel, for hosts planning around it. Ask these
+  // rather than isX3Mode(): each answers one question a host has, and the facade's
+  // own refresh decisions are made by these same predicates, so the answer cannot
+  // drift from the behaviour.
+  //
+  // A FAST refresh diffs against a previous frame the HOST keeps: the secondary
+  // buffer, or the RED plane seeded from it (syncRedRamFromFrameBuffer()). So while
+  // the secondary is released or lent, a FAST becomes a HALF unless the caller
+  // seeded RED and opted in (setSingleBufferFastDiff; see resolveReleasedMode).
+  // False on the X3 and M5 panel paths, whose drivers keep their own baseline (the
+  // X3's in DTM1): a release costs them no FAST refreshes and needs no seed. Keyed
+  // on the panel selection, not the driver: the X4-family UltraChip drivers keep a
+  // DTM1 baseline too, but the facade still feeds them the host frame.
+  bool fastRefreshNeedsHostFrame() const { return _panelSel == PanelSel::X4; }
+  // An async refresh gets no shadow copy: displayBufferAsync() refreshes blocking
+  // in single-buffer builds, and triggerDisplayAsync() is triggerDisplay(), whose
+  // driver may re-read the displayed frame until completeDisplay() (the X3's
+  // UC8279 re-syncs DTM1 from it). So a single-buffer host must not draw into the
+  // frame buffer while isRefreshPending(). supportsAsyncRefresh() can be true here
+  // as well (the X3's UC8279). The X3 panel path.
+  bool asyncRefreshHoldsFrameBuffer() const { return _panelSel == PanelSel::X3; }
 
   // ------------------------------------------------------------------------
   // CrossPoint EInkDisplay compatibility surface.
@@ -249,8 +303,11 @@ class FreeInkDisplay {
   void finishDisplayAsync();
 
   // True while a deferred refresh is in flight (any of the async/trigger entry
-  // points until the finish/wait is consumed).
-  bool isRefreshPending() const { return _refreshPending; }
+  // points until the finish/wait is consumed). Safe to read from a task that is
+  // not the one driving the display, without the host's display lock: the answer
+  // may be stale by the time it acts, so use it only to skip work the next
+  // display call does anyway (a host's early power-on for a page turn).
+  bool isRefreshPending() const { return _refreshPending.load(std::memory_order_acquire); }
 
   // Returns true (X4 only) when the controller's RED RAM holds the last-displayed
   // BW frame, i.e. a fast differential can diff against it. Always false on X3.
@@ -280,7 +337,7 @@ class FreeInkDisplay {
   // True when the runtime-selected panel is the Xteink X3 (X4 returns false).
   bool isX3Mode() const { return _panelSel == PanelSel::X3; }
 
-  // EXPERIMENTAL: Windowed update - display only a rectangular region
+  // Keep the rest of the framebuffer unchanged. Drivers may scan the full panel.
   void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
   // Replace the rectangle with B/W framebuffer pixels while retaining the grayscale outside it.
   // Returns false without repainting when the driver cannot preserve the visible frame.
@@ -295,6 +352,15 @@ class FreeInkDisplay {
   void requestResync(uint8_t settlePasses = 0);
   // True while book pages are presented (see PanelDriver::setReaderRefresh).
   void setReaderRefresh(bool reading);
+#if FREEINK_DEVICE_EEGO_A4
+  // Opt in after begin() to split gray turns and shorter monochrome drives.
+  // Call controllerIdle() under the display lock between turns to finish
+  // any pending gray correction, then to upload the next predicted page.
+  void enableDirectGray();
+  // Fill the three contiguous BW, LSB and MSB planes under the display lock.
+  // The next idle call may use them. A null pointer means no prediction.
+  uint8_t* nextGrayPage(size_t planeBytes);
+#endif
   // True asks overlay passes for every gray level (see PanelDriver::setOverlayFullTone).
   void setOverlayFullTone(bool fullTone);
   // One-shot work to run while the next display call's page-turn waveform
@@ -305,6 +371,9 @@ class FreeInkDisplay {
   // Physical-pixel rectangle; restore=true removes the overlay from the retained gray image.
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore = false);
   void skipInitialResync();
+  // The glass shows this B/W frame, e.g. an image left on the panel before a
+  // reboot (see PanelDriver::setGlassFrame).
+  void setGlassFrame(const uint8_t* bwBuffer);
   void beginDisplayWork();
   void abortPostRefresh();
   bool postRefreshAborted() const;
@@ -314,6 +383,7 @@ class FreeInkDisplay {
   bool displayCommitted() const;
   void runMaintenance();
   bool hasPendingMaintenance() const;
+  bool needsControllerIdle() const;
   void controllerIdle();
 
   // debug function
@@ -324,6 +394,18 @@ class FreeInkDisplay {
 
   // Power management
   void deepSleep();
+  // Measures and records VCOM_DC on panels that support it (EEGO A4, and the
+  // UC8179/UC8279 panels of the Xteink X4 Pro and X4 Classic): about 9 s, and
+  // the image on screen is disturbed, so redraw afterwards.
+  void refreshVcom();
+#if FREEINK_DRIVER_UC8279C
+  // Three fresh readings (~30 s). Returns the saved median, or zero on failure.
+  // Redraw after either outcome because measurement disturbs the image.
+  uint8_t calibrateVcom();
+#endif
+  // How light the panel's four image gray levels look (black, dark, light,
+  // white; 0 = black, 255 = white). Even spacing when no driver is selected.
+  void imageGrayLevels(uint8_t levels[4]) const;
 
   // Optional hooks fired around long BUSY waits (~0.3-2 s per refresh), so host
   // firmware can apply its own power policy (e.g. reduce the CPU clock) for the
@@ -461,7 +543,8 @@ class FreeInkDisplay {
   bool _grayPassFailed = false;
   void cancelGrayscalePass();
   bool acceptGrayscaleRows(unsigned plane, const uint8_t* data, uint16_t y, uint16_t rows);
-  bool _refreshPending = false;
+  // Atomic: isRefreshPending() is read from other tasks (above); the display's own task writes it.
+  std::atomic<bool> _refreshPending{false};
   uint8_t* _asyncShadow = nullptr;
   bool _shadowValid = false;
 #ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE

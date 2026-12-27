@@ -4,8 +4,11 @@
 #include <esp_heap_caps.h>
 
 #include <cstring>
+#include <new>
 
 #include "../lut/Uc8279cA4Luts.h"
+#include "A4DirectGray.h"
+#include "UcVcom.h"
 
 namespace freeink {
 namespace {
@@ -27,6 +30,12 @@ constexpr uint8_t CMD_GATE_SOURCE_SETTING = 0x65;
 constexpr uint8_t CMD_VCOM_DC = 0x82;
 constexpr uint8_t CMD_TCON = 0xe1;
 
+// A floating BUSY input reads HIGH. Allow the whole operation on those units.
+// Bench timings: power 40–60 ms, full waveform 800–880 ms.
+constexpr uint16_t POWER_GUARD_MS = 150;
+constexpr uint16_t REFRESH_GUARD_MS = 1200;
+constexpr uint16_t POWER_TIMEOUT_MS = 1000;
+constexpr uint16_t REFRESH_TIMEOUT_MS = 3000;
 constexpr uint16_t CONTROLLER_HEIGHT = 600;
 constexpr uint16_t PADDING_ROWS = 48;
 static_assert(CONTROLLER_HEIGHT - PADDING_ROWS == 552, "EEGO A4 framebuffer/padding mismatch");
@@ -45,11 +54,19 @@ PanelGeometry Uc8279cA4Driver::geometry() const {
   return {_width, _height, _widthBytes, static_cast<uint32_t>(_widthBytes) * _height};
 }
 
+void Uc8279cA4Driver::waitPower(EpdBus& bus, const char* tag) {
+  const auto result = bus.waitActiveLow(tag, POWER_GUARD_MS, POWER_TIMEOUT_MS);
+  if (result != EpdBus::WaitResult::Complete) {
+    _bwState = BwState::Unknown;
+  }
+}
+
 void Uc8279cA4Driver::hardwareReset(EpdBus& bus) {
+  discardPrediction();
   // Refreshes leave the rails up: discharge them before reset.
   if (_screenOn) {
     bus.cmd(CMD_POWER_OFF);
-    bus.waitBusy(" A4 power-off");
+    waitPower(bus, " A4 power-off");
     _screenOn = false;
   }
   // EpdBus's generic 2-ms low pulse is too short for this panel.
@@ -63,16 +80,16 @@ void Uc8279cA4Driver::hardwareReset(EpdBus& bus) {
 }
 
 void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
-  // Every session uses stock V1.0.3's power and VCOM_DC settings. With the
-  // earlier B/W rails (PWR 43 00 78 78 17), static screens fuzzed while idle on
-  // hardware at every B/W VCOM_DC tried (0x24, 0x26, 0x32), on different units.
+  // Every session uses stock V1.0.3's power settings and the panel's VCOM_DC
+  // (see begin()). With the earlier B/W rails (PWR 43 00 78 78 17), static
+  // screens fuzzed while idle on hardware at every B/W VCOM_DC tried (0x24,
+  // 0x26, 0x32), on different units.
   const uint8_t panel[] = {0x3f, 0x4a};
   const uint8_t power[] = {0x03, 0x00, 0x72, 0x72};
   const uint8_t booster[] = {0x25, 0x25, 0x3c};
   const uint8_t resolution[] = {0x03, 0x00, 0x02, 0x58};  // 768x600
   const uint8_t interval[] = {0x00, 0x00, 0x00, 0x00};
   const uint8_t powerOffSequence = 0x20;
-  const uint8_t vcom = 0x32;
   const uint8_t pll = 0x0f;
   const uint8_t tcon = 0x02;
 
@@ -80,7 +97,7 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
   bus.cmdData(CMD_POWER_OFF_SEQUENCE, &powerOffSequence, 1);
   bus.cmdData(CMD_POWER_SETTING, power, sizeof(power));
   bus.cmdData(CMD_BOOSTER_SOFT_START, booster, sizeof(booster));
-  bus.cmdData(CMD_VCOM_DC, &vcom, 1);
+  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
   bus.cmdData(CMD_PLL_CONTROL, &pll, 1);
   bus.cmdData(CMD_RESOLUTION, resolution, sizeof(resolution));
   bus.cmdData(CMD_GATE_SOURCE_SETTING, interval, sizeof(interval));
@@ -89,7 +106,7 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
   // Stock seeds the old plane white, then enables panel power.
   fillControllerRam(bus, CMD_DTM1, 0xff);
   bus.cmd(CMD_POWER_ON);
-  bus.waitBusy(" A4 power-on");
+  waitPower(bus, " A4 power-on");
   _screenOn = true;
   _grayControllerMode = session != Session::Bw;
 }
@@ -97,7 +114,7 @@ void Uc8279cA4Driver::initController(EpdBus& bus, const Session session) {
 void Uc8279cA4Driver::ensurePowerOn(EpdBus& bus) {
   if (_screenOn) return;
   bus.cmd(CMD_POWER_ON);
-  bus.waitBusy(" A4 power-on");
+  waitPower(bus, " A4 power-on");
   _screenOn = true;
 }
 
@@ -127,7 +144,7 @@ void Uc8279cA4Driver::loadHalfFullLut(EpdBus& bus) {
   }
 }
 
-void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack) {
+void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack, const bool holdBlack) {
   const uint8_t* const lut[] = {A4_UC8279C_FAST_LUT_20, A4_UC8279C_FAST_LUT_21, A4_UC8279C_FAST_LUT_22,
                                 A4_UC8279C_FAST_LUT_23, A4_UC8279C_FAST_LUT_24};
   for (uint8_t i = 0; i < 5; ++i) {
@@ -142,6 +159,10 @@ void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack) {
       if (i == 4) record[1] = static_cast<uint8_t>((record[1] & 0xc0) | A4_UC8279C_FAST_DARK_HELD_BLACK_FRAMES);
       if (i == 3) record[2] = static_cast<uint8_t>(0x80 | A4_UC8279C_FAST_DARK_END_WHITE_FRAMES);
     }
+    // Match UI VCOM to the 36-frame drive, including the extra dark-mode phase.
+    if (holdBlack && i == 0) record[1] = 36 + (_darkBackground ? A4_UC8279C_FAST_DARK_END_WHITE_FRAMES : 0);
+    // Hold static UI pixels across menu changes and progress updates.
+    if (holdBlack && i == 4) memcpy(record, A4_UC8279C_FAST_LUT_21, sizeof(record));
     bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), record, sizeof(record));
   }
 }
@@ -150,6 +171,13 @@ void Uc8279cA4Driver::loadFastLut(EpdBus& bus, const bool longToBlack) {
 // the black pre-clear; on hardware, light and white areas then showed charge
 // left by earlier screens. Record 0x21 (white) gets its last two white pulses
 // lengthened to 6 frames each (stock 0x81, 0x82).
+//
+// Both grays are a 12-frame black drive followed by short white pulses. Stock
+// dark gray (0x22) ends with 2 white frames, which barely lift a pixel out of
+// black: on hardware it measured at 0.01 of the way from black to white, so
+// dark gray and black looked the same. Dark gray gets 3 white frames, then 1
+// more after the pause (stock 0x82, 0x02); light gray (0x23) gets 3 frames in
+// its first pulse (stock 0x82). Measured on hardware: dark 0.34, light 0.66.
 void Uc8279cA4Driver::loadGrayLut(EpdBus& bus) {
   for (uint8_t i = 0; i < 5; ++i) {
     uint8_t record[A4_UC8279C_GRAY_RECORD_LENGTH];
@@ -158,6 +186,11 @@ void Uc8279cA4Driver::loadGrayLut(EpdBus& bus) {
       record[15] = 0x86;
       record[17] = 0x86;
     }
+    if (i == 2) {
+      record[9] = 0x83;
+      record[11] = 0x81;
+    }
+    if (i == 3) record[9] = 0x83;
     bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + i), record, sizeof(record));
   }
 }
@@ -207,7 +240,17 @@ void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool
       refreshDone = !bus.isBusy();
     }
   }
-  if (!refreshDone) bus.waitBusy(" A4 refresh");
+  if (!refreshDone) {
+    const auto result = bus.waitActiveLow(" A4 refresh", REFRESH_GUARD_MS, REFRESH_TIMEOUT_MS);
+    refreshDone = result == EpdBus::WaitResult::Complete;
+    // A successful target cannot recover an unconfirmed power or inverse pass.
+    if (!refreshDone) {
+      _bwState = BwState::Unknown;
+    } else if (bwBaseline && _bwState != BwState::Unknown) {
+      _bwState = BwState::Complete;
+    }
+  }
+  _confirmed = refreshDone;
   _lastRefreshMs = millis();
   // The next differential update diffs against this baseline.
   if (bwBaseline) writeFrame(bus, CMD_DTM1, bwBaseline);
@@ -217,6 +260,25 @@ void Uc8279cA4Driver::refresh(EpdBus& bus, const uint8_t* bwBaseline, const bool
 }
 
 void Uc8279cA4Driver::begin(EpdBus& bus) {
+  _bwState = BwState::AwaitingRefresh;
+  _redriveAfterGray = false;
+  _gray3HistoryValid = false;
+  _gray3Session = false;
+  _basePending = false;
+  hardwareReset(bus);
+  initController(bus, Session::Bw);
+  // Stock writes a fixed 0x32, which left static pages fuzzing on later panel
+  // batches (the controller's auto-measure read 0x39-0x3C on one such unit).
+  // Wake never measures: it would delay the first paint by about 9 s.
+  _vcom = ucVcomFromHistory(STOCK_VCOM_DC);
+  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
+  _firstRefreshPending = true;
+}
+
+void Uc8279cA4Driver::prepareVcom(EpdBus& bus) {
+  _bwState = BwState::Unknown;
+  // The measurement needs a freshly initialized controller (after a gray paint
+  // it reads 0x00), and leaves it in the state begin() does.
   _redriveAfterGray = false;
   _gray3HistoryValid = false;
   _gray3Session = false;
@@ -226,17 +288,73 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
   _firstRefreshPending = true;
 }
 
+void Uc8279cA4Driver::refreshVcom(EpdBus& bus) {
+  prepareVcom(bus);
+  uint8_t value = 0;
+  if (!bus.isBusy() && ucvcom::measureA4(bus, value, false)) ucvcom::record(value);
+  _vcom = ucVcomFromHistory(STOCK_VCOM_DC);
+  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
+}
+
+uint8_t Uc8279cA4Driver::calibrateVcom(EpdBus& bus) {
+  uint8_t readings[3] = {};
+  for (int i = 2; i >= 0; --i) {
+    prepareVcom(bus);
+    if (bus.isBusy() || !ucvcom::measureA4(bus, readings[i], true)) {
+      bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
+      return 0;
+    }
+  }
+  const bool saved = ucvcom::saveCalibration(readings);
+  if (saved) _vcom = ucvcom::median3(readings[0], readings[1], readings[2]);
+  bus.cmdData(CMD_VCOM_DC, &_vcom, 1);
+  return saved ? _vcom : 0;
+}
+
 void Uc8279cA4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, const RefreshMode mode,
                               const bool turnOff) {
   (void)prev;
   (void)turnOff;  // the panel stays powered after refresh(), as on stock
   _overlayPass = true;  // a B/W paint ends an announced absolute pass
-  displayBw(bus, fb, mode);
+  // In a changed dither cell, retained dots look different from fresh ones.
+  // Drive all eight pixels to their targets. Leave unchanged bytes alone,
+  // including static headers, and keep progress windows strictly differential.
+  if (!_readerRefresh && mode == RefreshMode::Fast && !_firstRefreshPending && !_redriveAfterGray &&
+      !_gray3HistoryValid && !_grayControllerMode && !_basePending && _grayBase && _grayBase != fb) {
+    bool changed = false;
+    const size_t n = static_cast<size_t>(_widthBytes) * _height;
+    for (size_t i = 0; i < n; ++i) {
+      if (_grayBase[i] == fb[i] || (fb[i] != 0xaa && fb[i] != 0x55)) continue;
+      const size_t x = i % _widthBytes;
+      if ((x && fb[i - 1] == fb[i]) || (x + 1 < _widthBytes && fb[i + 1] == fb[i])) {
+        _grayBase[i] = static_cast<uint8_t>(~fb[i]);
+        changed = true;
+      }
+    }
+    if (changed) writeFrame(bus, CMD_DTM1, _grayBase);
+  }
+  displayBw(bus, fb, mode, !_readerRefresh);
   // A B/W refresh never runs the idle hook; it must not outlive this call.
   clearIdleHook();
 }
 
-void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMode mode) {
+void Uc8279cA4Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*, uint16_t, uint16_t, uint16_t,
+                                   uint16_t, bool) {
+  // The retained OLD plane selects transitions across the frame. Unchanged pixels hold.
+  _overlayPass = true;
+  displayBw(bus, fb, RefreshMode::Fast, true);
+  if (_bwState == BwState::Complete) _bwState = BwState::AwaitingRefresh;
+  clearIdleHook();
+}
+
+void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMode mode, const bool holdBlack) {
+  discardPrediction();
+  // A pending overlay has already replaced the saved frame with its undisplayed base.
+  if (holdBlack && mode == RefreshMode::Fast && !_firstRefreshPending && !_redriveAfterGray && !_gray3HistoryValid &&
+      !_grayControllerMode && !_basePending && _grayBase && _grayBase != fb &&
+      memcmp(_grayBase, fb, static_cast<size_t>(_widthBytes) * _height) == 0) {
+    return;
+  }
   // The Gray3 history, while valid, is what the panel shows.
   const bool afterGray3 = _gray3HistoryValid && _gray3Code;
   // Any B/W refresh replaces what a Gray3 transition would start from.
@@ -245,6 +363,7 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
   _basePending = false;
   // Restore B/W controller registers after a grayscale pass.
   if (_grayControllerMode) {
+    _bwState = BwState::AwaitingRefresh;
     hardwareReset(bus);
     initController(bus, Session::Bw);
   }
@@ -257,8 +376,17 @@ void Uc8279cA4Driver::displayBw(EpdBus& bus, const uint8_t* fb, const RefreshMod
   const uint8_t interval = fast ? 0xd7 : 0x97;
   bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
   if (fast) {
-    // Stock's production fast (DU) waveform.
-    loadFastLut(bus, pageAfterUi);
+    if (_quickPages && _readerRefresh && !pageAfterUi && !holdBlack && !_darkBackground && !afterGray3 &&
+        !_redriveAfterGray) {
+      // Hold paper, clear ink, and give new and retained black the same drive.
+      constexpr uint8_t pulses[] = {12, 12, 0x8c, 0x4c, 0x4c};
+      for (uint8_t i = 0; i < 5; ++i) {
+        const uint8_t record[A4_UC8279C_LUT_LENGTH] = {1, pulses[i], 0, 0, 0, 1, 1};
+        bus.cmdData(CMD_LUT_VCOM + i, record, sizeof(record));
+      }
+    } else {
+      loadFastLut(bus, pageAfterUi, holdBlack && !_redriveAfterGray && !afterGray3);
+    }
   } else {
     // HALF is CrossPoint's periodic ghost-cleanup cadence on this target.
     // Treat it as a complete refresh.
@@ -463,10 +591,71 @@ void Uc8279cA4Driver::loadGray3LightenLut(EpdBus& bus) {
   }
 }
 
+void Uc8279cA4Driver::discardPrediction() {
+  if (_direct) _direct->reset();
+}
+
+uint8_t* Uc8279cA4Driver::nextGrayPage(size_t planeBytes) {
+  if (!_direct || !_direct->active || _basePending || planeBytes != A4DirectGray::bytes) return nullptr;
+  _direct->prediction = A4DirectGray::Prediction::Queued;
+  return _direct->planes;
+}
+
+void Uc8279cA4Driver::uploadDirectGray(EpdBus& bus, const uint8_t* base, const uint8_t* edge, bool refining) {
+  // Keep the scratch mask intact until BUSY confirms this refresh. In
+  // particular an interrupted erase can still be owed on the next page.
+  for (bool low : {false, true}) {
+    bus.cmd(low ? CMD_DTM2 : CMD_DTM1);
+    auto txn = bus.beginTxn();
+    uint8_t row[96];
+    for (int y = _height - 1; y >= 0; --y) {
+      for (unsigned x = 0; x < sizeof(row); x += 4) {
+        const auto bits = _direct->plan({base, edge}, {_gray3White, _gray3Middle, _gray3Code}, 96 * y + x, refining);
+        memcpy(row + x, low ? &bits.low : &bits.high, 4);
+      }
+      txn.writeBytes(row, sizeof(row));
+    }
+    memset(row, 0, sizeof(row));
+    for (unsigned y = 0; y < PADDING_ROWS; ++y) txn.writeBytes(row, sizeof(row));
+  }
+  const uint8_t interval = 0;
+  bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
+  // The preview drives thin edges for three frames. The finishing pass
+  // selects between three and four white frames, or completes an erase.
+  constexpr uint8_t preview[][2] = {{18, 0}, {18, 0}, {0x52, 0}, {0x43, 15}, {0x92, 0}};
+  constexpr uint8_t finish[][2] = {{6, 0}, {6, 0}, {0x83, 3}, {0x84, 2}, {0x86, 0}};
+  for (uint8_t i = 0; i < 5; ++i) {
+    const auto* pulse = refining ? finish[i] : preview[i];
+    const uint8_t record[A4_UC8279C_LUT_LENGTH] = {1, pulse[0], pulse[1], 0, 0, 1, 1};
+    bus.cmdData(CMD_LUT_VCOM + i, record, sizeof(record));
+  }
+}
+
+void Uc8279cA4Driver::driveDirectGray(EpdBus& bus, bool refining) {
+  if (refining || _direct->prediction != A4DirectGray::Prediction::Loaded)
+    uploadDirectGray(bus, _grayBase, _grayMsb, refining);
+  if (!refining) _direct->prediction = A4DirectGray::Prediction::Empty;
+  refresh(bus, nullptr, !refining);
+  if (!_confirmed) {
+    discardPrediction();
+    _gray3HistoryValid = false;
+    _gray3Session = false;
+    _firstRefreshPending = true;
+    return;
+  }
+  _direct->commit({_grayBase, _grayMsb}, {_gray3White, _gray3Middle, _gray3Code}, refining);
+}
+
 void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool twoGrays) {
   if (!_gray3Session) {
-    hardwareReset(bus);
-    initController(bus, Session::Gray3);
+    // B/W and Gray3 share registers. Gray3 replaces both planes, the interval and all five LUTs.
+    if (_screenOn && _bwState == BwState::Complete) {
+      _grayControllerMode = true;
+    } else {
+      hardwareReset(bus);
+      initController(bus, Session::Gray3);
+    }
+    _bwState = BwState::Unknown;
   } else {
     ensurePowerOn(bus);
   }
@@ -491,9 +680,16 @@ void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool two
   _uiShown = false;
 }
 
+bool Uc8279cA4Driver::canUpdateGrayscaleWindow() const {
+  // A partial update would replace the drive codes for the rest of the
+  // screen. Let the caller use a page update until the erase is complete.
+  return _gray3HistoryValid && _gray3Session && !_basePending && !(_direct && _direct->pending);
+}
+
 bool Uc8279cA4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, const uint16_t x, const uint16_t y,
                                              const uint16_t w, const uint16_t h) {
   if (!canUpdateGrayscaleWindow() || !fb) return false;
+  discardPrediction();
 
   // Gray3 code 00 holds the existing ink. Send hold codes everywhere
   // outside the rectangle, including the controller's unused rows.
@@ -577,6 +773,17 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
     // pixels leave the gray mask and stay black in the base.
     if (!twoGrays)
       for (size_t i = 0; i < n; ++i) _grayMsb[i] &= static_cast<uint8_t>(~_grayLsb[i]);
+    const bool text = _quickPages && _readerRefresh && !_darkBackground && !_fullTone && _basePending &&
+                      _widthBytes == 96 && _height == 552;
+    if (text && !_cleanupPage && _direct && _direct->active && _gray3Session && _gray3HistoryValid &&
+        (_direct->pending || _direct->matches({_grayBase, _grayMsb}))) {
+      driveDirectGray(bus, false);
+      _basePending = false;
+      return;
+    }
+    // A normal Gray3 transition already uploads its own RAM. Use that
+    // single-pass drive on misses, after a menu, and for four-tone images.
+    if (!text || _cleanupPage) discardPrediction();
     if (!_gray3HistoryValid) {
       // Coming from a B/W screen: show the base with a normal B/W refresh,
       // which fully drives out the previous screen, and start the Gray3
@@ -592,16 +799,38 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
     }
     // Stock's periodic cleanup: the page with black and white swapped (grays
     // kept), then the page itself, both as Gray3 transitions.
-    if (_cleanupPage) showGray3(bus, /*inverted=*/true, twoGrays);
+    const bool cleanup = _cleanupPage;
+    if (cleanup) showGray3(bus, /*inverted=*/true, twoGrays);
     showGray3(bus, /*inverted=*/false, twoGrays);
+    // The cleanup drives the paper white around the ink while the ink is
+    // drawn, and the page came out with lighter text than an ordinary page
+    // turn on hardware. One more pass re-drives the black with the paper held.
+    if (cleanup) showGray3(bus, /*inverted=*/false, twoGrays);
+    if (text && _confirmed) {
+      // Allocate only after Gray3 has its required buffers. Like these, the
+      // prediction belongs to the physical panel for its entire lifetime.
+      if (!_direct) {
+        void* memory = heap_caps_malloc(sizeof(A4DirectGray), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (memory) _direct = new (memory) A4DirectGray;
+      }
+      if (_direct) {
+        if (!_direct->active) _direct->start();
+        _direct->prediction = A4DirectGray::Prediction::Empty;
+        _direct->record({_grayBase, _grayMsb});
+      }
+    } else {
+      discardPrediction();
+    }
     _basePending = false;
     _cleanupPage = false;
     return;
   }
+  discardPrediction();
   if (!_grayLsb || !_grayMsb) return;
   _gray3HistoryValid = false;
   _gray3Session = false;
 
+  _bwState = BwState::Unknown;
   // Stock V1.0.3's lockscreen sequence. Pre-clear ("GC-black-2x-half") in the
   // B/W session: black to DTM2, no DTM1 write, two refreshes with the halved
   // GC waveform.
@@ -615,7 +844,7 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
   loadHalfFullLut(bus);
   fillControllerRam(bus, CMD_DTM2, 0x00);
   bus.cmd(CMD_DISPLAY_REFRESH);
-  bus.waitBusy(" A4 refresh");
+  bus.waitActiveLow(" A4 refresh", REFRESH_GUARD_MS, REFRESH_TIMEOUT_MS);
   refresh(bus);
 
   hardwareReset(bus);
@@ -629,11 +858,11 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
   loadGrayLut(bus);
   ensurePowerOn(bus);
   bus.cmd(CMD_DISPLAY_REFRESH);
-  bus.waitBusy(" A4 refresh");
+  bus.waitActiveLow(" A4 refresh", REFRESH_GUARD_MS, REFRESH_TIMEOUT_MS);
   // Stock re-seeds the old plane white before powering off.
   fillControllerRam(bus, CMD_DTM1, 0xff);
   bus.cmd(CMD_POWER_OFF);
-  bus.waitBusy(" A4 power-off");
+  waitPower(bus, " A4 power-off");
   _screenOn = false;
   _redriveAfterGray = true;
 }
@@ -655,23 +884,39 @@ void Uc8279cA4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
 // whenever they are otherwise idle.
 void Uc8279cA4Driver::controllerIdle(EpdBus& bus) {
   constexpr unsigned long IDLE_POWER_OFF_MS = 500;
+  if (_direct && _direct->active && !_basePending) {
+    if (_direct->pending) {
+      driveDirectGray(bus, true);
+      return;
+    }
+    if (_direct->prediction == A4DirectGray::Prediction::Queued) {
+      constexpr auto n = A4DirectGray::bytes;
+      auto* planes = _direct->planes;
+      for (unsigned i = 0; i < n; ++i) planes[2 * n + i] &= static_cast<uint8_t>(~planes[n + i]);
+      const auto next = _direct->predicted();
+      uploadDirectGray(bus, next.base, next.edge, false);
+      _direct->prediction = A4DirectGray::Prediction::Loaded;
+    }
+  }
   if (!_screenOn || _basePending || millis() - _lastRefreshMs < IDLE_POWER_OFF_MS) return;
   bus.cmd(CMD_POWER_OFF);
-  bus.waitBusy(" A4 power-off");
+  waitPower(bus, " A4 power-off");
   _screenOn = false;
 }
 
 void Uc8279cA4Driver::deepSleep(EpdBus& bus) {
+  discardPrediction();
+  _bwState = BwState::Unknown;
   if (_screenOn) {
     bus.cmd(CMD_POWER_OFF);
-    bus.waitBusy(" A4 power-off");
+    waitPower(bus, " A4 power-off");
     _screenOn = false;
   }
   const uint8_t check = 0xa5;
   bus.cmdData(CMD_DEEP_SLEEP, &check, 1);
 }
 
-PanelDriver& uc8279cA4Driver() {
+Uc8279cA4Driver& uc8279cA4Driver() {
   static Uc8279cA4Driver instance;
   return instance;
 }

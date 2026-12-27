@@ -58,9 +58,195 @@ static void rotatePair(InputManager& input) {
   send(input, contacts({{3, 340, 400}, {7, 140, 400}}));
 }
 
+static void checkTapRefinement() {
+  InputManager input;
+  float x, y, ex, ey;
+  input.begin();
+  assert(Wire.distanceWrites == 0);  // Different panel profile.
+  Wire.maxContacts = 2;
+  Wire.stockDistance = 12;
+  input.begin();
+  assert(Wire.distanceWrites == 0);
+  Wire.stockDistance = 30;
+  auto checkRecovery = [&] {
+    const auto wakes = Wire.wakeCommands;
+    const auto writes = Wire.distanceWrites;
+    const auto resets = Wire.resets;
+    input.begin();
+    assert(Wire.resets == resets + 2);  // Initial probe, then one recovery pulse.
+    assert(Wire.wakeCommands == wakes + 2 && Wire.distance == 30 && input.supportsMultiTouch());
+    assert(Wire.distanceWrites == writes + 1);
+    send(input, touchReport(100, 200, 0));
+    send(input, touchReport(115, 200, 2));
+    send(input, contacts({}));
+    assert(input.wasTouchTap(x, y) && std::lround(y * 479) == 99);
+  };
+  Wire.rejectDistance = true;
+  checkRecovery();  // Acknowledged, but the readback still says 30.
+  Wire.rejectDistance = false;
+  const auto validAck = Wire.distanceAck;
+  Wire.distanceAck[5] = 0x0B;
+  checkRecovery();  // Acknowledgment for the wrong parameter.
+  Wire.distanceAck.clear();
+  checkRecovery();  // Write accepted, acknowledgment lost.
+  Wire.distanceAck = validAck;
+  input.begin();
+  assert(Wire.distance == 1);
+
+  // A slow host can leave a short tap's lift just beyond the 16-report budget.
+  send(input, touchReport(100, 200, 0));
+  for (int i = 1; i <= 16; ++i) Wire.push(touchReport(100 + i, 200, 2));
+  Wire.push(touchReport(116, 200, 3));
+  fakeNow += 550;
+  input.update();
+  assert(Wire.reports.size() == 1 && !input.wasTouchLongPress(x, y));
+  input.update();
+  assert(input.wasTouchTap(x, y) && !input.wasTouchLongPress(x, y));
+
+  // A dropout at the end of a batch must not split one contact into two taps.
+  for (int slot : {15, 16}) {
+    for (int i = 1; i < slot; ++i) Wire.push(touchReport(100 + i, 200, i == 1 ? 0 : 2));
+    Wire.push(contacts({}));
+    Wire.push(touchReport(116, 200, 2));
+    Wire.push(touchReport(116, 200, 3));
+    input.update();
+    assert(input.isTouchPressed() && !input.wasTouchReleased() && !input.wasTouchTap(x, y));
+    input.update();
+    assert(!input.wasTouchPressed() && input.wasTouchTap(x, y) && std::lround(y * 479) == 115);
+  }
+
+  // A genuine lift in slot 16 still gets both confirmation waits in this poll.
+  for (int i = 1; i < 16; ++i) Wire.push(touchReport(100 + i, 200, i == 1 ? 0 : 2));
+  Wire.push(touchReport(115, 200, 3));
+  const auto beforeLift = fakeNow;
+  input.update();
+  assert(input.wasTouchTap(x, y) && fakeNow - beforeLift == 2);
+
+  // A stuck-low IRQ with no reports must not block a real long press.
+  send(input, touchReport(100, 200, 0));
+  Wire.forceIrqLow = true;
+  Wire.sync();
+  fakeNow += 550;
+  input.update();
+  assert(input.wasTouchLongPress(x, y));
+  Wire.forceIrqLow = false;
+  send(input, contacts({}));
+
+  auto point = [&](int dx, int dy, uint16_t tick) {
+    auto report = touchReport(100 + dx, 200 + dy, input.isTouchPressed() ? 2 : 0);
+    report[3] = tick & 255;
+    report[4] = tick >> 8;
+    send(input, report);
+  };
+  auto tap = [&](int expected) {
+    send(input, touchReport(100, 200, 3));
+    assert(input.wasTouchTap(x, y) && std::lround(y * 479) == 99 + expected);
+    assert(!input.wasSwipe(x, y, ex, ey));
+  };
+  unsigned long heldMs;
+  point(0, 0, 65530);
+  fakeNow += 70;  // send() advances another 20 ms.
+  point(10, 0, 84);
+  assert(input.isTouchTapCandidate(x, y, heldMs) && heldMs == 90 && std::lround(y * 479) == 109);
+  point(15, -12, 194);  // 200 controller ticks including wrap.
+  point(20, 0, 195);
+  assert(input.isTouchTapCandidate(x, y, heldMs) && heldMs == 130 && std::lround(y * 479) == 114);
+  assert(input.getTouchPoint().y == 99 && input.getTouchSnapshot().points[0].point.y == 99);
+  tap(15);
+  assert(std::lround(x * 799) == 612);  // Both axes come from the same settled sample.
+  assert(!input.isTouchTapCandidate(x, y, heldMs));
+  for (int dx : {29, 30, 59}) {
+    point(0, 0, 0);
+    point(10, 0, 10);
+    point(dx, 0, 20);
+    tap(dx < 30 ? dx : 0);
+  }
+  point(0, 0, 0);
+  point(10, 0, 10);
+  point(18, 24, 210);  // Radial crossing after the selection window.
+  point(2, 0, 220);
+  assert(input.getTouchPoint().y == 101);
+  assert(input.isTouchTapCandidate(x, y, heldMs) && std::lround(y * 479) == 99);
+  tap(0);
+  point(0, 0, 0);
+  point(20, 0, 10);
+  point(60, 0, 20);
+  send(input, touchReport(160, 200, 3));
+  assert(!input.wasTouchTap(x, y) && input.wasSwipe(x, y, ex, ey));
+  assert(std::lround(y * 479) == 99 && std::lround(ey * 479) == 159);
+  // Even when a poll drains several reports, the press anchors the drag at
+  // touch-down. The long press uses the last sample within 200 ticks.
+  Wire.push(touchReport(100, 200, 0));
+  auto settled = touchReport(115, 200, 2);
+  settled[3] = 200;
+  send(input, settled);
+  assert(input.wasTouchPressedAt(x, y) && std::lround(y * 479) == 99);
+  point(29, 0, 201);
+  fakeNow += 510;
+  input.update();
+  assert(input.wasTouchLongPress(x, y) && std::lround(y * 479) == 114);
+  // Keep the hold alive through a full controller clock cycle. Tick zero
+  // must not reopen refinement, even though it matches the down tick.
+  for (unsigned elapsed = 1024; elapsed <= 65536; elapsed += 1024) {
+    fakeNow += 1024 - 20;  // send() adds 20 ms.
+    point(4, 0, static_cast<uint16_t>(elapsed));
+    input.update();
+    assert(input.isTouchPressed());
+  }
+  assert(input.isTouchTapCandidate(x, y, heldMs) && std::lround(y * 479) == 114);
+  input.suppressTouchContact();
+  assert(!input.isTouchTapCandidate(x, y, heldMs));
+  send(input, contacts({}));
+  assert(!input.wasTouchTap(x, y));
+
+  // A filtered edge ghost can appear or disappear without changing the tap
+  // candidate's identity or moving the drag origin.
+  send(input, contacts({{1, 475, 200}, {0, 100, 200}}));
+  assert(input.wasTouchPressedAt(x, y) && std::lround(y * 479) == 99);
+  point(12, 0, 30);
+  tap(12);
+
+  point(0, 0, 0);
+  send(input, contacts({{0, 115, 200, 2}, {1, 475, 200}}));
+  assert(input.getTouchSnapshot().count == 1 && input.getTouchPoint().y == 99);
+  assert(input.isTouchTapCandidate(x, y, heldMs) && std::lround(y * 479) == 114);
+  tap(15);
+
+  // The surviving finger must still match the original ID and movement guard.
+  point(0, 0, 0);
+  send(input, contacts({{0, 475, 200, 2}, {1, 115, 200}}));
+  send(input, contacts({}));
+  assert(!input.wasTouchTap(x, y));
+  point(0, 0, 0);
+  send(input, contacts({{1, 475, 200}, {0, 130, 200, 2}}));
+  assert(input.getTouchPoint().y == 129);
+  point(12, 0, 30);
+  tap(0);
+
+  // A lift alongside a live contact is not a filtered ghost.
+  point(0, 0, 0);
+  send(input, contacts({{0, 115, 200, 2}, {1, 475, 200, 3}}));
+  point(12, 0, 30);
+  tap(0);
+
+  point(0, 0, 0);
+  point(10, 0, 10);
+  send(input, contacts({{0, 110, 200}, {1, 200, 300}}));
+  send(input, contacts({}));
+  assert(!input.wasTouchTap(x, y));
+  Wire = WireStub{};
+  Wire.sync();
+}
+
 int main() {
   // Bootloader at power-up: the driver must send launch-app with the PIP CRC.
   gpioLevels[2] = gpioLevels[5] = gpioLevels[9] = gpioLevels[21] = gpioLevels[6] = 1;
+  onTouchReset = [] {
+    ++Wire.resets;
+    Wire.distance = Wire.stockDistance;
+  };
+  checkTapRefinement();
+  Wire.maxContacts = 2;  // Exercise the gesture suite with refinement enabled.
   Wire.mode = 0xFF;
   Wire.sync();
   InputManager in;
@@ -251,6 +437,54 @@ int main() {
   InputManager unknown;
   unknown.begin();
   assert(!unknown.hasTouch() && Wire.wakeCommands == 0);
+
+  // Stock parity (build 3882): drain, lift confirmation, oversized reports, edge ghosts.
+  {
+    Wire = WireStub{};
+    Wire.sync();
+    InputManager in2;
+    in2.begin();
+    Wire.reports.clear();
+    Wire.sync();
+    float tx, ty;
+
+    // An oversized report is consumed, not left asserting INT forever.
+    std::vector<uint8_t> big(200, 0);
+    big[0] = 200;
+    big[2] = 0x01;
+    Wire.push(big);
+    Wire.push(touchReport(100, 200, 0));
+    fakeNow += 20;
+    in2.update();
+    assert(Wire.reports.empty() && in2.wasTouchPressed());
+    send(in2, contacts({}));
+    in2.update();
+
+    // Down and up queued together are drained in one poll: the tap is not late.
+    Wire.push(touchReport(100, 200, 0));
+    Wire.push(contacts({}));
+    fakeNow += 20;
+    in2.update();
+    assert(Wire.reports.empty() && in2.wasTouchTap(tx, ty));
+    in2.update();
+
+    // A one-report dropout mid-press is not a release (no double tap).
+    Wire.push(touchReport(100, 200, 0));
+    Wire.push(contacts({}));
+    Wire.push(touchReport(102, 201, 0));
+    fakeNow += 20;
+    in2.update();
+    assert(in2.isTouchPressed() && !in2.wasTouchReleased());
+    send(in2, contacts({}));
+    assert(!in2.isTouchPressed() && in2.wasTouchTap(tx, ty));
+    in2.update();
+
+    // A ghost at the edge on the finger's row collapses to one touch: a tap still works.
+    send(in2, contacts({{1, 240, 400}, {2, 470, 405}}));
+    assert(in2.getTouchSnapshot().count == 1 && in2.isTouchPressed());
+    send(in2, contacts({}));
+    assert(in2.wasTouchTap(tx, ty));
+  }
 
   std::puts("Picco TMA525C touch and power-on initialization passed");
 }

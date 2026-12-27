@@ -46,7 +46,10 @@ class Opds2Parser final : public Print {
   void flush() override;
 
   bool error() const;
-  bool truncated() const { return feedTruncated; }
+  bool truncated() const { return facetsTruncated || omittedEntryCount != 0; }
+  size_t truncatedEntryTotal() const {
+    return omittedEntryCount == 0 || (sawGroups && sawTopNav) ? 0 : entryLimit + omittedEntryCount;
+  }
 
   const std::vector<OpdsEntry>& getEntries() const& { return entries; }
   std::vector<OpdsEntry> getEntries() && { return std::move(entries); }
@@ -129,6 +132,7 @@ class Opds2Parser final : public Print {
   void commitFeedLink();
   void commitPubLink();
   void commitNavLink();
+  bool groupCoversNav(const std::string& title, const std::string& href) const;
   void commitGroupLink();
   void commitFacetLink();
   void commitPublication();
@@ -145,7 +149,8 @@ class Opds2Parser final : public Print {
   uint8_t depth = 0;
   bool sawRoot = false;
   bool errorOccured = false;
-  bool feedTruncated = false;
+  bool facetsTruncated = false;
+  size_t omittedEntryCount = 0;
 
   char pendingKey[24] = {0};
 
@@ -180,7 +185,7 @@ class Opds2Parser final : public Print {
     bool typeEpub = false;
     bool typeIndirect = false;  // application/opds-publication+json acquisition
     bool typePubDoc = false;    // application/opds-publication+json (any rel)
-    bool typeLcp = false;  // application/vnd.readium.lcp.license.v1.0+json
+    bool typeLcp = false;       // application/vnd.readium.lcp.license.v1.0+json
     bool templated = false;
     int32_t numberOfItems = -1;
     std::string priceValue;     // raw decimal from the price object
@@ -195,6 +200,7 @@ class Opds2Parser final : public Print {
   // against groups at flush().
   std::vector<uint16_t> topNavIndices;
   bool sawGroups = false;
+  bool sawTopNav = false;
   // A group in the root feed is a preview: keep at most this many publications
   // per group so one large group doesn't consume the whole entry budget. The
   // group's "see all" self link reaches the rest.

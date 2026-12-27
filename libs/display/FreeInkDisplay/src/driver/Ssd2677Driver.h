@@ -48,6 +48,7 @@ class Ssd2677Driver : public PanelDriver {
   bool grayscaleWhileInverted() const override { return BoardConfig::ACTIVE.board != BoardConfig::Board::Sticky; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  void imageGrayLevels(uint8_t levels[4]) const override;
   void powerOffBetweenFrames(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
 
@@ -88,8 +89,10 @@ class Ssd2677Driver : public PanelDriver {
   // exclusive: clear the high bit wherever the low bit is set.
   void sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive = false);
   bool ensureLsb();
-  void powerOn(EpdBus& bus);
-  void powerAndRefresh(EpdBus& bus, bool turnOff);
+  void powerOn(EpdBus& bus, bool wait = true);
+  void powerOffLater(EpdBus& bus);
+  void settlePower(EpdBus& bus);
+  void startRefresh(EpdBus& bus, const unsigned char* lut);
   void refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff);
 
   X4ProTextAa _textAa;
@@ -98,6 +101,8 @@ class Ssd2677Driver : public PanelDriver {
   bool _darkBackground = false;  // facade renders inverted frames
   bool _glassUnknown = false;    // begin() ran and nothing has been painted since
   bool _needsPowerOn = true;
+  bool _powerSettling = false;  // a power command was sent without waiting for BUSY
+  unsigned long _powerCommandMs = 0;
   bool _needsInitialFull = true;
   uint8_t _latchedWaveform = 0;  // Sticky: OTP waveform code currently latched (0 = none)
   bool _grayPending = false;

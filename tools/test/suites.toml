@@ -172,6 +172,11 @@ cmd = ["sh", "libs/hardware/InputManager/test/host/run_buffered_touch.sh"]
 expect = "Buffered touch: delayed taps, ordering"
 
 [[suite]]
+id = "InputManager:chsc6x-touch"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run_chsc6x_touch.sh"]
+expect = "CHSC6x touch passed"
+
+[[suite]]
 id = "InputManager:eego"
 cmd = ["sh", "libs/hardware/InputManager/test/host/run_eego.sh"]
 expect = "A4 firmware bytes, batching, failure handling"

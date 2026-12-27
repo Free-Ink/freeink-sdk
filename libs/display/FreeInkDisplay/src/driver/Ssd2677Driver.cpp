@@ -4,6 +4,8 @@
 
 #if FREEINK_DEVICE_PICCO || FREEINK_DEVICE_STICKY
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 
 #include "../lut/Ssd2677Luts.h"
@@ -62,6 +64,14 @@ constexpr uint8_t OTP_GRAY_ROOM = 0xFA;  // stock: 0xF1 at 15 C and below, else 
 // Picco SE0400NQW47's stock AA waveform (slot 5) over the latched OTP one. It
 // was tuned for the Picco's glass, not the Sticky's.
 constexpr const unsigned char* kStickyAaLut = lut_picco_se0400_gray;
+// Picco overlay AA: its own copy of that table, which lightens each gray level
+// one frame less. A build without the Picco never runs the Picco pass, so it
+// names the stock table again and does not link the copy.
+#if FREEINK_DEVICE_PICCO
+constexpr const unsigned char* kPiccoAaLut = lut_picco_se0400_gray_reader;
+#else
+constexpr const unsigned char* kPiccoAaLut = lut_picco_se0400_gray;
+#endif
 // Never a stock OTP code: makes the next latch re-run reset + init.
 constexpr uint8_t LATCH_REINIT = 0xFF;
 
@@ -81,16 +91,98 @@ constexpr uint8_t CMD_REFRESH = 0x12;
 constexpr uint8_t CMD_DEEP_SLEEP = 0x07;
 constexpr uint16_t LUT_LEN = 535;
 
+// Spread four bits into the even positions.
+constexpr uint8_t kSpreadNibble[] = {0x00, 0x01, 0x04, 0x05, 0x10, 0x11, 0x14, 0x15,
+                                     0x40, 0x41, 0x44, 0x45, 0x50, 0x51, 0x54, 0x55};
+
+constexpr auto kSpreadByte = [] {
+  std::array<uint16_t, 256> table{};
+  for (size_t i = 0; i < table.size(); ++i) {
+    table[i] = (kSpreadNibble[i >> 4] << 8) | kSpreadNibble[i & 15];
+  }
+  return table;
+}();
+
 // 8 pixels of old + new -> two bytes of 2-bit pixels, old in the high bit,
 // MSB-first (stock FUN_422869b4).
-inline void packPixels(uint8_t oldByte, uint8_t newByte, uint8_t* out) {
-  uint16_t v = 0;
-  for (int i = 7; i >= 0; --i) v = static_cast<uint16_t>((v << 2) | (((oldByte >> i) & 1) << 1) | ((newByte >> i) & 1));
-  out[0] = static_cast<uint8_t>(v >> 8);
-  out[1] = static_cast<uint8_t>(v);
+inline __attribute__((always_inline)) void packPixels(uint8_t high, uint8_t low, uint8_t* out) {
+  const uint16_t pixels = (kSpreadByte[high] << 1) | kSpreadByte[low];
+  out[0] = static_cast<uint8_t>(pixels >> 8);
+  out[1] = static_cast<uint8_t>(pixels);
+}
+
+void packSpan(const uint8_t* hi, const uint8_t* lo, uint32_t count, uint8_t* out, bool exclusive) {
+  if (hi && lo && !exclusive) {
+    for (uint32_t i = 0; i < count; ++i) {
+      packPixels(hi[i], lo[i], out + 2 * i);
+    }
+    return;
+  }
+  // A null plane is all white (0xFF), stock's begin-time seed.
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint8_t low = lo ? lo[i] : 0xFF;
+    const uint8_t high = hi ? hi[i] : 0xFF;
+    packPixels(exclusive ? static_cast<uint8_t>(high & ~low) : high, low, out + 2 * i);
+  }
+}
+
+// Arduino SPI reads the transmit buffer as 32-bit words. Use it under the bus transaction.
+alignas(uint32_t) uint8_t packedChunk[1024];
+constexpr uint32_t chunkPairs = sizeof(packedChunk) / 2;
+
+void appendPacked(EpdBus::Transaction& txn, uint32_t& filled, const uint8_t* hi, const uint8_t* lo, uint32_t size,
+                  bool exclusive = false) {
+  for (uint32_t offset = 0; offset < size;) {
+    const uint32_t count = std::min(size - offset, chunkPairs - filled);
+    packSpan(hi ? hi + offset : nullptr, lo ? lo + offset : nullptr, count, packedChunk + 2 * filled, exclusive);
+    offset += count;
+    filled += count;
+    if (filled == chunkPairs) {
+      txn.writeBytes(packedChunk, sizeof(packedChunk));
+      filled = 0;
+    }
+  }
+}
+
+void sendWhiteClear(EpdBus& bus, uint32_t planeSize) {
+  bus.cmd(CMD_DATA);
+  auto txn = bus.beginTxn();
+  memset(packedChunk, 0x55, sizeof(packedChunk));
+  for (uint32_t remaining = planeSize * 2; remaining != 0;) {
+    const uint32_t count = std::min<uint32_t>(remaining, sizeof(packedChunk));
+    txn.writeBytes(packedChunk, count);
+    remaining -= count;
+  }
+}
+
+// 6-bit LUT count: value bits 0..5 on byte bits 4,7,6,1,0,3, active-low.
+inline int lutCount(uint8_t v) {
+  static constexpr uint8_t bits[6] = {4, 7, 6, 1, 0, 3};
+  int n = 0;
+  for (int i = 0; i < 6; ++i) n |= ((~v >> bits[i]) & 1) << i;
+  return n;
 }
 
 }  // namespace
+
+int ssd2677LutDose(const unsigned char* lut, unsigned table) {
+  // Level byte, active-low: white drive on bits 5/3/1, black on bits 2/0/6 (see Ssd2677Luts.h).
+  static constexpr uint8_t white[3] = {5, 3, 1}, black[3] = {2, 0, 6};
+  int dose = 0;
+  for (unsigned group = 0; group < 8; ++group) {
+    const unsigned char* g = lut + 7 + table * 88 + group * 11;
+    int net = 0;
+    for (unsigned phase = 0; phase < 8; ++phase) {
+      if (phase % 4 == 3) continue;
+      const uint8_t levels = pgm_read_byte(&g[1 + phase / 4]);
+      const int frames = lutCount(pgm_read_byte(&g[3 + phase]));
+      if (!((levels >> black[phase % 4]) & 1)) net += frames;
+      if (!((levels >> white[phase % 4]) & 1)) net -= frames;
+    }
+    dose += net * lutCount(pgm_read_byte(&g[0]));
+  }
+  return dose;
+}
 
 uint32_t Ssd2677Driver::spiHz() const {
   return BoardConfig::ACTIVE.displaySpiHz != 0 ? BoardConfig::ACTIVE.displaySpiHz : 20000000;
@@ -103,6 +195,7 @@ PanelGeometry Ssd2677Driver::geometry() const {
 }
 
 void Ssd2677Driver::initPanel(EpdBus& bus) {
+  settlePower(bus);
   if (isSticky()) {
     // Stock reset: RST low 20 ms, then 10 ms before talking to the panel.
     const int8_t rst = bus.pins().rst;
@@ -128,6 +221,7 @@ void Ssd2677Driver::initPanel(EpdBus& bus) {
   if (!list[count - 1].waitBusy) bus.waitBusy(" SSD2677 init");
   _needsPowerOn = true;
   _latchedWaveform = 0;
+  _imageRetained = false;
 }
 
 // Sticky: select the OTP waveform for the next frame (stock
@@ -147,8 +241,12 @@ void Ssd2677Driver::latchOtpWaveform(EpdBus& bus, uint8_t code) {
 
 void Ssd2677Driver::begin(EpdBus& bus) {
   initPanel(bus);
+  const PanelGeometry g = geometry();
+  _textAa.allocate(true, g.widthBytes, g.height);
 
   _needsInitialFull = true;
+  _glassUnknown = true;
+  _grayPending = _grayMaskReady = false;
   // Retained old-plane: this panel takes old+new as one 2bpp burst, so the old
   // plane must exactly equal what is physically on the glass. The host can't
   // supply it — CrossPoint builds single-buffer (EINK_DISPLAY_SINGLE_BUFFER_MODE),
@@ -162,9 +260,18 @@ void Ssd2677Driver::begin(EpdBus& bus) {
 
 void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   (void)prev;  // unused: single-buffer host passes null; we track our own old plane
+  _textAa.invalidate();
+  _imageRetained = false;
   // First paint after init clears the panel with the full waveform (stock forces
   // mode 0 on the first frame).
   if (_needsInitialFull) mode = RefreshMode::Full;
+  // Gray pixels left by the last gray pass start opposite their target so the
+  // differential waveform drives each of them.
+  if (_grayPending && _old && _lsb) {
+    for (uint32_t i = 0; i < geometry().bufferSize; ++i)
+      _old[i] = (_old[i] & ~_lsb[i]) | (~fb[i] & _lsb[i]);
+  }
+  _grayPending = false;
   if (isSticky()) {
     // OTP waveforms: a full refresh sends old == new (every pixel driven to its
     // level) and powers off; a fast one diffs against the retained old plane
@@ -174,7 +281,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
     const bool fast = mode == RefreshMode::Fast && _old != nullptr;
     latchOtpWaveform(bus, fast ? OTP_FAST_ROOM : OTP_FULL_ROOM);
     sendPacked(bus, fast ? _old : fb, fb);
-    powerAndRefresh(bus, !fast || turnOff);
+    refreshWith(bus, nullptr, !fast || turnOff);
     if (_old) memcpy(_old, fb, geometry().bufferSize);
     _needsInitialFull = false;
     return;
@@ -184,39 +291,85 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   // would see old==new on every incremental update and move nothing (the whole
   // reason non-full frames ghosted). _old == nullptr (alloc failed) falls back to
   // an all-white old plane in sendPacked.
+  if (!_old) mode = RefreshMode::Full;
+  // The first frame after a book page still erases reading-depth blacks, so it
+  // keeps the reading waveform (reader menu, footnotes over a page).
+  const bool reading = _readerRefresh || _afterReader;
+  _afterReader = _readerRefresh;
+  // BOOX presents book pages and UI screen redraws with mode 2 and powers off;
+  // only small interaction updates (highlight moves) use mode 3 with the rails on.
+  // A redraw changes over 1/8 of the frame.
+  const uint32_t size = geometry().bufferSize;
+  if (_glassUnknown && _old) {
+    // First paint after begin(): the glass holds whatever was shown before
+    // (the sleep screen after a wake), not the white the old plane is seeded
+    // with. Clean to white first, with every pixel taken as black so each one
+    // gets the white drive; the paint below then starts from white.
+    settlePower(bus);
+    sendWhiteClear(bus, size);
+    refreshWith(bus, lut_picco_se0400_full, true);
+    memset(_old, 0xFF, size);
+  }
+  _glassUnknown = false;
+  bool redraw = reading;
+  if (mode == RefreshMode::Fast && !redraw && _old) {
+    constexpr uint32_t scanBlockBytes = 256;
+    const uint32_t redrawThreshold = size / 8;
+    uint32_t changed = 0;
+    // Check once per block so sparse updates keep a simple inner loop.
+    for (uint32_t i = 0; i < size && changed <= redrawThreshold;) {
+      const uint32_t end = i + std::min(scanBlockBytes, size - i);
+      for (; i < end; ++i) changed += _old[i] != fb[i];
+    }
+    redraw = changed > redrawThreshold;
+  }
+  // Undriven blacks fade: on a dark background erased white text shows as deeper
+  // black, and in UI dither old dots show through. Drive every black pixel as
+  // white-to-black so old and fresh black match. In light mode only on UI redraws,
+  // and only where the frame changed: re-driving static text and reader pages
+  // builds up ghosts.
+  if (mode == RefreshMode::Fast && (_darkBackground || (redraw && !reading)) && _old) {
+    for (uint32_t i = 0; i < size; ++i)
+      if (_darkBackground || _old[i] != fb[i]) _old[i] |= static_cast<uint8_t>(~fb[i]);
+  }
+  // Real old plane for every mode: old == new gives each pixel the no-change drive.
   sendPacked(bus, _old, fb);
-  // Stock powers off after every refresh (PON, 0x12, POF), whatever `turnOff` says.
-  (void)turnOff;
-  refreshWith(bus, mode == RefreshMode::Fast ? lut_picco_se0400_fast : lut_picco_se0400_full, true);
-  if (_old) memcpy(_old, fb, geometry().bufferSize);  // new becomes old for the next frame
+  const auto* fastLut = redraw ? lut_picco_se0400_fast : lut_picco_se0400_mode3;
+  const bool keepPower = mode == RefreshMode::Fast && !redraw;
+  refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower);
+  if (_old) memcpy(_old, fb, size);  // new becomes old for the next frame
   _needsInitialFull = false;
 }
 
-void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo) {
+void Ssd2677Driver::sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive) {
   const PanelGeometry g = geometry();
-  static uint8_t chunk[1024];
-  // The Sticky panel scans rows bottom-to-top relative to the framebuffer
-  // (stock mirrors in software); the Picco takes them in order.
-  const bool reversed = isSticky();
+  // Picco reads one contiguous span; Sticky reads one row at a time, bottom first.
+  const uint32_t spanSize = isSticky() ? g.widthBytes : g.bufferSize;
+  settlePower(bus);
   bus.cmd(CMD_DATA);
   auto txn = bus.beginTxn();
-  uint16_t n = 0;
-  for (uint16_t r = 0; r < g.height; ++r) {
-    const uint32_t row = static_cast<uint32_t>(reversed ? g.height - 1 - r : r) * g.widthBytes;
-    for (uint16_t xb = 0; xb < g.widthBytes; ++xb) {
-      // hi == nullptr → an all-white (0xFF) old plane (stock's begin-time seed).
-      packPixels(hi ? hi[row + xb] : 0xFF, lo[row + xb], &chunk[n]);
-      n += 2;
-      if (n == sizeof(chunk)) {
-        txn.writeBytes(chunk, n);
-        n = 0;
-      }
-    }
+  uint32_t filled = 0;
+  for (uint32_t end = g.bufferSize; end != 0; end -= spanSize) {
+    const uint32_t offset = end - spanSize;
+    appendPacked(txn, filled, hi ? hi + offset : nullptr, lo ? lo + offset : nullptr, spanSize, exclusive);
   }
-  if (n) txn.writeBytes(chunk, n);
+  if (filled) txn.writeBytes(packedChunk, 2 * filled);
+}
+
+// Waits out a power command that was sent without waiting. Every path that
+// talks to the panel passes through here first.
+void Ssd2677Driver::settlePower(EpdBus& bus) {
+  if (!_powerSettling) return;
+  _powerSettling = false;
+  // BUSY needs a moment to assert after the command. Once it has had that, an
+  // idle line means the command finished; waitBusy would spend 100 ms looking
+  // for an assertion that already came and went.
+  while (millis() - _powerCommandMs < 10) delay(1);
+  if (bus.isBusy()) bus.waitBusy(" SSD2677 power settle");
 }
 
 void Ssd2677Driver::powerOffBetweenFrames(EpdBus& bus) {
+  settlePower(bus);
   if (_needsPowerOn) return;
   bus.cmd(CMD_POWER_OFF);
   bus.data(0x00);
@@ -224,26 +377,46 @@ void Ssd2677Driver::powerOffBetweenFrames(EpdBus& bus) {
   _needsPowerOn = true;
 }
 
-void Ssd2677Driver::powerOn(EpdBus& bus) {
+// Sends power-off and returns; the next panel access waits for it.
+void Ssd2677Driver::powerOffLater(EpdBus& bus) {
+  settlePower(bus);
+  if (_needsPowerOn) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.data(0x00);
+  _powerCommandMs = millis();
+  _powerSettling = true;
+  _needsPowerOn = true;
+}
+
+void Ssd2677Driver::powerOn(EpdBus& bus, bool wait) {
+  settlePower(bus);
   if (_needsPowerOn) {
     bus.cmd(CMD_POWER_ON);
-    bus.waitBusy(" SSD2677 power on");
+    if (wait) {
+      bus.waitBusy(" SSD2677 power on");
+    } else {
+      _powerCommandMs = millis();
+      _powerSettling = true;
+    }
     _needsPowerOn = false;
   }
 }
 
-void Ssd2677Driver::powerAndRefresh(EpdBus& bus, bool turnOff) {
+void Ssd2677Driver::startRefresh(EpdBus& bus, const unsigned char* lut) {
+  settlePower(bus);
+  if (lut) {
+    bus.cmd(CMD_LUT);
+    bus.data(lut, LUT_LEN);
+  }
   powerOn(bus);
   bus.cmd(CMD_REFRESH);
   bus.data(0x00);
-  bus.waitRefreshComplete("refresh");
-  if (turnOff) powerOffBetweenFrames(bus);
 }
 
 void Ssd2677Driver::refreshWith(EpdBus& bus, const unsigned char* lut, bool turnOff) {
-  bus.cmd(CMD_LUT);
-  bus.data(lut, LUT_LEN);
-  powerAndRefresh(bus, turnOff);
+  startRefresh(bus, lut);
+  bus.waitRefreshComplete("refresh");
+  if (turnOff) powerOffBetweenFrames(bus);
 }
 
 bool Ssd2677Driver::ensureLsb() {
@@ -253,21 +426,36 @@ bool Ssd2677Driver::ensureLsb() {
 
 void Ssd2677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
   (void)bus;
+  if (_textAa.active()) { _textAa.stage(0, lsb, 0, geometry().height); return; }
   if (!lsb) return;
+  _imageRetained = false;
   if (!_absoluteGray) ensureLsb();
+  _grayMaskReady = false;
   if (_lsb) memcpy(_lsb, lsb, geometry().bufferSize);
 }
 
 void Ssd2677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
                                    bool turnOff) {
+  _imageRetained = false;
+  if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
+    // The page is presented by displayGray; only a clean needs its own refresh.
+    if (fallback != RefreshMode::Fast || _needsInitialFull) display(bus, fb, nullptr, fallback, false);
+    _absoluteGray = false;
+    _textAa.begin(fb);
+    // The Picco's power-on runs while the caller renders the gray planes.
+    if (!isSticky()) powerOn(bus, /*wait=*/false);
+    return;
+  }
+  _textAa.invalidate();
   _absoluteGray = mode == GrayscaleMode::Absolute;
   if (_absoluteGray) {
+    _grayPending = false;
     // The caller still has the B/W base here. On allocation failure display it
     // before the renderer reuses its framebuffer for the two image planes.
     if ((!isSticky() && !_old) || !ensureLsb()) display(bus, fb, nullptr, RefreshMode::Full, true);
     return;
   }
-  if (mode == GrayscaleMode::Overlay && fallback == RefreshMode::Fast && !_needsInitialFull && _old) {
+  if (isSticky() && mode == GrayscaleMode::Overlay && fallback == RefreshMode::Fast && !_needsInitialFull && _old) {
     // Give every incoming ink pixel the stock white-to-black pulse, even if
     // the last B/W base called it black before AA lightened it. For incoming
     // white, keep the real prior bit so old ink clears and blank paper holds.
@@ -279,6 +467,7 @@ void Ssd2677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode
 }
 
 void Ssd2677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
+  if (_textAa.active()) { _textAa.stage(1, msb, 0, geometry().height); return; }
   if (!msb || !_lsb) return;
   if (_absoluteGray) {
     if (isSticky()) {
@@ -298,25 +487,89 @@ void Ssd2677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
   // + init so the gray LUT runs from the same controller state as on the Picco,
   // which never latches one. Reset leaves the glass as it is.
   if (isSticky()) initPanel(bus);
-  // Stock (FUN_42286a70): MSB mask in the high bit, LSB mask in the low bit.
-  sendPacked(bus, msb, _lsb);
+  // Stock (0x4228b030): MSB mask in the high bit, LSB mask in the low bit.
+  // The Picco's stock AA powers on before the upload (0x4200bad0).
+  if (!isSticky()) powerOn(bus);
+  // The gray table lightens code 01 by 3 frames and code 10 by 4 (the Picco's
+  // own copy: 2 and 3) and leaves code 11 undriven. Dark pixels set both masks,
+  // so they go out as 01; light pixels (MSB only) stay 10.
+  sendPacked(bus, msb, _lsb, true);
+  if (!isSticky()) {
+    // The vendor retains the MSB mask to correct the next B/W transition.
+    memcpy(_lsb, msb, geometry().bufferSize);
+    _grayMaskReady = true;
+  }
+}
+
+bool Ssd2677Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w,
+                                           uint16_t h) {
+  if (!canUpdateGrayscaleWindow() || !_textAa.beginWindow(fb, x, y, w, h)) return false;
+  displayGray(bus, fb, /*turnOff=*/true, nullptr, /*factoryMode=*/false);
+  return _textAa.onPanel();
 }
 
 void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut,
                                 bool factoryMode) {
   (void)lut;
   (void)factoryMode;
+  if (_textAa.active()) {
+    if (!_textAa.compose()) {
+      _textAa.invalidate();
+      _needsInitialFull = true;
+      if (!isSticky()) powerOffLater(bus);  // beginGrayscale started the power-on
+      return;
+    }
+    // Text codes: white plane in the high bit, gray / driven-white plane in the low bit.
+    // Sticky: a latched OTP waveform is cleared by reset + init before a RAM
+    // table runs, as for its overlay AA. The Picco powers on before the upload.
+    if (!isSticky()) powerOn(bus);
+    else if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
+    sendPacked(bus, _textAa.high(), _textAa.low());
+    const auto* text = lut_picco_se0400_text;
+    startRefresh(bus, text);
+    const bool sawBusy = bus.isBusy();
+    // Both planes are in controller RAM; update charge while the glass drives.
+    _textAa.finish(ssd2677LutDose(text, 1), ssd2677LutDose(text, 2), ssd2677LutDose(text, 3), ssd2677LutDose(text, 4));
+    // If BUSY already went active and cleared, there's no new edge to wait for.
+    if (!sawBusy || bus.isBusy()) bus.waitRefreshComplete("refresh");
+    if (bus.isBusy()) {
+      _textAa.invalidate();
+      _grayPending = _grayMaskReady = false;
+      // Reset the timed-out controller before the next paint writes frame data.
+      initPanel(bus);
+      _needsInitialFull = _glassUnknown = true;
+      return;
+    }
+    if (isSticky()) _latchedWaveform = LATCH_REINIT;
+    // Stock reader pages power off. The Picco does not wait for it here.
+    if (isSticky()) powerOffBetweenFrames(bus);
+    else powerOffLater(bus);
+    // B/W history: the page's base, with its gray pixels flagged so the next
+    // B/W frame drives each of them to its target.
+    const uint32_t size = geometry().bufferSize;
+    if (_old) memcpy(_old, _textAa.base(), size);
+    if (_old && ensureLsb()) {
+      _textAa.writeGrayMask(_lsb);
+      _grayPending = true;
+    } else {
+      _needsInitialFull = true;
+    }
+    _grayMaskReady = false;
+    _afterReader = true;  // the next B/W frame erases reading-depth ink
+    return;
+  }
   if (_absoluteGray) {
     _absoluteGray = false;
     if (!_lsb || (!isSticky() && !_old)) return;  // beginGrayscale presented the B/W fallback.
     // Stock powers off after the image. The glass now holds gray a differential
     // refresh can't clear, so the next B/W frame is a full one.
     if (isSticky()) {
-      powerAndRefresh(bus, true);
+      refreshWith(bus, nullptr, true);
     } else {
       powerOn(bus);
       sendPacked(bus, _old, _lsb);
-      refreshWith(bus, lut_picco_se0400_image, true);
+      refreshWith(bus, lut_picco_se0400_image, turnOff);
+      _imageRetained = true;
     }
     _needsInitialFull = true;
     return;
@@ -331,19 +584,84 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     return;
   }
   if (!_lsb) {  // planes never staged: plain B/W
-    display(bus, fb, nullptr, RefreshMode::Full, turnOff);
+    // An inverted base is already on the glass; `fb` holds the logical frame.
+    if (!_darkBackground) display(bus, fb, nullptr, RefreshMode::Full, turnOff);
     return;
   }
-  refreshWith(bus, lut_picco_se0400_gray, true);
-  // NB: do NOT force the next frame to a full refresh here. Every reader page in
-  // AA mode is a gray frame, so forcing a full on the following page flashed the
-  // whole screen black on every page turn. The retained `_old` still holds the
-  // B/W base drawn before this overlay, so the next page diffs against it
-  // correctly; CrossPoint schedules its own periodic full refreshes to clean any
-  // AA-edge residual (stock does the same — its gray present sets no full flag).
+  refreshWith(bus, kPiccoAaLut, true);
+  _grayPending = _grayMaskReady;
+  _grayMaskReady = false;
+  // Preserve the base outside the gray mask; masked pixels are driven on the next frame.
+}
+
+#if FREEINK_DEVICE_PICCO
+bool Ssd2677Driver::displayRetainedGrayscaleOverlay(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y,
+                                                    uint16_t w, uint16_t h) {
+  const PanelGeometry g = geometry();
+  if (!_imageRetained || !w || !h || x >= g.width || y >= g.height || w > g.width - x || h > g.height - y)
+    return false;
+  // Resend the image planes with the rectangle's pixels taken from fb (black 00, white 11).
+  powerOn(bus);
+  if (!fb) {
+    sendPacked(bus, _old, _lsb);
+  } else {
+    const uint16_t lastPixel = x + w - 1;
+    const uint16_t firstByte = x / 8;
+    const uint16_t lastByte = lastPixel / 8;
+    const uint8_t firstMask = 0xFF >> (x % 8);
+    const uint8_t lastMask = 0xFF << (7 - lastPixel % 8);
+    bus.cmd(CMD_DATA);
+    auto txn = bus.beginTxn();
+    uint32_t filled = 0;
+    const auto appendEdge = [&](uint32_t i, uint8_t mask) {
+      const uint8_t bw = fb[i] & mask;
+      const uint8_t hi = (_old[i] & ~mask) | bw;
+      const uint8_t lo = (_lsb[i] & ~mask) | bw;
+      appendPacked(txn, filled, &hi, &lo, 1);
+    };
+    uint32_t offset = 0;
+    for (uint32_t row = y; row < y + h; ++row) {
+      const uint32_t first = row * g.widthBytes + firstByte;
+      const uint32_t last = row * g.widthBytes + lastByte;
+      appendPacked(txn, filled, _old + offset, _lsb + offset, first - offset);
+      if (first == last) {
+        appendEdge(first, firstMask & lastMask);
+      } else {
+        appendEdge(first, firstMask);
+        appendPacked(txn, filled, fb + first + 1, fb + first + 1, last - first - 1);
+        appendEdge(last, lastMask);
+      }
+      offset = last + 1;
+    }
+    appendPacked(txn, filled, _old + offset, _lsb + offset, g.bufferSize - offset);
+    if (filled) txn.writeBytes(packedChunk, 2 * filled);
+  }
+  refreshWith(bus, lut_picco_se0400_image, true);
+  return true;
+}
+#endif
+
+void Ssd2677Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
+  // A skipped text pass still owes the caller its deferred B/W page.
+  if (_textAa.active()) display(bus, bw ? bw : _textAa.base(), nullptr, RefreshMode::Fast, true);
+}
+
+// Measured on a Picco (SE0400NQW47) with a gray chart through the sleep image
+// path: dark and light gray at about 0.36 and 0.78 of the way from black to
+// white. The Sticky's glass is not measured and keeps even spacing.
+void Ssd2677Driver::imageGrayLevels(uint8_t levels[4]) const {
+  if (isSticky()) {
+    PanelDriver::imageGrayLevels(levels);
+    return;
+  }
+  levels[0] = 0;
+  levels[1] = 92;
+  levels[2] = 199;
+  levels[3] = 255;
 }
 
 void Ssd2677Driver::deepSleep(EpdBus& bus) {
+  _textAa.invalidate();
   powerOffBetweenFrames(bus);
   // Stock (FUN_4200b608): 0x07 with the 0xA5 check code.
   bus.cmd(CMD_DEEP_SLEEP);

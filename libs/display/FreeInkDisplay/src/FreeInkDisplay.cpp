@@ -1251,6 +1251,11 @@ void FreeInkDisplay::cleanupGrayscaleBuffers(const uint8_t* bwBuffer) {
   // Restore frameBuffer so subsequent BW draws paint onto a valid BW baseline
   // rather than the stale LSB/MSB grayscale plane data that was there before.
   if (frameBuffer && bwBuffer && frameBuffer != bwBuffer) memcpy(frameBuffer, bwBuffer, bufferSize);
+#ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  // displayGrayscaleBase() shows the page without a swap, so the previous frame is still the page before it. Left
+  // there, the next FAST would diff against a page the glass no longer shows.
+  if (frameBufferActive && bwBuffer && frameBufferActive != bwBuffer) memcpy(frameBufferActive, bwBuffer, bufferSize);
+#endif
 }
 #ifndef EINK_DISPLAY_SINGLE_BUFFER_MODE
 void FreeInkDisplay::cleanupGrayscaleWithPreviousBuffer() {

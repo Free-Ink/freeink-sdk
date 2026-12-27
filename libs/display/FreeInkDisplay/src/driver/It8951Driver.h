@@ -34,9 +34,10 @@ struct It8951Config {
   uint8_t fullMode;   // clearing refresh (GC16 = 2). Used for Full/Half, wake from
                       // standby, and the periodic ghost-clear below.
   uint8_t fastMode;   // B/W page turns (DU = 1, 2-level differential).
-  uint8_t grayMode;   // anti-aliased grayscale pages. DU4 (6) is a 4-level DIRECT
-                      // update: differential, so only changed pixels (the AA glyph
-                      // edges) move — no flash. GC16 (2) would drive every pixel.
+  uint8_t grayMode;   // anti-aliased grayscale pages (DU4 = 7, 4-level differential
+                      // direct update — no full-area flash; mode 6 is A2 despite
+                      // M5EPD_Driver.h swapping those enum names). GC16 (2) is
+                      // available for a full grayscale refresh.
   uint16_t ghostClearInterval;  // promote a differential (DU/DU4) refresh to a GC16
                                 // ghost-clear every N partials (0 = never). Keeps
                                 // DU/DU4 residue from accumulating across menu and

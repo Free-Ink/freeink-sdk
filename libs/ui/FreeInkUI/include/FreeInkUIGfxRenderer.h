@@ -22,6 +22,8 @@
 #include <GfxRenderer.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -29,6 +31,26 @@
 
 namespace freeink {
 namespace ui {
+
+namespace detail {
+template <typename Renderer, typename = void>
+struct HasUiScale : std::false_type {};
+template <typename Renderer>
+struct HasUiScale<Renderer, std::void_t<decltype(std::declval<const Renderer&>().uiScale())>> : std::true_type {};
+
+// The renderer's UI scale: the factor between its glyph metrics (physical
+// pixels) and the units its rects use. A GfxRenderer without uiScale() draws
+// unscaled, so its factor is 1.
+template <typename Renderer>
+float uiScaleOf(const Renderer& renderer) {
+  if constexpr (HasUiScale<Renderer>::value) {
+    return renderer.uiScale();
+  } else {
+    (void)renderer;
+    return 1.0f;
+  }
+}
+}  // namespace detail
 
 class GfxRendererTarget final : public DrawTarget {
  public:
@@ -39,7 +61,12 @@ class GfxRendererTarget final : public DrawTarget {
   // unless bound explicitly, so apps whose FONT_SMALL scales with the UI can
   // pin chrome to a fixed size without touching list subtitles.
   static constexpr FontId FONT_LABEL = 3;
-  static constexpr size_t FONT_SLOTS = 4;
+  // Optional fixed Noto Sans sizes. Slots 0-3 retain their existing IDs.
+  static constexpr FontId FONT_NOTOSANS_12 = 4;
+  static constexpr FontId FONT_NOTOSANS_14 = 5;
+  static constexpr FontId FONT_NOTOSANS_16 = 6;
+  static constexpr FontId FONT_NOTOSANS_18 = 7;
+  static constexpr size_t FONT_SLOTS = 8;
 
   explicit GfxRendererTarget(const GfxRenderer& renderer, const bool hasTouch = false)
       : renderer(renderer), hasTouch_(hasTouch) {
@@ -101,14 +128,16 @@ class GfxRendererTarget final : public DrawTarget {
 
   // Ink from glyph metrics: drawText puts the baseline `ascender` below the
   // line top, and a glyph's ink starts `top` above the baseline.
-  // ponytail: ASCII only (status labels, clocks); other text keeps the line box.
+  // ASCII only (status labels, clocks); other text keeps the line box.
   Rect inkBounds(const FontId font, const char* text, const TextStyle style) const override {
     const Rect lineBox = DrawTarget::inkBounds(font, text, style);
     const int fontId = gfxFont(font);
     const auto it = renderer.getFontMap().find(fontId);
     if (!text || it == renderer.getFontMap().end()) return lineBox;
-    const int ascender = renderer.getFontAscenderSize(fontId);
-    int top = lineBox.height;
+    // Glyph metrics are physical pixels; work in physical, return logical.
+    const float scale = detail::uiScaleOf(renderer);
+    const int ascender = it->second.getData(EpdFontFamily::REGULAR)->ascender;
+    int top = static_cast<int>(lroundf(lineBox.height * scale));
     int bottom = 0;
     for (const char* p = text; *p; ++p) {
       if (static_cast<unsigned char>(*p) >= 0x80) return lineBox;
@@ -118,7 +147,9 @@ class GfxRendererTarget final : public DrawTarget {
       bottom = std::max(bottom, ascender - static_cast<int>(glyph->top) + static_cast<int>(glyph->height));
     }
     if (top >= bottom) return lineBox;
-    return Rect{0, static_cast<int16_t>(top), lineBox.width, static_cast<int16_t>(bottom - top)};
+    const int logicalTop = static_cast<int>(lroundf(top / scale));
+    const int logicalBottom = static_cast<int>(lroundf(bottom / scale));
+    return Rect{0, static_cast<int16_t>(logicalTop), lineBox.width, static_cast<int16_t>(logicalBottom - logicalTop)};
   }
 
   void fill(const Rect rect, const Paint paint, const uint8_t radius = 0,
@@ -223,6 +254,35 @@ class GfxRendererTarget final : public DrawTarget {
     return false;
   }
 
+  // GfxRenderer::wrappedText() breaks at spaces only and would draw '\n' as a
+  // missing glyph, so wrap each paragraph by itself. Same rules as layoutText():
+  // blank lines are kept, and an ellipsis marks text past the last line.
+  std::vector<std::string> wrappedParagraphs(const int fontId, const char* text, const int width,
+                                             const size_t maxLines, const EpdFontFamily::Style epdStyle) const {
+    std::vector<std::string> lines;
+    while (*text != '\0' && lines.size() < maxLines) {
+      const std::string paragraph(text, strcspn(text, "\n"));
+      text += paragraph.size();
+      if (*text == '\n') ++text;
+      if (paragraph.empty()) {
+        lines.emplace_back();
+        continue;
+      }
+      for (auto& line : renderer.wrappedText(fontId, paragraph.c_str(), width,
+                                             static_cast<int>(maxLines - lines.size()), epdStyle)) {
+        lines.push_back(std::move(line));
+      }
+    }
+    if (*text != '\0' && !lines.empty()) {
+      static constexpr char ELLIPSIS[] = "\xE2\x80\xA6";
+      std::string& last = lines.back();
+      if (last.size() < 3 || last.compare(last.size() - 3, 3, ELLIPSIS) != 0) {
+        last = renderer.truncatedText(fontId, (last + ELLIPSIS).c_str(), width, epdStyle);
+      }
+    }
+    return lines;
+  }
+
   void text(const Rect rect, const char* text, const TextStyle style) override {
     if (!text || rect.empty()) return;
     const int fontId = gfxFont(style.font);
@@ -284,10 +344,14 @@ class GfxRendererTarget final : public DrawTarget {
         // spellings are testable for presence and read their metrics through `->`.
         if (font != fonts.end()) {
           const auto glyph = font->second.getGlyph(static_cast<uint32_t>(textLine[0]), epdStyle);
-          if (glyph && glyph->width > 0 && glyph->height > 0 && glyph->width <= rect.width &&
-              glyph->height <= rect.height) {
-            x = rect.x + (rect.width - glyph->width) / 2 - glyph->left;
-            drawY = rect.y + (rect.height - glyph->height) / 2 + glyph->top - renderer.getFontAscenderSize(fontId);
+          // Glyph metrics are physical pixels; rect and the ascender are logical.
+          const float scale = detail::uiScaleOf(renderer);
+          const auto logical = [scale](const int v) { return static_cast<int>(lroundf(v / scale)); };
+          const int glyphW = glyph ? logical(glyph->width) : 0;
+          const int glyphH = glyph ? logical(glyph->height) : 0;
+          if (glyphW > 0 && glyphH > 0 && glyphW <= rect.width && glyphH <= rect.height) {
+            x = rect.x + (rect.width - glyphW) / 2 - logical(glyph->left);
+            drawY = rect.y + (rect.height - glyphH) / 2 + logical(glyph->top) - renderer.getFontAscenderSize(fontId);
           }
         }
       }
@@ -303,18 +367,21 @@ class GfxRendererTarget final : public DrawTarget {
     // re-measures made every wrapped-capable label pay for wrapping it never
     // needed). Matters on e-paper list screens that rebuild every row per
     // repaint.
-    if (renderer.getTextWidth(fontId, text, epdStyle) <= rect.width) {
+    const bool hardBreaks = strchr(text, '\n') != nullptr;
+    if (!hardBreaks && renderer.getTextWidth(fontId, text, epdStyle) <= rect.width) {
       drawAligned(text, rect.y + std::max(0, (rect.height - lh) / 2));
       return;
     }
 
-    if (maxLines == 1) {
+    if (!hardBreaks && maxLines == 1) {
       const std::string textLine = renderer.truncatedText(fontId, text, rect.width, epdStyle);
       drawAligned(textLine.c_str(), rect.y + std::max(0, (rect.height - lh) / 2));
       return;
     }
 
-    const std::vector<std::string> lines = renderer.wrappedText(fontId, text, rect.width, maxLines, epdStyle);
+    const std::vector<std::string> lines = hardBreaks
+                                               ? wrappedParagraphs(fontId, text, rect.width, maxLines, epdStyle)
+                                               : renderer.wrappedText(fontId, text, rect.width, maxLines, epdStyle);
     const int blockH = static_cast<int>(lines.size()) * lh;
     int y = rect.y + std::max(0, (rect.height - blockH) / 2);
     for (const auto& textLine : lines) {
@@ -338,6 +405,32 @@ class GfxRendererTarget final : public DrawTarget {
     // this contract; convert such assets before wrapping them in a BitmapRef.
     if (bitmap.format != BitmapFormat::BW1 && bitmap.format != BitmapFormat::Mask1) return;
     const bool black = foreground.color != Color::White;
+#ifdef GFX_RENDERER_HAS_DRAW_MASK
+    // A renderer with drawMask() scales the bitmap itself, which stays smooth
+    // under a UI scale where per-pixel plotting would repeat each source pixel
+    // as a block. Same placement as forEachBitmapPixel; tiles, rotations and
+    // Cover overflow keep the per-pixel path.
+    if (rotation == Rotation::None && mode != BitmapMode::Tile && mode != BitmapMode::TileX &&
+        mode != BitmapMode::TileY) {
+      int dstW = bitmap.width;
+      int dstH = bitmap.height;
+      if (mode == BitmapMode::Stretch) {
+        dstW = rect.width;
+        dstH = rect.height;
+      } else if (mode == BitmapMode::Contain || mode == BitmapMode::Cover) {
+        const int32_t byW = (static_cast<int32_t>(rect.width) << 8) / bitmap.width;
+        const int32_t byH = (static_cast<int32_t>(rect.height) << 8) / bitmap.height;
+        const int32_t scale = mode == BitmapMode::Contain ? (byW < byH ? byW : byH) : (byW > byH ? byW : byH);
+        dstW = static_cast<int>((bitmap.width * scale) >> 8);
+        dstH = static_cast<int>((bitmap.height * scale) >> 8);
+      }
+      if (dstW > 0 && dstH > 0 && dstW <= rect.width && dstH <= rect.height) {
+        renderer.drawMask(bitmap.data, bitmap.width, bitmap.height, bitmap.format == BitmapFormat::Mask1,
+                          rect.x + (rect.width - dstW) / 2, rect.y + (rect.height - dstH) / 2, dstW, dstH, black);
+        return;
+      }
+    }
+#endif
     forEachBitmapPixel(
         rect, bitmap, mode, [&](const int16_t px, const int16_t py) { renderer.drawPixel(px, py, black); },
         rotation);

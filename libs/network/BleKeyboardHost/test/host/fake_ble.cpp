@@ -5,6 +5,7 @@
 #include "fake_ble.h"
 
 #include <Preferences.h>
+#include <nimble/nimble_port.h>
 
 #include <algorithm>
 #include <atomic>
@@ -168,6 +169,43 @@ uint32_t ulTaskNotifyTake(BaseType_t clearOnExit, uint32_t) {
   if (task->stop) throw TaskStop{};
   if (clearOnExit == pdTRUE) task->notified = false;
   return 1;
+}
+
+// --- NimBLE event queue -----------------------------------------------------------
+namespace {
+std::atomic<size_t> g_eventsOutstanding{0};
+std::atomic<size_t> g_eventsAtLastDeinit{0};
+std::atomic<size_t> g_scanStopsOnHostTask{0};
+std::atomic<size_t> g_scanStopsOffHostTask{0};
+thread_local bool t_onHostTask = false;
+ble_npl_eventq g_defaultQueue;
+bool delayNextEvent = false;
+ble_npl_event* delayedEvent = nullptr;
+}  // namespace
+
+ble_npl_eventq* nimble_port_get_dflt_eventq() { return &g_defaultQueue; }
+
+void ble_npl_event_init(ble_npl_event* ev, ble_npl_event_fn* fn, void* arg) {
+  if (!ev->inPool) g_eventsOutstanding++;
+  ev->inPool = true;
+  ev->fn = fn;
+  ev->arg = arg;
+}
+
+void ble_npl_event_deinit(ble_npl_event* ev) {
+  if (ev->inPool) g_eventsOutstanding--;
+  ev->inPool = false;
+}
+
+void ble_npl_eventq_put(ble_npl_eventq*, ble_npl_event* ev) {
+  if (delayNextEvent) {
+    delayNextEvent = false;
+    delayedEvent = ev;
+    return;
+  }
+  t_onHostTask = true;
+  ev->fn(ev);
+  t_onHostTask = false;
 }
 
 // --- Fake stack state -----------------------------------------------------------
@@ -435,13 +473,24 @@ bool NimBLEClient::connect(const NimBLEAddress& address) {
   return true;
 }
 
-bool NimBLEClient::disconnect() {
+bool NimBLEClient::endLink() {
   releaseHeld(false);
-  if (!connected_) return true;
+  if (!connected_) return false;
   connected_ = false;
   disconnecting_ = state().lingerOnDisconnect;
   if (callbacks_ != nullptr) callbacks_->onDisconnect(this, 0x16);
   return true;
+}
+
+// Like NimBLE 2.5/2.6 when the host task handles the disconnect event first: DISCONNECTING is
+// written over DISCONNECTED and nothing clears it again.
+bool NimBLEClient::disconnect() {
+  if (endLink()) disconnecting_ = true;
+  return true;
+}
+
+int ble_gap_terminate(uint16_t, uint8_t) {
+  return state().client != nullptr && state().client->endLink() ? 0 : BLE_HS_ENOTCONN;
 }
 
 bool NimBLEClient::isConnected() const { return connected_; }
@@ -489,6 +538,7 @@ bool NimBLEScan::start(uint32_t, bool, bool) {
 }
 bool NimBLEScan::isScanning() const { return scanning_; }
 bool NimBLEScan::stop() {
+  (t_onHostTask ? g_scanStopsOnHostTask : g_scanStopsOffHostTask)++;
   scanning_ = false;
   return true;
 }
@@ -541,7 +591,20 @@ void resetTeardownInstrumentation() {
   releaseDeinit();
   g_teardownStallMs = 0;
   g_maxTeardownOverlap = 0;
+  g_eventsAtLastDeinit = 0;
+  g_scanStopsOnHostTask = 0;
+  g_scanStopsOffHostTask = 0;
 }
+
+void delayNextHostEvent() { delayNextEvent = true; }
+void runDelayedHostEvent() {
+  ble_npl_eventq_put(&g_defaultQueue, delayedEvent);
+  delayedEvent = nullptr;
+}
+size_t eventsOutstanding() { return g_eventsOutstanding.load(); }
+size_t eventsOutstandingAtLastDeinit() { return g_eventsAtLastDeinit.load(); }
+size_t scanStopsOnHostTask() { return g_scanStopsOnHostTask.load(); }
+size_t scanStopsOffHostTask() { return g_scanStopsOffHostTask.load(); }
 
 }  // namespace fakeble
 
@@ -551,6 +614,7 @@ bool NimBLEDevice::init(const std::string&) {
 }
 bool NimBLEDevice::deinit(bool) {
   TeardownScope scope;
+  g_eventsAtLastDeinit = g_eventsOutstanding.load();
   if (g_deinitHoldArmed.exchange(false)) {
     g_deinitHeld = true;
     while (!g_deinitReleased.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));

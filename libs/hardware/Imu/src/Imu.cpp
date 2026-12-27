@@ -291,6 +291,9 @@ bool Imu::begin() {
 #if FREEINK_DEVICE_METALIO_EINK4
   if (BoardConfig::isMetalioEInk4() && !metalio::ensureBooted()) return false;
 #endif
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+  if (BoardConfig::isMetalioEInk4Plus() && !metalioplus::ensureBooted()) return false;
+#endif
   ensureWire();
   uint8_t who = 0;
   switch (s.imuType) {
@@ -376,7 +379,7 @@ bool Imu::begin() {
 bool Imu::hasGyroscope() const {
   const auto type = BoardConfig::ACTIVE.sensors.imuType;
   return begun_ && (type == BoardConfig::ImuType::Lsm6ds3 || type == BoardConfig::ImuType::Qmi8658 ||
-                    type == BoardConfig::ImuType::Bmi270);
+                    (FREEINK_IMU_BMI270 && type == BoardConfig::ImuType::Bmi270));
 }
 
 bool Imu::read(Sample& out) {
@@ -433,7 +436,7 @@ bool Imu::read(Sample& out) {
   if (s.imuType == BoardConfig::ImuType::Qmi8658) {
     accelScale = QMI8658_ACCEL_G_PER_LSB;
     gyroScale = QMI8658_GYRO_DPS_PER_LSB;
-  } else if (s.imuType == BoardConfig::ImuType::Bmi270) {
+  } else if (FREEINK_IMU_BMI270 && s.imuType == BoardConfig::ImuType::Bmi270) {
     accelScale = BMI270_ACCEL_G_PER_LSB;
     gyroScale = BMI270_GYRO_DPS_PER_LSB;
   }

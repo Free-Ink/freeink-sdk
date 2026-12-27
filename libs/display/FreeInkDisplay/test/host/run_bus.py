@@ -52,6 +52,7 @@ inline FakeSerial Serial;
 struct SPISettings { SPISettings(uint32_t=0, int=0, int=0) {} };
 struct FakeSPI {
  void begin(int,int,int,int) {}
+ void end() {}
  void beginTransaction(SPISettings) {}
  void endTransaction() {}
  uint8_t transfer(uint8_t v) { return v; }

@@ -12,6 +12,8 @@ class Uc8279cA4Driver : public PanelDriver {
  public:
   const char* controllerName() const override { return "UC8279C"; }
   Uc8279cA4Driver();
+  void enableDirectGray() { _quickPages = true; }
+  uint8_t* nextGrayPage(size_t planeBytes);
 
   uint32_t spiHz() const override;
   BusyPolarity busyPolarity() const override { return BusyPolarity::ActiveLow; }
@@ -53,7 +55,7 @@ class Uc8279cA4Driver : public PanelDriver {
   void copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) override;
   void displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, const unsigned char* lut, bool factoryMode) override;
   void cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) override;
-  bool canUpdateGrayscaleWindow() const override { return _gray3HistoryValid && _gray3Session && !_basePending; }
+  bool canUpdateGrayscaleWindow() const override;
   bool displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, uint16_t x, uint16_t y, uint16_t w, uint16_t h) override;
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void setOverlayFullTone(bool fullTone) override { _fullTone = fullTone; }
@@ -66,7 +68,14 @@ class Uc8279cA4Driver : public PanelDriver {
   }
 
  private:
+  void discardPrediction();
+  void uploadDirectGray(EpdBus& bus, const uint8_t* base, const uint8_t* edge, bool refining);
+  void driveDirectGray(EpdBus& bus, bool refining);
+  bool _quickPages = false;
+  bool _confirmed = false;
+  struct A4DirectGray* _direct = nullptr;
   void prepareVcom(EpdBus& bus);
+  void waitPower(EpdBus& bus, const char* tag);
   void hardwareReset(EpdBus& bus);
   enum class Session : uint8_t { Bw, Gray3, FourGray };
   void initController(EpdBus& bus, Session session);
@@ -102,6 +111,8 @@ class Uc8279cA4Driver : public PanelDriver {
   uint16_t _height;
   uint16_t _widthBytes;
   bool _screenOn = false;
+  enum class BwState : uint8_t { Unknown, AwaitingRefresh, Complete };
+  BwState _bwState = BwState::Unknown;
   unsigned long _lastRefreshMs = 0;  // millis() when the last refresh() finished
   bool _grayControllerMode = false;
   bool _readerRefresh = false;  // the host is presenting book pages

@@ -64,6 +64,14 @@ constexpr uint8_t OTP_GRAY_ROOM = 0xFA;  // stock: 0xF1 at 15 C and below, else 
 // Picco SE0400NQW47's stock AA waveform (slot 5) over the latched OTP one. It
 // was tuned for the Picco's glass, not the Sticky's.
 constexpr const unsigned char* kStickyAaLut = lut_picco_se0400_gray;
+// Picco overlay AA: its own copy of that table, which lightens each gray level
+// one frame less. A build without the Picco never runs the Picco pass, so it
+// names the stock table again and does not link the copy.
+#if FREEINK_DEVICE_PICCO
+constexpr const unsigned char* kPiccoAaLut = lut_picco_se0400_gray_reader;
+#else
+constexpr const unsigned char* kPiccoAaLut = lut_picco_se0400_gray;
+#endif
 // Never a stock OTP code: makes the next latch re-run reset + init.
 constexpr uint8_t LATCH_REINIT = 0xFF;
 
@@ -482,9 +490,9 @@ void Ssd2677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
   // Stock (0x4228b030): MSB mask in the high bit, LSB mask in the low bit.
   // The Picco's stock AA powers on before the upload (0x4200bad0).
   if (!isSticky()) powerOn(bus);
-  // lut_picco_se0400_gray (both boards) lightens code 01 by 3 frames and code
-  // 10 by 4 and leaves code 11 undriven. Dark pixels set both masks, so they
-  // go out as 01; light pixels (MSB only) stay 10.
+  // The gray table lightens code 01 by 3 frames and code 10 by 4 (the Picco's
+  // own copy: 2 and 3) and leaves code 11 undriven. Dark pixels set both masks,
+  // so they go out as 01; light pixels (MSB only) stay 10.
   sendPacked(bus, msb, _lsb, true);
   if (!isSticky()) {
     // The vendor retains the MSB mask to correct the next B/W transition.
@@ -580,7 +588,7 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     if (!_darkBackground) display(bus, fb, nullptr, RefreshMode::Full, turnOff);
     return;
   }
-  refreshWith(bus, lut_picco_se0400_gray, true);
+  refreshWith(bus, kPiccoAaLut, true);
   _grayPending = _grayMaskReady;
   _grayMaskReady = false;
   // Preserve the base outside the gray mask; masked pixels are driven on the next frame.

@@ -557,7 +557,8 @@ bool Uc8279cA4Driver::allocateGray3() {
 // are worked out a row at a time on the stack: the DTM1 plane goes straight to
 // the bus and the DTM2 planes wait in _gray3Code and _gray3Lighten. The same
 // pass records the page as the new Gray3 history.
-void Uc8279cA4Driver::writeGray3Page(EpdBus& bus, const bool inverted, const bool twoGrays, Gray3Use& use) {
+void Uc8279cA4Driver::writeGray3Page(EpdBus& bus, const bool inverted, const bool twoGrays,
+                                     const bool redrawExistingGray, Gray3Use& use) {
   constexpr uint16_t MAX_ROW = 96;
   const uint16_t w = _widthBytes < MAX_ROW ? _widthBytes : MAX_ROW;
   uint8_t base[MAX_ROW], gray[MAX_ROW], wasWhite[MAX_ROW], wasGray[MAX_ROW];
@@ -581,8 +582,10 @@ void Uc8279cA4Driver::writeGray3Page(EpdBus& bus, const bool inverted, const boo
       const auto black = static_cast<uint8_t>(~(white | g));
       const auto light = static_cast<uint8_t>(twoGrays ? g & ~dark[xb] : 0);
       // The gray record also redraws a pixel that was the lighter gray and is
-      // now the darker one.
-      const auto newGray = static_cast<uint8_t>((g & ~wasGray[xb]) | (g & ~light & wasLight[xb]));
+      // now the darker one, or any existing gray pixel when the single-gray
+      // text darkness frame count changed.
+      const auto newGray = static_cast<uint8_t>(
+          redrawExistingGray ? g : ((g & ~wasGray[xb]) | (g & ~light & wasLight[xb])));
       lighten[xb] = static_cast<uint8_t>(light & ~wasLight[xb]);
       anyLighten |= lighten[xb];
       wasLight[xb] = light;
@@ -624,7 +627,8 @@ void Uc8279cA4Driver::sendGray3Plane(EpdBus& bus, const bool dtm1, const uint8_t
 // the second group, by white for the gray frames (the hold phase after it
 // keeps the group's length), so a gray pixel is drawn black with the ink and
 // lightened in the same refresh.
-void Uc8279cA4Driver::loadGray3Lut(EpdBus& bus, const bool anyBlack, const bool anyWhiteClear) {
+void Uc8279cA4Driver::loadGray3Lut(EpdBus& bus, const bool anyBlack, const bool anyWhiteClear,
+                                   const uint8_t grayWhiteFrames) {
   for (uint8_t r = 0; r < 5; ++r) {
     uint8_t record[A4_UC8279C_LUT_LENGTH] = {};
     memcpy(record, A4_UC8279C_GRAY3_TRANSITION_LUT[r == 3 ? 2 : r], A4_UC8279C_GRAY3_RECORD_LENGTH);
@@ -632,8 +636,8 @@ void Uc8279cA4Driver::loadGray3Lut(EpdBus& bus, const bool anyBlack, const bool 
     if (r == 2 && !anyBlack) record[1] = A4_UC8279C_GRAY3_NO_BLACK_DRIVE;
     if (r == 3) {
       const uint8_t held = static_cast<uint8_t>(record[8] + record[9]);
-      record[8] = static_cast<uint8_t>(0x80 | A4_UC8279C_GRAY3_GRAY_WHITE_FRAMES);
-      record[9] = static_cast<uint8_t>(held - A4_UC8279C_GRAY3_GRAY_WHITE_FRAMES);
+      record[8] = static_cast<uint8_t>(0x80 | grayWhiteFrames);
+      record[9] = static_cast<uint8_t>(held - grayWhiteFrames);
     }
     bus.cmdData(static_cast<uint8_t>(CMD_LUT_VCOM + r), record, A4_UC8279C_LUT_LENGTH);
   }
@@ -724,12 +728,15 @@ void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool two
   } else {
     ensurePowerOn(bus);
   }
+  const uint8_t grayWhiteFrames = twoGrays ? A4_UC8279C_GRAY3_GRAY_WHITE_FRAMES
+                                           : A4_UC8279C_GRAY3_GRAY_WHITE_FRAMES_BY_DARKNESS[_textDarkness];
+  const bool redrawExistingGray = _gray3HistoryValid && grayWhiteFrames != _gray3LastWhiteFrames;
   Gray3Use use;
-  writeGray3Page(bus, inverted, twoGrays, use);
+  writeGray3Page(bus, inverted, twoGrays, redrawExistingGray, use);
   sendGray3Plane(bus, false, _gray3Code);
   const uint8_t interval = 0x00;
   bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
-  loadGray3Lut(bus, use.black, use.whiteClear);
+  loadGray3Lut(bus, use.black, use.whiteClear, grayWhiteFrames);
   // The idle hook runs during this refresh; the short one below is a plain wait.
   refresh(bus, nullptr, /*runIdleHook=*/true);
   if (use.lighten) {
@@ -738,6 +745,7 @@ void Uc8279cA4Driver::showGray3(EpdBus& bus, const bool inverted, const bool two
     loadGray3LightenLut(bus);
     refresh(bus);
   }
+  _gray3LastWhiteFrames = grayWhiteFrames;
   _gray3HistoryValid = true;
   _gray3Session = true;
   _firstRefreshPending = false;
@@ -800,7 +808,7 @@ bool Uc8279cA4Driver::displayGrayscaleWindow(EpdBus& bus, const uint8_t* fb, con
   }
   if (anyBlack || anyWhite) {
     sendGray3Plane(bus, false, _gray3Code);
-    loadGray3Lut(bus, anyBlack != 0, anyWhite != 0);
+    loadGray3Lut(bus, anyBlack != 0, anyWhite != 0, _gray3LastWhiteFrames);
     refresh(bus);
   }
   return true;
@@ -838,7 +846,8 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
     // pixels leave the gray mask and stay black in the base.
     if (!twoGrays)
       for (size_t i = 0; i < n; ++i) _grayMsb[i] &= static_cast<uint8_t>(~_grayLsb[i]);
-    const bool text = _quickPages && _readerRefresh && !_darkBackground && !_fullTone && _basePending &&
+    // The preloaded drive has fixed pulses, tuned for the Normal text darkness.
+    const bool text = _quickPages && _readerRefresh && !_darkBackground && !_fullTone && !_textDarkness && _basePending &&
                       _widthBytes == 96 && _height == 552;
     if (text && !_cleanupPage && _direct && _direct->active && _gray3Session && _gray3HistoryValid &&
         (_direct->pending || _direct->matches({_grayBase, _grayMsb}))) {

@@ -294,6 +294,10 @@ class PanelDriver {
   // True asks overlay passes for every gray level the masks carry, where a
   // driver otherwise renders them with fewer levels in less time.
   virtual void setOverlayFullTone(bool fullTone) { (void)fullTone; }
+  // Single-tone text anti-aliasing darkness hint (0 = Normal, 1 = Dark, 2 = Darker).
+  // Drivers that render one gray level tune waveform timing instead of asking
+  // the host to remap 2bpp coverage levels into solid black.
+  virtual void setTextDarkness(uint8_t level) { (void)level; }
   // One-shot host work to run while a page-turn waveform drives the panel,
   // when the CPU would otherwise only poll BUSY. The hook lasts for exactly one
   // display call: set it right before display() or displayGray(); a driver

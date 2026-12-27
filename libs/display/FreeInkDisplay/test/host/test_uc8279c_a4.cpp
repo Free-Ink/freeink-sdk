@@ -759,6 +759,82 @@ int main(int argc, char** argv) {
     expectReset();  // unconfirmed power-on
   }
   {
+    // Single-gray text darkness shortens the Gray3 gray record's white frames
+    // (Normal=5, Dark=4, Darker=3), redraws already-visible gray pixels when
+    // darkness changes on the same page, and leaves two-gray mode at 5 frames.
+    driver.setOverlayFullTone(false);
+    driver.setTextDarkness(0);
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.lut23[8] == (0x80 | 5) && bus.lut23[9] == 13);
+
+    driver.setTextDarkness(1);
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.lut23[8] == (0x80 | 4) && bus.lut23[9] == 14 && "Dark must use 4 white frames");
+    assert(bus.newAtRefresh[physical0] == 0b00010000 && "changing darkness must redraw existing gray pixels");
+
+    // Re-rendering the same page at the same darkness holds the gray pixel again.
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.newAtRefresh[physical0] == 0x00 && "unchanged darkness must hold existing gray pixels");
+
+    driver.setTextDarkness(2);
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.lut23[8] == (0x80 | 3) && bus.lut23[9] == 15 && "Darker must use 3 white frames");
+    assert(bus.newAtRefresh[physical0] == 0b00010000 && "Darker must redraw existing gray pixels");
+
+    // Two-gray / image mode keeps the calibrated 5-frame gray pulse. Run twice
+    // so the second pass has no new light pixels and leaves the main Gray3 LUT
+    // (not the lighten pass LUT) in bus.lut23.
+    driver.setOverlayFullTone(true);
+    gray3Page(page.data(), RefreshMode::Fast);
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.lut23[8] == (0x80 | 5) && bus.lut23[9] == 13 &&
+           "two-gray mode must keep the default 5-frame gray pulse");
+    driver.setOverlayFullTone(false);
+
+    // Out-of-range values clamp back to Normal (0 -> 5 frames).
+    driver.setTextDarkness(99);
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.lut23[8] == (0x80 | 5) && bus.lut23[9] == 13);
+  }
+  {
+    // Preloaded page turns have fixed pulses, so any other darkness leaves
+    // them: the next page redraws its grays and no page is preloaded.
+    Uc8279cA4Driver reader;
+    EpdBus panel;
+    reader.begin(panel);
+    reader.enableDirectGray();
+    reader.setReaderRefresh(true);
+    std::vector<uint8_t> base(bytes, 255), edge(bytes, 0), zero(bytes, 0);
+    edge[0] = 0x40;
+    const auto paint = [&] {
+      reader.beginGrayscale(panel, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+      reader.copyGrayscaleLsb(panel, zero.data());
+      reader.copyGrayscaleMsb(panel, edge.data());
+      reader.displayGray(panel, base.data(), false, nullptr, false);
+    };
+    const auto preload = [&] {
+      auto* planes = reader.nextGrayPage(bytes);
+      if (!planes) return false;
+      std::copy(base.begin(), base.end(), planes);
+      std::fill_n(planes + bytes, bytes, 0);
+      std::copy(edge.begin(), edge.end(), planes + 2 * bytes);
+      reader.controllerIdle(panel);
+      return true;
+    };
+    paint();
+    assert(preload());
+    reader.setTextDarkness(1);
+    paint();
+    assert(panel.lut23[8] == (0x80 | 4) && panel.newAtRefresh[551 * 96] == 0x40 && "a preloaded page must be redrawn");
+    assert(!preload());
+    paint();
+    assert(panel.newAtRefresh[551 * 96] == 0x00);
+    reader.setTextDarkness(0);
+    paint();
+    assert(panel.lut23[8] == (0x80 | 5) && panel.newAtRefresh[551 * 96] == 0x40);
+    assert(preload() && "Normal preloads again");
+  }
+  {
     // Non-blocking early power-on overlaps rail ramp-up with page composition.
     gray3Page(page.data(), RefreshMode::Fast);
     fakeMillis() += 500;

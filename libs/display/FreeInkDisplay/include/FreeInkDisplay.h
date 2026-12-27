@@ -357,6 +357,7 @@ class FreeInkDisplay {
   void setReaderRefresh(bool reading);
 #if FREEINK_DEVICE_EEGO_A4
   // Opt in after begin() to split gray turns and shorter monochrome drives.
+  // A change of single-tone darkness redraws once before split turns resume.
   // Call controllerIdle() under the display lock between turns to finish
   // any pending gray correction, then to upload the next predicted page.
   void enableDirectGray();

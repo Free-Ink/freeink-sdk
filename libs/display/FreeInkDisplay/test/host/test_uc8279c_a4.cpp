@@ -797,8 +797,8 @@ int main(int argc, char** argv) {
     assert(bus.lut23[8] == (0x80 | 5) && bus.lut23[9] == 13);
   }
   {
-    // Preloaded page turns have fixed pulses, so any other darkness leaves
-    // them: the next page redraws its grays and no page is preloaded.
+    // A darkness change redraws even identical masks. Idle work must keep
+    // the displayed page's level after the per-paint hint is cleared.
     Uc8279cA4Driver reader;
     EpdBus panel;
     reader.begin(panel);
@@ -822,17 +822,69 @@ int main(int argc, char** argv) {
       return true;
     };
     paint();
+    for (uint8_t level : {1, 2, 0}) {
+      assert(preload());
+      reader.setTextDarkness(level);
+      paint();
+      assert(panel.lut23[8] == (0x80 | (5 - level)) && panel.newAtRefresh[551 * 96] == 0x40);
+      paint();
+      assert(panel.newAtRefresh[551 * 96] == 0x00 && "unchanged gray holds");
+
+      // Put a new edge on paper and leave a black dot to erase next turn.
+      base[0] = 0x7f;
+      edge[0] = 0x60;
+      reader.setTextDarkness(0);
+      assert(preload());
+      assert(panel.lut23[1] == 0x43 + level && panel.lut23[2] == 15 - level);
+      assert(panel.lut22[1] == 0x52 && panel.lut24[1] == 0x92);
+      panel.commands.clear();
+      reader.setTextDarkness(level);
+      paint();
+      assert(std::count(panel.commands.begin(), panel.commands.end(), 0x10) == 0);
+      assert(panel.newAtRefresh[551 * 96] == 0x20);
+      reader.setTextDarkness(0);
+      reader.controllerIdle(panel);
+      assert(panel.lut22[1] == 0x83 - level && panel.lut22[2] == 3 + level);
+      assert(panel.lut23[1] == 0x84 - level && panel.lut23[2] == 2 + level);
+      assert(panel.lut24[1] == 0x86);
+      edge[0] = 0x40;
+      base[0] = 255;
+      assert(preload());
+      reader.setTextDarkness(level);
+      paint();
+      assert(!reader.canUpdateGrayscaleWindow());
+      reader.controllerIdle(panel);
+    }
+    // Switch levels before the second half of an erase. Gray3 must clear
+    // the old black dot as well as redraw the retained gray edge.
+    base[0] = 0x7f;
     assert(preload());
-    reader.setTextDarkness(1);
     paint();
-    assert(panel.lut23[8] == (0x80 | 4) && panel.newAtRefresh[551 * 96] == 0x40 && "a preloaded page must be redrawn");
+    reader.controllerIdle(panel);
+    base[0] = 255;
+    assert(preload());
+    paint();
+    assert(!reader.canUpdateGrayscaleWindow());
+    reader.setTextDarkness(2);
+    paint();
+    assert(panel.oldAtRefresh[551 * 96] == 0x80 && panel.newAtRefresh[551 * 96] == 0xc0);
+    assert(panel.lut23[8] == 0x83 && reader.canUpdateGrayscaleWindow());
+
+    // A full-tone overlay can leave the single-tone hint untouched.
+    // Its fallback must still finish an interrupted white drive.
+    base[0] = 0x7f;
+    assert(preload());
+    paint();
+    reader.controllerIdle(panel);
+    base[0] = 255;
+    assert(preload());
+    paint();
+    assert(!reader.canUpdateGrayscaleWindow());
+    reader.setOverlayFullTone(true);
+    edge[0] = 0;
+    paint();
+    assert(panel.oldAtRefresh[551 * 96] == 0xc0 && panel.newAtRefresh[551 * 96] == 0xc0);
     assert(!preload());
-    paint();
-    assert(panel.newAtRefresh[551 * 96] == 0x00);
-    reader.setTextDarkness(0);
-    paint();
-    assert(panel.lut23[8] == (0x80 | 5) && panel.newAtRefresh[551 * 96] == 0x40);
-    assert(preload() && "Normal preloads again");
   }
   {
     // Non-blocking early power-on overlaps rail ramp-up with page composition.

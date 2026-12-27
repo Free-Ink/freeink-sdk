@@ -689,13 +689,20 @@ void Uc8279cA4Driver::uploadDirectGray(EpdBus& bus, const uint8_t* base, const u
   }
   const uint8_t interval = 0;
   bus.cmdData(CMD_VCOM_DATA_INTERVAL, &interval, 1);
-  // The preview drives thin edges for three frames. The finishing pass
-  // selects between three and four white frames, or completes an erase.
+  // Idle uploads and corrections belong to the displayed page. The caller
+  // may already have cleared its per-paint darkness hint. For each frame of
+  // lift removed by Gray3, darken new strokes one frame longer and lift gray
+  // over ink one frame less. Preserve the 18/6 frame budgets and full erase.
+  const int darker = A4_UC8279C_GRAY3_GRAY_WHITE_FRAMES - _gray3LastWhiteFrames;
   constexpr uint8_t preview[][2] = {{18, 0}, {18, 0}, {0x52, 0}, {0x43, 15}, {0x92, 0}};
   constexpr uint8_t finish[][2] = {{6, 0}, {6, 0}, {0x83, 3}, {0x84, 2}, {0x86, 0}};
   for (uint8_t i = 0; i < 5; ++i) {
     const auto* pulse = refining ? finish[i] : preview[i];
-    const uint8_t record[A4_UC8279C_LUT_LENGTH] = {1, pulse[0], pulse[1], 0, 0, 1, 1};
+    int adjust = 0;
+    if (!refining && i == 3) adjust = darker;
+    if (refining && (i == 2 || i == 3)) adjust = -darker;
+    const uint8_t record[A4_UC8279C_LUT_LENGTH] = {
+        1, static_cast<uint8_t>(pulse[0] + adjust), static_cast<uint8_t>(pulse[1] - adjust), 0, 0, 1, 1};
     bus.cmdData(CMD_LUT_VCOM + i, record, sizeof(record));
   }
 }
@@ -846,10 +853,11 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
     // pixels leave the gray mask and stay black in the base.
     if (!twoGrays)
       for (size_t i = 0; i < n; ++i) _grayMsb[i] &= static_cast<uint8_t>(~_grayLsb[i]);
-    // The preloaded drive has fixed pulses, tuned for the Normal text darkness.
-    const bool text = _quickPages && _readerRefresh && !_darkBackground && !_fullTone && !_textDarkness && _basePending &&
+    const bool text = _quickPages && _readerRefresh && !_darkBackground && !_fullTone && _basePending &&
                       _widthBytes == 96 && _height == 552;
-    if (text && !_cleanupPage && _direct && _direct->active && _gray3Session && _gray3HistoryValid &&
+    // Identical masks at a different darkness still need a Gray3 redraw.
+    const bool sameTone = _gray3LastWhiteFrames == A4_UC8279C_GRAY3_GRAY_WHITE_FRAMES_BY_DARKNESS[_textDarkness];
+    if (text && sameTone && !_cleanupPage && _direct && _direct->active && _gray3Session && _gray3HistoryValid &&
         (_direct->pending || _direct->matches({_grayBase, _grayMsb}))) {
       driveDirectGray(bus, false);
       _basePending = false;
@@ -857,7 +865,14 @@ void Uc8279cA4Driver::displayGray(EpdBus& bus, const uint8_t* fb, const bool tur
     }
     // A normal Gray3 transition already uploads its own RAM. Use that
     // single-pass drive on misses, after a menu, and for four-tone images.
-    if (!text || _cleanupPage) discardPrediction();
+    if (!text || !sameTone || _cleanupPage) {
+      // A split turn marks paper white before its erase finishes. Make
+      // Gray3 clear any such pixels instead of holding the partial erase.
+      if (_direct && _direct->pending) {
+        for (size_t i = 0; i < n; ++i) _gray3White[i] &= static_cast<uint8_t>(~_gray3Code[i]);
+      }
+      discardPrediction();
+    }
     if (!_gray3HistoryValid) {
       // Coming from a B/W screen: show the base with a normal B/W refresh,
       // which fully drives out the previous screen, and start the Gray3

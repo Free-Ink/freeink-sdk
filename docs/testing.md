@@ -148,8 +148,10 @@ model with a wake-settling interval. Covers the first nonzero brightness write,
 off/on level restoration, warm/cool channels, slider updates without repeated
 wake delays, and retry after a failed wake transaction. Sweeps brightness in both
 directions at all 101 warmth settings, checking fine PWM steps, minimum and maximum
-output, disabled channels at zero PWM, and restoration after off/on. Physical light
-output and the actual controller settling time still require a device check.
+output, disabled channels at zero PWM, and restoration after off/on. The Metalio
+E-INK 4 Plus suite checks the 10% duty cap, the vendor warm/cool mix, and that
+every brightness from 1% to 100% gives a higher duty than the one before. Physical
+light output and the actual controller settling time still require a device check.
 
 ## Display drivers
 

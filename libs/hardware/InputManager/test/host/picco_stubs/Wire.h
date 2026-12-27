@@ -12,6 +12,11 @@ struct WireStub {
   uint8_t address = 0, mode = 0xF7;
   unsigned offset = 0;
   uint8_t maxContacts = 4;
+  uint8_t stockDistance = 30, distance = 30;
+  bool rejectDistance = false;
+  std::vector<uint8_t> distanceAck = {7, 0, 0x1F, 0, 6, 0x0A, 1};
+  unsigned distanceWrites = 0;
+  unsigned resets = 0;
   bool replySysinfo = true;
   uint8_t sysinfoLength = 51;
   uint8_t sysinfoCommand = 2;
@@ -47,16 +52,32 @@ struct WireStub {
     } else if (tx == std::vector<uint8_t>{5, 0, 1, 8}) {
       touchAwake = false;
       push({5, 0, 0xF0, 1, 8});
-    } else if (tx == std::vector<uint8_t>{0x01, 0x00})
+    } else if (tx == std::vector<uint8_t>{0x01, 0x00}) {
       push({0x20, 0x00, mode, 0x00});  // HID descriptor reply
-    else if (tx.size() == 13 && tx[7] == 0x3B) {
+    } else if (tx.size() == 13 && tx[7] == 0x3B) {
       mode = 0xF7;
       push({0x05, 0x00, 0x1F, 0x00, 0x3B});
+    } else if (tx == std::vector<uint8_t>{4, 0, 6, 0, 0x2F, 0, 5, 0x0A}) {
+      push({8, 0, 0x1F, 0, 5, 0x0A, 1, distance});
+    } else if (tx == std::vector<uint8_t>{4, 0, 8, 0, 0x2F, 0, 6, 0x0A, 1, 1}) {
+      ++distanceWrites;
+      if (!rejectDistance) distance = 1;
+      if (!distanceAck.empty()) push(distanceAck);
     } else if (tx == std::vector<uint8_t>{0x04, 0x00, 0x05, 0x00, 0x2F, 0x00, 0x02} && replySysinfo) {
       std::vector<uint8_t> info(51, 0);
       info[0] = sysinfoLength;
       info[2] = 0x1F;
       info[4] = sysinfoCommand;
+      info[9] = 1;
+      info[10] = 10;
+      info[21] = 0x21;
+      info[22] = 0x0B;
+      info[33] = 9;
+      info[34] = 15;
+      info[39] = 0xE0;
+      info[40] = 1;
+      info[41] = 0x20;
+      info[42] = 3;
       info[50] = maxContacts;
       info.resize(sysinfoLength);
       push(info);

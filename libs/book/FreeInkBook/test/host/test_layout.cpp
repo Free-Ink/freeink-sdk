@@ -629,6 +629,9 @@ void testStyledChapter() {
   CHECK(std::strstr(sink.text, "INVISIBLE-MARKER") == nullptr);
   CHECK(std::strstr(sink.text, "Visible before.") != nullptr);
   CHECK(std::strstr(sink.text, "Visible after.") != nullptr);
+  // Hidden breaks and blocks must leave the surrounding text on one line.
+  CHECK(std::strstr(sink.text, "NOBREAK") != nullptr);
+  CHECK(std::strstr(sink.text, "ONELINE") != nullptr);
 
   const int16_t rightEdge = params.pageWidth - params.marginRight;
 

@@ -784,16 +784,19 @@ class LayoutEngine : public XmlHandler {
     }
     if (hasInline) decl.applyOver(inlineDecl);
     pushState(decl);
+
+    // Keep link targets addressable even inside a display:none subtree.
+    if (const char* id = attrLocal(atts, "id")) {
+      sink_.onAnchor(ZipCatalog::hashPath(id), parCharBase_ + countChars(parText_, parLen_));
+    }
+    // Hidden elements must not add margins, emit breaks or flush a paragraph.
+    if (stack_[stackTop_].displayNone) return;
     if (decl.marginLeftPct >= 0) {
       pendingMarginRootPct_ += static_cast<uint32_t>(currentSizePct()) *
                                static_cast<uint16_t>(decl.marginLeftPct) / 100;
       noteStyleChange();
     }
 
-    // id="" anchors: record the chapter char offset for link/footnote jumps.
-    if (const char* id = attrLocal(atts, "id")) {
-      sink_.onAnchor(ZipCatalog::hashPath(id), parCharBase_ + countChars(parText_, parLen_));
-    }
     if (strcmp(local, "a") == 0) {
       const char* href = attrLocal(atts, "href");
       if (href != nullptr && parLinkCount_ < kMaxLinksPerPar) {
@@ -822,7 +825,7 @@ class LayoutEngine : public XmlHandler {
     } else if (strcmp(local, "img") == 0 || strcmp(local, "image") == 0) {
       const char* src = attrLocal(atts, "src");
       if (src == nullptr) src = attrLocal(atts, "href");  // SVG xlink:href
-      if (src != nullptr && !stack_[stackTop_].displayNone) {
+      if (src != nullptr) {
         flushParagraph();
         placeImage(src);
       }
@@ -853,7 +856,9 @@ class LayoutEngine : public XmlHandler {
     }
     if (depth_ > 0) --depth_;
     if (!inBody_ || suppress_ > 0) return;
+    const bool hidden = stack_[stackTop_].displayNone;
     popState();
+    if (hidden) return;
     if (strcmp(local, "a") == 0 && currentLink_ != 0) {
       currentLink_ = 0;
       noteStyleChange();

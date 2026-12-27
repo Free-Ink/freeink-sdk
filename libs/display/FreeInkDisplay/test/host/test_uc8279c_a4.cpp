@@ -11,7 +11,7 @@
 namespace freeink {
 extern unsigned vcomRecords, sampleIndex, failAt, saves;
 extern bool saveOk;
-}
+}  // namespace freeink
 #include "esp_heap_caps.h"
 
 int main(int argc, char** argv) {
@@ -594,6 +594,171 @@ int main(int argc, char** argv) {
   assert(driver.calibrateVcom(bus) == 0x44);
   assert(sampleIndex == 3 && saves == 2 && bus.vcom == 0x44);
   {
+    Uc8279cA4Driver reader;
+    EpdBus panel;
+    reader.begin(panel);
+    reader.enableDirectGray();
+    std::vector<uint8_t> base(bytes, 255), edge(bytes, 0), zero(bytes, 0);
+    reader.display(panel, base.data(), nullptr, RefreshMode::Full, false);
+    reader.setReaderRefresh(true);
+    reader.display(panel, base.data(), nullptr, RefreshMode::Fast, false);
+    assert(panel.lut20s.back()[1] == 62);
+    reader.display(panel, base.data(), nullptr, RefreshMode::Fast, false);
+    assert(panel.lut20s.back()[1] == 12 && panel.lut22[1] == 0x8c && panel.lut23[1] == 0x4c);
+
+    auto paint = [&](RefreshMode mode = RefreshMode::Fast) {
+      reader.beginGrayscale(panel, base.data(), GrayscaleMode::Overlay, mode, false);
+      reader.copyGrayscaleLsb(panel, zero.data());
+      reader.copyGrayscaleMsb(panel, edge.data());
+      reader.displayGray(panel, base.data(), false, nullptr, false);
+      reader.cleanupGrayscaleBuffers(panel, base.data());
+    };
+    auto predict = [&]() {
+      auto* planes = reader.nextGrayPage(bytes);
+      assert(planes);
+      std::copy(base.begin(), base.end(), planes);
+      std::fill_n(planes + bytes, bytes, 0);
+      std::copy(edge.begin(), edge.end(), planes + 2 * bytes);
+      const auto count = panel.refreshes;
+      reader.controllerIdle(panel);
+      assert(panel.refreshes == count && "upload must not move pigment");
+      panel.commands.clear();
+    };
+    // The six normal page buffers still render when the optional history fails.
+    failOnAllocation = 6;
+    paint();
+    assert(!failOnAllocation && reader.canUpdateGrayscaleWindow() && !reader.nextGrayPage(bytes));
+    paint();
+    assert(!reader.nextGrayPage(bytes - 1));
+    base[0] = 0x7f;
+    edge[0] = 0x40;
+    predict();
+    fakeMillis() += 550;
+    reader.controllerIdle(panel);
+    paint();
+    assert(std::count(panel.commands.begin(), panel.commands.end(), 0x10) == 0);
+    assert(panel.oldAtRefresh[551 * 96] == 0x80 && panel.newAtRefresh[551 * 96] == 0x40);
+    assert(panel.lut22[1] == 0x52 && panel.lut23[1] == 0x43 && panel.lut23[2] == 15);
+    reader.controllerIdle(panel);
+    assert(panel.lut20s.back()[1] == 6 && panel.lut24[1] == 0x86);
+
+    predict();
+    edge[0] = 0;
+    paint();
+    assert(std::count(panel.commands.begin(), panel.commands.end(), 0x10) == 1);
+    assert(panel.lut20s.back()[1] != 18);
+    base[0] = 0xff;
+    predict();
+    paint();
+    assert(!reader.canUpdateGrayscaleWindow() && "a window must not strand a partial erase");
+    const auto midTurn = panel.refreshes;
+    base[1] = 0xfe;
+    paint();
+    assert(panel.refreshes == midTurn + 1);
+    reader.controllerIdle(panel);
+    assert(panel.oldAtRefresh[551 * 96] == 0x80 && panel.newAtRefresh[551 * 96] == 0x80);
+    predict();
+    const auto beforeCleanup = panel.refreshes;
+    paint(RefreshMode::Half);
+    assert(panel.refreshes == beforeCleanup + 3);
+    predict();
+    panel.result = EpdBus::WaitResult::Stuck;
+    paint();
+    assert(!reader.canUpdateGrayscaleWindow() && !reader.nextGrayPage(bytes));
+    panel.result = EpdBus::WaitResult::Complete;
+    paint();
+    assert(reader.canUpdateGrayscaleWindow());
+    predict();
+    base[1] ^= 1;
+    paint();
+    assert(std::count(panel.commands.begin(), panel.commands.end(), 0x10) == 1 && "a changed base must miss");
+    predict();
+    reader.setOverlayFullTone(true);
+    edge[0] = 1;
+    const auto beforeImage = panel.refreshes;
+    paint();
+    assert(panel.refreshes == beforeImage + 2 && !reader.nextGrayPage(bytes));
+  }
+  {
+    // An unannounced overlay goes straight to Gray3, with no intervening B/W base.
+    const auto overlay = [&] {
+      driver.copyGrayscaleLsb(bus, lsbMask.data());
+      driver.copyGrayscaleMsb(bus, msbMask.data());
+      driver.displayGray(bus, page.data(), false, nullptr, false);
+    };
+    const auto expectReset = [&] {
+      const auto resets = resetPulses, settings = bus.panelSettings, ons = bus.powerOns;
+      overlay();
+      assert(resetPulses == resets + 1 && bus.panelSettings == settings + 1 && bus.powerOns == ons + 1);
+    };
+    expectReset();  // VCOM calibration
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    driver.refreshVcom(bus);
+    expectReset();  // automatic VCOM measurement
+
+    driver.begin(bus);
+    const auto resets = resetPulses, before = bus.refreshes;
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(resetPulses == resets && bus.refreshes == before + 3 && "wake: inverse, B/W, then Gray3");
+
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    assert(resetPulses == resets + 1 && "Gray3 to B/W must still reset after reuse");
+    bus.commands.clear();
+    overlay();
+    const std::vector<uint8_t> shade = {0x10, 0x13, 0x50, 0x20, 0x21, 0x22, 0x23, 0x24, 0x12};
+    assert(resetPulses == resets + 1 && bus.commands == shade && bus.interval == 0x00);
+    assert(bus.oldAtRefresh.size() == 600 * 96 && bus.newAtRefresh.size() == 600 * 96);
+    assert(bus.oldAtRefresh[physical0] == 0x60 && bus.newAtRefresh[physical0] == 0x10);
+    for (const auto* record : {&bus.lut20s.back(), &bus.lut21, &bus.lut22, &bus.lut23, &bus.lut24})
+      assert(record->size() == 49);
+
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    driver.deepSleep(bus);
+    driver.begin(bus);
+    expectReset();  // powered, no completed B/W
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    expectReset();
+
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    driver.beginGrayscale(bus, page.data(), GrayscaleMode::Direct, RefreshMode::Full, false);
+    const auto beforeImage = resetPulses;
+    driver.displayGray(bus, page.data(), false, nullptr, true);
+    assert(resetPulses == beforeImage + 1 && "entering FourGray must reset");
+    expectReset();  // FourGray to Gray3
+
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    driver.display(bus, bw.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.interval == 0xd7);
+    const auto afterFast = resetPulses;
+    overlay();
+    assert(resetPulses == afterFast && "a completed full-frame FAST paint also qualifies");
+
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    driver.displayWindow(bus, bw.data(), nullptr, 0, 0, 8, 1, false);
+    expectReset();  // a window is not a new full-page base
+
+    for (const auto failure : {EpdBus::WaitResult::Missing, EpdBus::WaitResult::Stuck}) {
+      driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+      bus.result = failure;
+      driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+      bus.result = EpdBus::WaitResult::Complete;
+      expectReset();  // a previous success cannot mask a failed target
+    }
+    driver.begin(bus);
+    bus.stuckRefresh = bus.refreshes + 1;
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    expectReset();  // a successful target cannot mask a failed inverse
+
+    driver.deepSleep(bus);  // isolate the next power-on from power-off
+    bus.result = EpdBus::WaitResult::Missing;
+    driver.begin(bus);
+    bus.result = EpdBus::WaitResult::Complete;
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    expectReset();  // unconfirmed power-on
+  }
+  {
     // Non-blocking early power-on overlaps rail ramp-up with page composition.
     gray3Page(page.data(), RefreshMode::Fast);
     fakeMillis() += 500;
@@ -603,9 +768,9 @@ int main(int argc, char** argv) {
     driver.preparePowerOn(bus);  // idempotent while settling
     assert(bus.powerOns == ons + 1 && bus.busyWaits == waits &&
            "preparePowerOn must send CMD_POWER_ON once without blocking");
-    fakeMillis() += 600;
+    fakeMillis() += 100;
     driver.controllerIdle(bus);
-    assert(bus.powerOffs == offs && "controllerIdle must not power off a settling power-on");
+    assert(bus.powerOffs == offs && "idle must hold a prepared power-on for the usual 500 ms");
     // Composition exceeded the 60 ms power-on window and BUSY is idle: no wait needed.
     const auto before = bus.refreshes;
     gray3Page(page.data(), RefreshMode::Fast);
@@ -634,8 +799,37 @@ int main(int argc, char** argv) {
     fakeMillis() += 60;
     driver.displayGray(bus, page.data(), false, nullptr, false);
     assert(bus.powerOns == ons3 + 1 && bus.busyWaits == waits3 + 1);
+
+    // A page that is never drawn does not leave the panel powered.
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    const auto off4 = bus.powerOffs;
+    driver.preparePowerOn(bus);
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    assert(bus.powerOffs == off4 + 1 && "an unused prepared power-on must time out");
+
+    // An unwatched power-on is not a confirmed one: Gray3 after B/W resets.
+    driver.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    driver.preparePowerOn(bus);
+    const auto resets4 = resetPulses;
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(resetPulses > resets4);
+
+    // Deep sleep straight after it settles, then powers off.
+    fakeMillis() += 500;
+    driver.controllerIdle(bus);
+    driver.preparePowerOn(bus);
+    bus.busyPolls = 1;
+    const auto waits4 = bus.busyWaits, offs4 = bus.powerOffs;
+    driver.deepSleep(bus);
+    assert(bus.busyWaits == waits4 + 2 && bus.powerOffs == offs4 + 1);
+    driver.begin(bus);
   }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
-               "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM refresh, Gray3 codes against "
+               "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM "
+               "refresh, Gray3 codes against "
                "a reference\n";
 }

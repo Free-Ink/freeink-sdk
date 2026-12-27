@@ -180,6 +180,7 @@ bool writeReg16(uint8_t addr, uint8_t reg, uint16_t val) {
 // writes, exit with reinit, seal. The X3's gauge ignores keys sent back to back,
 // so they go 1.5 s apart.
 constexpr uint8_t BQ27220_CONTROL = 0x00;
+constexpr uint8_t BQ27220_REMAINING_CAPACITY = 0x10;
 constexpr uint8_t BQ27220_FULL_CHARGE_CAPACITY = 0x12;
 constexpr uint8_t BQ27220_OPERATION_STATUS = 0x3A;  // CFGUPDATE bit 10, SEC[1:0] bits 2:1
 constexpr uint8_t BQ27220_DESIGN_CAPACITY = 0x3C;
@@ -903,6 +904,23 @@ bool BatteryMonitor::loadDesignCapacity() {
   if (g.gaugeType == BoardConfig::GaugeType::Bq27220 && g.designCapacityMah != 0) {
     return bq27220LoadStep(g.gaugeAddr, g.designCapacityMah, millis());
   }
+#endif
+  return false;
+}
+
+bool BatteryMonitor::readCapacity(GaugeCapacity& out) {
+#if FREEINK_BATTERY_I2C_GAUGE
+  const auto& g = BoardConfig::ACTIVE.batteryGauge;
+  GaugeCapacity read;
+  if (g.gaugeType == BoardConfig::GaugeType::Bq27220 &&
+      readReg16(g.gaugeAddr, BQ27220_REMAINING_CAPACITY, read.remainingMah) &&
+      readReg16(g.gaugeAddr, BQ27220_FULL_CHARGE_CAPACITY, read.fullChargeMah) &&
+      readReg16(g.gaugeAddr, BQ27220_DESIGN_CAPACITY, read.designMah)) {
+    out = read;
+    return true;
+  }
+#else
+  (void)out;
 #endif
   return false;
 }

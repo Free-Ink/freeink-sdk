@@ -28,6 +28,7 @@ constexpr uint8_t TPS_UPSEQ1 = 0x0A;
 constexpr uint8_t TPS_PG = 0x0F;
 constexpr uint8_t TPS_REVID = 0x10;
 constexpr uint8_t TPS_ENABLE_ALL_RAILS = 0x3F;
+constexpr uint8_t TPS_ENABLE_VCOM = 0x10;
 constexpr uint8_t TPS_PG_ALL_GOOD = 0xFA;
 // Power-up order and delays used by the vendor firmware.
 constexpr uint8_t TPS_UPSEQ0_VALUE = 0xE4;
@@ -54,7 +55,7 @@ constexpr gpio_num_t BUS_PINS[] = {PIN_DATA[0], PIN_DATA[1], PIN_DATA[2], PIN_DA
 bool expanderOk = false;
 bool tpsOk = false;
 int vcomMv = DEFAULT_VCOM_MV;
-// Requested TPS65185 control lines; written by boardSetCtrl().
+// Requested TPS65185 control lines; written by writeTpsLines().
 bool tpsWakeup = false;
 bool tpsPwrup = false;
 bool tpsVcomCtrl = false;
@@ -79,15 +80,16 @@ bool tpsRead(uint8_t reg, uint8_t& value) {
 
 // EPDiy calls set_ctrl around every frame; setOutputs() skips unchanged lines.
 // Retried because a lost write while powering down would leave VCOM on the glass.
-void writeTpsLines() {
-  if (!expanderOk) return;
+bool writeTpsLines() {
+  if (!expanderOk) return false;
   const uint16_t value = (tpsWakeup ? 1u << PIN_TPS_WAKEUP : 0) | (tpsPwrup ? 1u << PIN_TPS_PWRUP : 0) |
                          (tpsVcomCtrl ? 1u << PIN_TPS_VCOM_CTRL : 0);
   for (int attempt = 0; attempt < 3; ++attempt) {
-    if (setOutputs(TPS_LINES, value)) return;
+    if (setOutputs(TPS_LINES, value)) return true;
     delay(2);
   }
   ESP_LOGE(TAG, "TPS65185 control lines not written");
+  return false;
 }
 
 bool waitPowerGoodPin(uint32_t timeoutMs) {
@@ -311,6 +313,26 @@ void vcomKickbackStop() {
 }
 
 bool panelPowerGood() { return tpsOk; }
+
+bool setVcomActive(bool on) {
+  // No TPS65185 VCOM settling time is published; 2 ms drew clean frames here.
+  constexpr uint32_t kVcomSettleUs = 2000;
+  if (!tpsOk) return false;
+  if (tpsVcomCtrl == on) return true;
+  // The datasheet does not say whether ENABLE's VCOM_EN bit keeps VCOM on
+  // with VCOM_CTRL low, so both are switched.
+  if (on) {
+    // The rails can drop during the hold (undervoltage, fault).
+    uint16_t inputs = 0;
+    if (!readInputs(inputs) || !(inputs & (1u << PIN_TPS_PWR_GOOD))) return false;
+    if (!tpsWrite(TPS_ENABLE, TPS_ENABLE_ALL_RAILS)) return false;
+  }
+  tpsVcomCtrl = on;
+  if (!writeTpsLines()) return false;
+  if (!on) return tpsWrite(TPS_ENABLE, static_cast<uint8_t>(TPS_ENABLE_ALL_RAILS & ~TPS_ENABLE_VCOM));
+  esp_rom_delay_us(kVcomSettleUs);
+  return true;
+}
 
 }  // namespace metalioplus
 }  // namespace freeink

@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -253,6 +254,35 @@ class GfxRendererTarget final : public DrawTarget {
     return false;
   }
 
+  // GfxRenderer::wrappedText() breaks at spaces only and would draw '\n' as a
+  // missing glyph, so wrap each paragraph by itself. Same rules as layoutText():
+  // blank lines are kept, and an ellipsis marks text past the last line.
+  std::vector<std::string> wrappedParagraphs(const int fontId, const char* text, const int width,
+                                             const size_t maxLines, const EpdFontFamily::Style epdStyle) const {
+    std::vector<std::string> lines;
+    while (*text != '\0' && lines.size() < maxLines) {
+      const std::string paragraph(text, strcspn(text, "\n"));
+      text += paragraph.size();
+      if (*text == '\n') ++text;
+      if (paragraph.empty()) {
+        lines.emplace_back();
+        continue;
+      }
+      for (auto& line : renderer.wrappedText(fontId, paragraph.c_str(), width,
+                                             static_cast<int>(maxLines - lines.size()), epdStyle)) {
+        lines.push_back(std::move(line));
+      }
+    }
+    if (*text != '\0' && !lines.empty()) {
+      static constexpr char ELLIPSIS[] = "\xE2\x80\xA6";
+      std::string& last = lines.back();
+      if (last.size() < 3 || last.compare(last.size() - 3, 3, ELLIPSIS) != 0) {
+        last = renderer.truncatedText(fontId, (last + ELLIPSIS).c_str(), width, epdStyle);
+      }
+    }
+    return lines;
+  }
+
   void text(const Rect rect, const char* text, const TextStyle style) override {
     if (!text || rect.empty()) return;
     const int fontId = gfxFont(style.font);
@@ -337,18 +367,21 @@ class GfxRendererTarget final : public DrawTarget {
     // re-measures made every wrapped-capable label pay for wrapping it never
     // needed). Matters on e-paper list screens that rebuild every row per
     // repaint.
-    if (renderer.getTextWidth(fontId, text, epdStyle) <= rect.width) {
+    const bool hardBreaks = strchr(text, '\n') != nullptr;
+    if (!hardBreaks && renderer.getTextWidth(fontId, text, epdStyle) <= rect.width) {
       drawAligned(text, rect.y + std::max(0, (rect.height - lh) / 2));
       return;
     }
 
-    if (maxLines == 1) {
+    if (!hardBreaks && maxLines == 1) {
       const std::string textLine = renderer.truncatedText(fontId, text, rect.width, epdStyle);
       drawAligned(textLine.c_str(), rect.y + std::max(0, (rect.height - lh) / 2));
       return;
     }
 
-    const std::vector<std::string> lines = renderer.wrappedText(fontId, text, rect.width, maxLines, epdStyle);
+    const std::vector<std::string> lines = hardBreaks
+                                               ? wrappedParagraphs(fontId, text, rect.width, maxLines, epdStyle)
+                                               : renderer.wrappedText(fontId, text, rect.width, maxLines, epdStyle);
     const int blockH = static_cast<int>(lines.size()) * lh;
     int y = rect.y + std::max(0, (rect.height - blockH) / 2);
     for (const auto& textLine : lines) {

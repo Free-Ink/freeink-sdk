@@ -352,6 +352,7 @@ class PanelDriver {
   // waveform need it.
   virtual void runMaintenance(EpdBus& bus) { (void)bus; }
   virtual bool hasPendingMaintenance() const { return false; }
+  virtual bool needsControllerIdle() const { return false; }
   // Called by the single controller-work consumer only after both foreground
   // and maintenance queues are empty. Panels which keep their analog/clock
   // domains alive across adjacent waveforms can shut them down here.

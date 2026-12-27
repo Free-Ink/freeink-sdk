@@ -181,19 +181,19 @@ void testDisconnectIsNotUndoneByAutoReconnect() {
   // An explicit connect works and re-arms auto-reconnect.
   CHECK(fakeble::connectTo(kRemote));
   fakeble::peerDisconnect();
+  CHECK(!host().isConnected());
   fakeble::advanceMillis(5000);
   host().poll();
-  CHECK(host().isConnecting());
-  CHECK(waitConnected());
+  CHECK(waitConnected());  // not isConnecting() first: the attempt may be over already
 
   // Bluetooth off and on again also re-arms it.
   host().disconnect();
   host().end();
   CHECK(fakeble::beginHost());
+  CHECK(!host().isConnected());
   fakeble::advanceMillis(5000);
   host().poll();
-  CHECK(host().isConnecting());
-  CHECK(waitConnected());
+  CHECK(waitConnected());  // not isConnecting() first: the attempt may be over already
 }
 
 // Remotes that stream a held key send the same keyboard report again while the
@@ -483,11 +483,12 @@ void testSecondEndDuringTeardownReportsStillStopping() {
 // Whichever sees true must see the stack fully down; the teardown never overlaps.
 void testTwoTasksRetryingEndNeverOverlap() {
   constexpr int kRounds = 25;
-  constexpr int kMaxTries = 20000;
+  // By the clock: a number of tries can be over before this thread gets to finishDisconnect().
+  constexpr auto kGiveUpAfter = std::chrono::seconds(10);
   int tornStops = 0;
   int stuck = 0;
   size_t overlap = 0;
-  for (int round = 0; round < kRounds; ++round) {
+  for (int round = 0; round < kRounds && stuck == 0; ++round) {
     fakeble::resetWorld();
     serveRemote(kKeyboardMap, sizeof kKeyboardMap);
     CHECK(fakeble::beginHost());
@@ -498,7 +499,8 @@ void testTwoTasksRetryingEndNeverOverlap() {
     std::atomic<int> torn{0};
     std::atomic<int> gaveUp{0};
     auto retry = [&] {
-      for (int tries = 0; tries < kMaxTries; ++tries) {
+      const auto giveUpAt = std::chrono::steady_clock::now() + kGiveUpAfter;
+      while (std::chrono::steady_clock::now() < giveUpAt) {
         if (host().end(0)) {
           if (NimBLEDevice::isInitialized() || fakeble::clientExists() || host().isStopping()) ++torn;
           return;

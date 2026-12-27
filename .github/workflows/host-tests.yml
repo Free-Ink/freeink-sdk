@@ -1,0 +1,64 @@
+name: host-tests
+
+# Every host suite under libs/*/*/test/host and the public-header build matrix, through tools/test/run.py; then
+# the matrix again with clang and libc++. See docs/testing.md.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: host-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+      CCACHE_MAXSIZE: 1G
+    steps:
+      # No submodules: no runner builds epdiy, and the icon set must never be fetched.
+      - uses: actions/checkout@v6
+
+      - name: Install what the suites need
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            ccache zip libexpat1-dev libjpeg-turbo-progs imagemagick python3-pil python3-fonttools clang libc++-dev libc++abi-dev
+
+      # The compile cache and the last run's suite times (run.py starts the longest suites first).
+      - uses: actions/cache@v5
+        with:
+          path: |
+            .cache/ccache
+            .cache/host-tests/durations.json
+          key: host-tests-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: host-tests-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Every runner listed
+        run: python3 tools/test/run.py --check
+
+      - name: Host suites
+        run: python3 tools/test/run.py --require-all --jobs "$(nproc)"
+
+      # libc++ includes less from one standard header in another than libstdc++ does, so a public header
+      # that leans on libstdc++'s extras fails here and not under GCC.
+      - name: Public headers with clang and libc++
+        run: python3 tools/test/build_matrix.py --cxx clang++ --stdlib libc++ --jobs "$(nproc)"
+
+      - name: Compile cache statistics
+        if: always()
+        run: ccache --show-stats
+
+      - name: Suite logs
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: host-test-logs
+          path: .cache/host-tests/logs/

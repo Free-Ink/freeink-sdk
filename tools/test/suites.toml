@@ -1,0 +1,271 @@
+# The host test suites tools/test/run.py runs. See docs/testing.md.
+#
+# id      the suite's name: "<Library>" for a run.sh or run.py, "<Library>:<rest of run_<rest>>" otherwise.
+#         `run.py <name>` selects a suite by id, by library or by area (the folder under libs/).
+# cmd     the runner, from the SDK root. "python" is the Python that runs run.py; "sh" is a POSIX shell.
+# expect  text the output must contain. A runner that exits 0 without it is an ERROR: it tested nothing.
+# needs   what the runner needs and run.py checks before starting it: a program on PATH ("zip"), a Python
+#         module ("py:PIL") or an environment variable ("env:NAME").
+#         A suite missing one is SKIPPED and never started; `note` says why, where that is not obvious.
+# watches files that select the suite for --changed-since besides its own library (fnmatch: * spans folders).
+#
+# A new runner (libs/*/*/test/host/run*.sh or run*.py) needs an entry here: `run.py --check` fails without one.
+
+[settings]
+budget_seconds = 300        # the whole run, wall time: the PR check's limit
+suite_budget_seconds = 60   # one suite: a suite over this is reported as slow
+timeout_seconds = 600       # one suite: killed and reported as an ERROR after this
+# Skips that --require-all accepts. The record-reservation harness needs a consumer's patched wolfSSL source.
+ci_allowed_skips = ["SecureNet:record-reservation"]
+
+# --- assets ---
+
+[[suite]]
+id = "ProgressiveJpeg"
+cmd = ["python", "libs/assets/ProgressiveJpeg/test/host/run.py"]
+expect = "ProgressiveJpeg: decodes match djpeg luma"
+needs = ["cjpeg", "djpeg", "py:PIL"]
+
+# --- book ---
+
+[[suite]]
+id = "ContentProtection"
+cmd = ["sh", "libs/book/ContentProtection/test/host/run.sh"]
+expect = "test_manifest_reserve: all assertions passed"
+
+[[suite]]
+id = "FreeInkBook"
+cmd = ["sh", "libs/book/FreeInkBook/test/host/run.sh"]
+expect = "checks, 0 failed"
+needs = ["zip", "python3"]
+
+# --- display ---
+
+[[suite]]
+id = "FreeInkDisplay:bus"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_bus.py"]
+expect = "PASS: production bus command/refresh waits"
+
+[[suite]]
+id = "FreeInkDisplay:e1001"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_e1001.py"]
+expect = "E1001 UC8179: full, windowed fast, waveform switch and deep sleep passed"
+
+[[suite]]
+id = "FreeInkDisplay:epdiy-policy"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_epdiy_policy.py"]
+expect = "EPDiy refresh policy: DU small changes"
+
+[[suite]]
+id = "FreeInkDisplay:epdiy-sleep"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_epdiy_sleep.py"]
+expect = "Sleep redraws every pixel with full GC16"
+
+[[suite]]
+id = "FreeInkDisplay:picco"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_picco.py"]
+expect = "Sticky SSD1677: one-pass text AA passed"
+
+[[suite]]
+id = "FreeInkDisplay:pro"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_pro.py"]
+expect = "facade controller identity and unselected state passed"
+
+[[suite]]
+id = "FreeInkDisplay:text-aa"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_text_aa.py"]
+expect = "Text AA: scalar parity across 400 pages"
+
+[[suite]]
+id = "FreeInkDisplay:uc8253-murphy"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_uc8253_murphy.py"]
+expect = "PASS: UC8253 Murphy"
+
+[[suite]]
+id = "FreeInkDisplay:uc8253-power"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_uc8253_power.py"]
+expect = "PASS: UC8253"
+
+[[suite]]
+id = "FreeInkDisplay:uc8279"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_uc8279.py"]
+expect = "PASS: UC8279 overlay/absolute LUT mapping"
+
+[[suite]]
+id = "FreeInkDisplay:uc8279c-a4"
+cmd = ["python", "libs/display/FreeInkDisplay/test/host/run_uc8279c_a4.py"]
+expect = "PASS: A4 FAST cadence"
+
+# --- font ---
+
+[[suite]]
+id = "FreeInkFont"
+cmd = ["sh", "libs/font/FreeInkFont/test/host/run.sh"]
+expect = "FtFont RenderOptions host test: OK"
+
+[[suite]]
+id = "FreeInkFont:gpos"
+cmd = ["sh", "libs/font/FreeInkFont/test/host/run_gpos.sh"]
+expect = "FtFont GPOS kerning host test: OK"
+
+[[suite]]
+id = "FreeInkFont:ligature"
+cmd = ["sh", "libs/font/FreeInkFont/test/host/run_ligature.sh"]
+expect = "FtFont ligature host test: OK"
+
+[[suite]]
+id = "FreeInkNoto"
+cmd = ["sh", "libs/font/FreeInkNoto/test/host/run.sh"]
+expect = "FreeInkNoto host test: OK"
+
+[[suite]]
+id = "FreeInkType"
+cmd = ["sh", "libs/font/FreeInkType/test/host/run.sh"]
+expect = "FreeInkType host test: OK"
+needs = ["py:fontTools"]
+
+# --- hardware ---
+
+[[suite]]
+id = "AudioManager:metalio"
+cmd = ["sh", "libs/hardware/AudioManager/test/host/run_metalio.sh"]
+expect = "Metalio public playback/capture, partial I/O, rate rejection and stop tests passed"
+
+[[suite]]
+id = "BatteryMonitor"
+cmd = ["sh", "libs/hardware/BatteryMonitor/test/host/run.sh"]
+expect = "estimator checks, 0 failures"
+
+[[suite]]
+id = "BoardConfig:papermono-boot"
+cmd = ["python", "libs/hardware/BoardConfig/test/host/run_papermono_boot.py"]
+expect = "Paper Mono bring-up touch-never-verifies PASS"
+
+[[suite]]
+id = "BoardConfig:serial"
+cmd = ["python", "libs/hardware/BoardConfig/test/host/run_serial.py"]
+expect = "simulator: passed"
+
+[[suite]]
+id = "FrontlightManager"
+cmd = ["sh", "libs/hardware/FrontlightManager/test/host/run.sh"]
+expect = "Picco frontlight: first on, wake timing"
+
+[[suite]]
+id = "HapticManager"
+cmd = ["sh", "libs/hardware/HapticManager/test/host/run.sh"]
+expect = "Disabled haptic backend passed without timer or PWM dependencies"
+
+[[suite]]
+id = "Imu"
+cmd = ["sh", "libs/hardware/Imu/test/host/run.sh"]
+expect = "gyro regressions passed"
+
+[[suite]]
+id = "InputManager"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run.sh"]
+expect = "OnePage front keys agree in raw and debounced input"
+
+[[suite]]
+id = "InputManager:buffered-touch"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run_buffered_touch.sh"]
+expect = "Buffered touch: delayed taps, ordering"
+
+[[suite]]
+id = "InputManager:eego"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run_eego.sh"]
+expect = "A4 firmware bytes, batching, failure handling"
+
+[[suite]]
+id = "InputManager:gt911-int-wake"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run_gt911_int_wake.sh"]
+expect = "GT911 INT wake (FREEINK_GT911_INT_WAKE=1) passed"
+
+[[suite]]
+id = "InputManager:metalio"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run_metalio.sh"]
+expect = "Metalio profile, expander boot/retry"
+
+[[suite]]
+id = "InputManager:metalioplus-touch"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run_metalioplus_touch.sh"]
+expect = "Metalio Plus IRQ recovery"
+
+[[suite]]
+id = "InputManager:papermono"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run_papermono.sh"]
+expect = "Paper Mono PMIC click duration and two-button Power chords passed"
+
+[[suite]]
+id = "InputManager:picco"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run_picco.sh"]
+expect = "Picco toggle switch passed"
+
+[[suite]]
+id = "InputManager:picco-touch"
+cmd = ["sh", "libs/hardware/InputManager/test/host/run_picco_touch.sh"]
+expect = "Picco TMA525C touch and power-on initialization passed"
+
+[[suite]]
+id = "Rtc"
+cmd = ["python", "libs/hardware/Rtc/test/host/run.py"]
+expect = "RTC and PMIC tests PASS"
+
+[[suite]]
+id = "SDCardManager"
+cmd = ["sh", "libs/hardware/SDCardManager/test/host/run.sh"]
+expect = "PASS: interrupted saves at every mutation"
+
+[[suite]]
+id = "UsbMassStorage"
+cmd = ["sh", "libs/hardware/UsbMassStorage/test/host/run.sh"]
+expect = "PASS: batched checked writes"
+
+# --- network ---
+
+[[suite]]
+id = "BleKeyboardHost"
+cmd = ["sh", "libs/network/BleKeyboardHost/test/host/run.sh"]
+expect = "checks, 0 failed"
+
+[[suite]]
+id = "CatalogList"
+cmd = ["sh", "libs/network/CatalogList/test/host/run.sh"]
+expect = "json list ok"
+
+[[suite]]
+id = "JsonSax"
+cmd = ["sh", "libs/network/JsonSax/test/host/run.sh"]
+expect = "JSON bounded-prefix and default overflow tests passed"
+
+[[suite]]
+id = "Opds"
+cmd = ["sh", "libs/network/Opds/test/host/run.sh"]
+expect = "entriesFitting tests passed"
+
+[[suite]]
+id = "SecureNet"
+cmd = ["sh", "libs/network/SecureNet/test/host/run.sh"]
+expect = "bounded response headers, deadlines, redirects and origin auth ok"
+
+[[suite]]
+id = "SecureNet:record-reservation"
+cmd = ["python", "libs/network/SecureNet/test/host/test_record_reservation.py"]
+expect = "record reservation: baseline="
+needs = ["env:WOLFSSL_INTERNAL_SOURCE"]
+note = "set it to a consumer's patched wolfSSL internal.c (docs/testing.md)"
+
+# --- ui ---
+
+[[suite]]
+id = "FreeInkUI"
+cmd = ["sh", "libs/ui/FreeInkUI/test/host/run.sh"]
+expect = "checks, 0 failed"
+
+# --- tools ---
+
+[[suite]]
+id = "tools:build-matrix"
+cmd = ["python", "tools/test/build_matrix.py"]
+expect = "build matrix: all"
+watches = ["libs/*/include/*", "platformio.sample.ini"]

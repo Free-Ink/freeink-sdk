@@ -4,6 +4,64 @@ Run these commands from the repository root. Host tests use production code
 with desktop adapters or hardware stubs; they do not require a device or PlatformIO.
 You need a C/C++ compiler with C++17 support, Python 3, and a POSIX shell.
 
+## Running the suites
+
+```sh
+python3 tools/test/run.py                             # every suite, in parallel
+python3 tools/test/run.py --changed-since origin/main # the suites your change can affect
+python3 tools/test/run.py FreeInkDisplay font         # by suite id, library or area
+python3 tools/test/run.py --list                      # the suites, their needs, the libraries they build
+```
+
+`tools/test/run.py` (Python 3.11 or newer) runs the runners that `tools/test/suites.toml` lists, several at
+once, each in its own `TMPDIR`. A suite ends in one of four states:
+
+- **PASS**
+- **FAIL**: the runner exited non-zero.
+- **ERROR**: it timed out, or exited 0 without the success line the manifest gives it, so it tested nothing.
+- **SKIP**: a program, Python module or environment variable in its `needs` is missing. It was not started.
+
+Logs go to `.cache/host-tests/logs/`. Where ccache is installed, every runner's compiler goes through it.
+
+`--changed-since REF` picks a suite when the change, committed since `REF` or in the working tree, touches
+its library, a library its runner names (see `--list`), or a file its `watches` patterns match. A change to
+`tools/test/` picks every suite.
+
+CI (`.github/workflows/host-tests.yml`) runs every suite on Ubuntu, on every pull request and push to `main`,
+with `--require-all`: a skip fails the run unless `ci_allowed_skips` lists it. A run over 5 minutes, or a
+suite over one, gives a warning (the limits are in `suites.toml`).
+
+A new runner (`libs/<area>/<Library>/test/host/run*.sh` or `run*.py`) needs an entry in `suites.toml` with
+a line it prints on success. `run.py --check`, the first CI step, fails without one.
+
+## Public headers: the build matrix
+
+```sh
+python3 tools/test/build_matrix.py                                  # every check, with c++
+python3 tools/test/build_matrix.py device cap                       # some kinds
+python3 tools/test/build_matrix.py --cxx clang++ --stdlib libc++    # as CI's second pass
+python3 tools/test/build_matrix.py --list                           # the compiles, without running them
+```
+
+`tools/test/build_matrix.py` compiles the public headers (`libs/*/*/include/**`) with `-fsyntax-only
+-Wall -Wextra -Werror` in the configurations a consumer can pick:
+
+- **alone**: each header as the only include of a file, for the X4. A header that uses a class from a header
+  it does not include fails here.
+- **device**: all headers together, once per `FREEINK_DEVICE_*` flag `BoardConfig.h` knows.
+- **env**: the configuration-dependent headers with the `-D` flags of each env in `platformio.sample.ini`.
+- **cap**: the configuration-dependent headers for the X4 and the X4 Pro, with each `FREEINK_CAP_*` forced
+  away from that device's default.
+
+The framework comes from declaration stubs in `tools/test/stubs/`, with the signatures of arduino-esp32 3.3,
+ESP-IDF 5.5 and SdFat 2.3. A header that starts using a framework call the stubs do not declare fails until
+you add the declaration, copied from the framework's own header. Three lists in the script name the headers
+it treats differently, each with its reason: `EXCLUDED`, `DEVICE_ONLY` and `ALONE_ONLY`.
+
+It cannot see link errors, and it does not compile the driver sources under `src/`.
+
+It runs as the `tools:build-matrix` suite. CI runs it again with clang and libc++.
+
 ## Serial transport
 
 ```sh

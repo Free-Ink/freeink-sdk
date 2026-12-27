@@ -544,6 +544,7 @@ class InputManager {
   bool touchWakeIrqUsable = false;       // INT held in a level mode (touchWakeIrqPin)
 #if FREEINK_TOUCH_TMA525C
   uint8_t piccoMaxContacts = 1;  // GET_SYSINFO-confirmed panel capability
+  bool piccoUseFt6336 = false;   // BOOX Picco FT6336U revision (I2C 0x2E)
 #if FREEINK_DEVICE_PICCO
   bool piccoRefining = false;
   uint16_t piccoDownTick = 0;

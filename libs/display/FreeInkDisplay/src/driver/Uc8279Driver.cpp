@@ -289,12 +289,7 @@ void Uc8279Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const 
                           0x01};
   bus.cmd(CMD_PARTIAL_IN);
   bus.cmdData(CMD_PARTIAL_WINDOW, win, 9);
-  bus.cmd(ramCmd);
-  auto txn = bus.beginTxn();
-  for (int r = static_cast<int>(numRows) - 1; r >= 0; r--) {
-    txn.writeBytes(rows + static_cast<uint32_t>(r) * _wb, _wb);
-  }
-  txn.end();
+  bus.sendPlaneFlipped(ramCmd, rows, numRows, _wb);
   bus.cmd(CMD_PARTIAL_OUT);
   if (plane == GrayPlane::Lsb) {
     _lsbValid = true;

@@ -43,7 +43,8 @@ int main() {
     fakeSd::openWriters = 0;  // Reboot releases the interrupted process's handles.
     assert(card.recoverWrittenFile("/state"));
     const auto recovered = card.readFile("/state");
-    assert(recovered == (cut == operations ? "replacement" : "previous"));
+    // From the rename of the synced temporary onward, the new file is complete and must win.
+    assert(recovered == (cut >= operations - 1 ? "replacement" : "previous"));
     assert(fakeSd::files.at("/unrelated") == "untouched");
     assert(card.writeFile("/state", "retry"));
     assert(card.readFile("/state") == "retry");
@@ -75,6 +76,21 @@ int main() {
   fakeSd::failMutation = 0;
   assert(card.recoverWrittenFile("/state"));
   assert(card.readFile("/state") == "previous");
+  reset();
+  fakeSd::files["/state"] = "replacement";  // Power loss after publishing, before removing the backup.
+  fakeSd::files["/state.bak"] = "previous";
+  fakeSd::failMutation = 2;  // The next save recovers, then fails to open its temporary.
+  assert(!card.writeFile("/state", "replacement 2"));
+  assert(fakeSd::files.at("/state") == "replacement");
+  assert(!fakeSd::files.count("/state.bak"));
+
+  reset();
+  fakeSd::removeFailures = {"/state.bak"};
+  assert(!card.writeFile("/state", "replacement"));
+  assert(fakeSd::files.at("/state") == "previous");
+  assert(!fakeSd::files.count("/state.bak"));
+  assert(!fakeSd::files.count("/state.tmp"));
+
   reset();
   fakeSd::renameFailures = {{"/state.tmp", "/state"}, {"/state.bak", "/state"}};
   assert(!card.writeFile("/state", "replacement"));

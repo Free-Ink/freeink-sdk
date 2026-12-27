@@ -5,7 +5,7 @@
 // The Icons library (libs/assets/Icons) generates crisp 1-bpp icons at any
 // size from Lucide SVGs via tools/gen_icons.py:
 //
-//   gen_icons.py --manifest icons.txt --svgdir libs/assets/Icons/lucide/icons \
+//   gen_icons.py --manifest icons.txt --svgdir libs/assets/Icons/lucide/icons
 //                --sizes 16,22,24,48 --out src/icons_gen.h
 //
 // This header adapts those structs to the BitmapRef every FreeInkUI component

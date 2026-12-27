@@ -152,6 +152,7 @@ void EpdBus::begin(const EpdPins& pins, uint32_t spiHz, BusyPolarity busy, int8_
   _spiHz = spiHz;
   _busy = busy;
   _coCs = coCs;
+  _spiMiso = spiMiso;
   _spi = SPISettings(spiHz, MSBFIRST, SPI_MODE0);
 
   // One-shot semaphore backing waitRefreshComplete()'s ISR wait (created once).
@@ -197,6 +198,42 @@ void EpdBus::begin(const EpdPins& pins, uint32_t spiHz, BusyPolarity busy, int8_
   }
   digitalWrite(pins.cs, HIGH);
   digitalWrite(pins.dc, HIGH);
+}
+
+void EpdBus::readHalfDuplex(uint8_t c, uint8_t* out, uint8_t len) {
+  NoLightSleepLockGuard noLightSleepLock(*this);
+  SPI.end();
+  pinMode(_pins.sclk, OUTPUT);
+  digitalWrite(_pins.sclk, LOW);
+  pinMode(_pins.mosi, OUTPUT);
+  const auto clock = [this](bool sample) {
+    delayMicroseconds(2);
+    digitalWrite(_pins.sclk, HIGH);
+    delayMicroseconds(2);
+    const bool bit = sample && digitalRead(_pins.mosi) == HIGH;
+    digitalWrite(_pins.sclk, LOW);
+    return bit;
+  };
+  digitalWrite(_pins.dc, LOW);
+  digitalWrite(_pins.cs, LOW);
+  for (uint8_t i = 0; i < 8; ++i, c <<= 1) {
+    digitalWrite(_pins.mosi, (c & 0x80) ? HIGH : LOW);
+    clock(false);
+  }
+  digitalWrite(_pins.dc, HIGH);
+  pinMode(_pins.mosi, INPUT_PULLUP);
+  for (uint8_t k = 0; k < len; ++k) {
+    uint8_t b = 0;
+    for (uint8_t i = 0; i < 8; ++i) b = static_cast<uint8_t>((b << 1) | (clock(true) ? 1 : 0));
+    out[k] = b;
+  }
+  digitalWrite(_pins.cs, HIGH);
+  {
+    SpiApbLockGuard spiPmLock(*this);
+    SPI.begin(_pins.sclk, _spiMiso, _pins.mosi, _pins.cs);
+  }
+  pinMode(_pins.cs, OUTPUT);
+  digitalWrite(_pins.cs, HIGH);
 }
 
 void EpdBus::reset(uint16_t extraSettleMs) {
@@ -290,6 +327,39 @@ void EpdBus::createPmLocks() {
     }
   }
 #endif
+}
+
+EpdBus::WaitResult EpdBus::waitActiveLow(const char* tag, uint16_t missingMs, uint16_t timeoutMs) {
+  const unsigned long start = millis();
+  // An idle HIGH by itself cannot confirm completion. Keep sampling throughout
+  // the fallback interval so even a late assertion must finish before returning.
+  bool asserted = isBusy();
+  while (!asserted && millis() - start < missingMs) {
+    delay(millis() - start < 100 ? 1 : 10);
+    asserted = isBusy();
+  }
+  auto result = asserted ? WaitResult::Complete : WaitResult::Missing;
+  if (asserted) {
+    bool longWait = false;
+    do {
+      busyIdle(longWait, LOW, 10);
+      if (!longWait && millis() - start > BUSY_WAIT_HOOK_THRESHOLD_MS) {
+        longWait = true;
+        if (_busyWaitBeginHook) _busyWaitBeginHook();
+      }
+      if (millis() - start >= timeoutMs && isBusy()) {
+        result = WaitResult::Stuck;
+        break;
+      }
+    } while (isBusy());
+    if (longWait && _busyWaitBeginHook && _busyWaitEndHook) _busyWaitEndHook();
+  }
+  if (tag && Serial) {
+    const char* status = result == WaitResult::Complete ? "complete" :
+                         result == WaitResult::Missing ? "timed (no BUSY)" : "timeout (BUSY low)";
+    Serial.printf("[%lu]   Wait %s: %s (%lu ms)\n", millis(), status, tag, millis() - start);
+  }
+  return result;
 }
 
 void EpdBus::waitBusy(const char* tag) { waitBusy(_busy, tag); }
@@ -475,10 +545,28 @@ void EpdBus::waitRefreshComplete(const char* tag) {
 }
 
 void EpdBus::sendPlaneFlipped(uint8_t ramCmd, const uint8_t* plane, uint16_t height, uint16_t widthBytes) {
-  cmd(ramCmd);  // own CS pulse
+  cmd(ramCmd);            // own CS pulse
   auto txn = beginTxn();  // single CS-low burst for the whole plane
+  digitalWrite(_pins.dc, HIGH);
+  // Batch reversed rows into a 512-byte stack buffer so ESP32-C3 SPI streams
+  // full 64-byte hardware FIFO bursts instead of per-row HAL calls.
+  constexpr uint16_t BATCH_BYTES = 512;
+  if (widthBytes > 0 && widthBytes <= BATCH_BYTES) {
+    uint8_t batch[BATCH_BYTES];
+    const uint16_t rowsPerBatch = BATCH_BYTES / widthBytes;
+    int y = static_cast<int>(height) - 1;
+    while (y >= 0) {
+      uint16_t filled = 0;
+      for (uint16_t n = 0; n < rowsPerBatch && y >= 0; ++n, --y) {
+        memcpy(batch + filled, plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
+        filled = static_cast<uint16_t>(filled + widthBytes);
+      }
+      SPI.writeBytes(batch, filled);
+    }
+    return;
+  }
   for (int y = static_cast<int>(height) - 1; y >= 0; y--) {
-    txn.writeBytes(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
+    SPI.writeBytes(plane + static_cast<uint32_t>(y) * widthBytes, widthBytes);
   }
 }
 
@@ -505,19 +593,17 @@ void EpdBus::sendPlaneFlippedInverted(uint8_t ramCmd, const uint8_t* plane, uint
 }
 
 void EpdBus::fillPlane(uint8_t ramCmd, uint8_t fillByte, uint16_t height, uint16_t widthBytes) {
-  // Reusable constant-fill chunk; wide rows are written in multiple bursts so a
-  // widthBytes larger than the chunk is streamed in full (no silent truncation).
-  uint8_t chunk[128];
+  // Stream full 512-byte (8 x 64-byte FIFO) bursts across the plane.
+  uint8_t chunk[512];
   memset(chunk, fillByte, sizeof(chunk));
   cmd(ramCmd);
   auto txn = beginTxn();
-  for (uint16_t y = 0; y < height; y++) {
-    uint16_t remaining = widthBytes;
-    while (remaining) {
-      const uint16_t n = remaining < sizeof(chunk) ? remaining : static_cast<uint16_t>(sizeof(chunk));
-      txn.writeBytes(chunk, n);
-      remaining = static_cast<uint16_t>(remaining - n);
-    }
+  digitalWrite(_pins.dc, HIGH);
+  uint32_t remaining = static_cast<uint32_t>(height) * widthBytes;
+  while (remaining > 0) {
+    const uint16_t n = remaining < sizeof(chunk) ? static_cast<uint16_t>(remaining) : static_cast<uint16_t>(sizeof(chunk));
+    SPI.writeBytes(chunk, n);
+    remaining -= n;
   }
 }
 

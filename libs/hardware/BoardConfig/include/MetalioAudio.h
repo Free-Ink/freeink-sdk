@@ -9,7 +9,22 @@
 #include <detail/MetalioPcm.h>
 
 namespace freeink { namespace metalio {
-constexpr uint32_t AUDIO_RATE = 16000;
+
+// Which board helper owns the rails and the amplifier. The two Metalio boards
+// share this driver but not their expander maps: the Plus's P0.1 is the panel
+// PMIC power-up line, where the non-Plus has the amplifier source select, so
+// the non-Plus setAmplifier() must never run on a Plus.
+#if FREEINK_DEVICE_METALIO_EINK4_PLUS
+namespace board = ::freeink::metalioplus;
+#else
+namespace board = ::freeink::metalio;
+#endif
+// The module supplies the I2S clock, so the rate belongs to the board, not the
+// stream; callers resample to meet it. ACTIVE is a mutable inline variable, not
+// constexpr, so this cannot be a constant.
+// No fallback: a profile that reaches this driver without setting fixedRate is
+// a bug worth seeing, not one worth papering over with 16 kHz.
+inline uint32_t audioRate() { return BoardConfig::ACTIVE.audio.fixedRate; }
 
 struct AudioBus {
   i2s_chan_handle_t tx = nullptr;
@@ -18,7 +33,7 @@ struct AudioBus {
   const void* microphone = nullptr;
   bool txEnabled = false;
   bool rxEnabled = false;
-  HardwareSerial uart{2};
+  HardwareSerial uart{BoardConfig::ACTIVE.audio.uartNum};
 };
 
 inline AudioBus& audioBus() {
@@ -42,9 +57,11 @@ inline bool acquireAudio(const void* owner, bool input) {
   const void*& slot = input ? b.microphone : b.speaker;
   if (slot) return slot == owner;
   if (!b.tx) {
-    if (!ensureBooted() || !setAmplifier(false)) return false;
-    // Vendor InitializeBTAudio/BtDefaultModeTask: UART2, mode 1 supplies clocks.
-    b.uart.begin(115200, SERIAL_8N1, 47, 48);
+    if (!board::ensureBooted() || !board::setAmplifier(false)) return false;
+    // Vendor InitializeBTAudio/BtDefaultModeTask: mode 1 makes the module supply
+    // the I2S clocks. The UART instance and pins are the board's.
+    const BoardConfig::AudioConfig& audio = BoardConfig::ACTIVE.audio;
+    b.uart.begin(115200, SERIAL_8N1, audio.uartRx, audio.uartTx);
     if (b.uart.print("AT+RX=2\r\n") != 9) { b.uart.end(); return false; }
     b.uart.flush();
     delay(700);
@@ -58,7 +75,7 @@ inline bool acquireAudio(const void* owner, bool input) {
       return false;
     }
     i2s_std_config_t cfg = {};
-    cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(AUDIO_RATE);
+    cfg.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(audioRate());
     cfg.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
     cfg.gpio_cfg.mclk = I2S_GPIO_UNUSED;
     cfg.gpio_cfg.bclk = static_cast<gpio_num_t>(BoardConfig::ACTIVE.audio.bclk);

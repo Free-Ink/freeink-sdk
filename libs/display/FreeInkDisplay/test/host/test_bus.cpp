@@ -64,6 +64,21 @@ int main(int argc, char** argv) {
   assert(millis() > 30000 && millis() <= 30011);
   assert(begins == 1 && ends == 1);
 
+  // A4 must distinguish a missing pulse from an operation that finished.
+  using Result = EpdBus::WaitResult;
+  schedule(0, 0);
+  assert(bus.waitActiveLow(nullptr, 1200, 3000) == Result::Missing);
+  assert(millis() == 1200 && begins == 0 && ends == 0);
+  schedule(180000, 550000);
+  assert(bus.waitActiveLow(nullptr, 1200, 3000) == Result::Complete);
+  assert(millis() >= 550 && millis() <= 560 && begins == 1 && ends == 1);
+  schedule(0, UINT64_MAX);
+  assert(bus.waitActiveLow(nullptr, 1200, 3000) == Result::Stuck);
+  assert(millis() >= 3000 && millis() <= 3010 && begins == 1 && ends == 1);
+  schedule(0, 10280000);
+  assert(bus.waitActiveLow(nullptr, 11000, 12000) == Result::Complete);
+  assert(millis() >= 10280 && millis() <= 10290 && begins == 1 && ends == 1);
+
   // Refresh assertion is deliberately later than the command settling guard.
   // ISR, hooked polling, and semaphore-allocation fallback must all wait for it.
   schedule(5000, 85000);

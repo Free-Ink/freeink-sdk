@@ -21,7 +21,7 @@ namespace inktype = freeink::inktype;
 
 // Changes only when a drawing or an advance does.
 static constexpr uint64_t EXPECTED_DIGEST =
-    FREEINK_NOTO_SLIM ? 0xd8385113016b191full : FREEINK_NOTO_PARTIAL ? 0x0d5e606aadc460fbull : 0x1352b1503f1de2c2ull;
+    FREEINK_NOTO_SLIM ? 0xd1fe7de4e8bd1886ull : FREEINK_NOTO_PARTIAL ? 0x79ce5bcaf5c727c2ull : 0x3f5e0cc393cc6a85ull;
 static uint64_t digest = 1469598103934665603ull;
 static void add(const void* data, size_t bytes) {
   const auto* p = static_cast<const uint8_t*>(data);
@@ -116,6 +116,21 @@ int main() {
   if (FREEINK_NOTO_CJK) drawn += drawAll(regular, noto::han::first, noto::hangul::limit, region);
   if (FREEINK_NOTO_INDIC) drawn += drawAll(regular, noto::scripts::first, noto::scripts::worldFirst, region);
   drawn += drawAll(regular, noto::scripts::worldFirst, noto::scripts::end, region);
+
+  // Phonetic letters. The ranges must cover them all, in order.
+  unsigned next = 0;
+  for (const auto& range : noto::ipa::ranges) {
+    CHECK(range.index == next && range.last >= range.first, "ipa range %x", range.first);
+    next += range.last - range.first + 1;
+  }
+  CHECK(next == noto::ipa::bank.glyphs, "ipa ranges");
+  for (const auto use : {noto::Use::Reader, noto::Use::Menu}) {
+    for (const auto style : {noto::Style::Regular, noto::Style::Bold}) {
+      for (const uint16_t size : {17, 29, 46}) {
+        drawn += drawAll(noto::font(false, style, size, nullptr, use), noto::ipa::first, noto::ipa::first + next, region);
+      }
+    }
+  }
 
   CHECK(noto::han::region("ja") != noto::han::region("zh"), "regions");
   std::printf("%u drawings, digest %016llx\n", drawn, static_cast<unsigned long long>(digest));

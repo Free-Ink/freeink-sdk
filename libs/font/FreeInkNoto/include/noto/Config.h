@@ -29,3 +29,8 @@
 #ifndef FREEINK_NOTO_CJK
 #define FREEINK_NOTO_CJK !FREEINK_NOTO_SLIM
 #endif
+
+// Phonetic letters and marks (IPA), for the pronunciations in dictionaries. About 9 KB.
+#ifndef FREEINK_NOTO_IPA
+#define FREEINK_NOTO_IPA 1
+#endif

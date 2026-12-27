@@ -12,7 +12,8 @@
 //    2510 -  3149  Thai, Lao and small scripts that place marks (MarkRules.h)
 //    4096 - 25626  Han, kana and full-width forms, some drawn differently for each region
 //   25627 - 36798  Hangul syllables
-//   37000 -        Indic (layout tables in LayoutData.h) and further scripts
+//   37000 - 45194  Indic (layout tables in LayoutData.h) and further scripts
+//   46000 - 46161  phonetic letters and marks (ipa::ranges), one drawing, made heavier for bold
 //
 // Mapping text to glyphs is left to the caller: it needs shaping for most scripts.
 // Include this from one .cpp file. The data is large and only what is used is linked.
@@ -25,6 +26,9 @@
 #include "noto/Config.h"
 #include "noto/Han.h"
 #include "noto/Hangul.h"
+#if FREEINK_NOTO_IPA
+#include "noto/IpaData.h"
+#endif
 #include "noto/LatinData.h"
 #include "noto/MarkData.h"
 #include "noto/MarkRules.h"
@@ -42,6 +46,11 @@ constexpr unsigned hintedEnd = 1318;  // Latin, Greek and Cyrillic are hinted
 constexpr unsigned marksFirst = 2510;
 constexpr unsigned marksCount = sizeof(marks::widths) / sizeof(marks::widths[0]);
 constexpr unsigned maxPixels = 47;  // Largest size every script supports
+
+namespace ipa {
+constexpr unsigned first = 46000;
+static_assert(first >= scripts::end);
+}  // namespace ipa
 
 enum class Style : uint8_t { Regular, Bold, Italic, BoldItalic };
 
@@ -64,6 +73,7 @@ struct Font {
   static unsigned local(unsigned glyph) {
     return glyph >= marksFirst ? glyph - marksFirst : glyph >= extensionFirst ? glyph - extensionFirst : glyph;
   }
+  bool isBold() const { return extension == &extensionBold; }
   bool isReady(unsigned glyph) const { return ready && ready->contains(glyph); }
 
   // Sixteenths of a pixel. For glyphs below han::first.
@@ -109,6 +119,35 @@ constexpr Font font(bool serif, Style style, uint16_t size, const ready::Set* re
            menu}};
 }
 
+#if FREEINK_NOTO_IPA
+namespace ipa {
+constexpr unsigned boldX = 61, boldY = 41, boldAdvance = 50;  // From regular to bold Sans, in 1/1000 em
+
+// Pixels a bold letter moves right, to keep its heavier strokes off the letter before.
+inline int shift(const Font& font) { return font.isBold() ? (font.size * boldAdvance + 1000) / 2000 : 0; }
+
+inline inktype::HintOptions hint(const Font& font) {
+  auto options = font.hint;
+  options.style = &hintStyles[0][0];
+  if (font.isBold()) {
+    options.boldX += boldX;
+    options.boldY += boldY;
+  }
+  return options;
+}
+}  // namespace ipa
+#endif
+
+// Box of an outline with room for heavier strokes.
+template<typename Glyph>
+inline void outlineBox(const inktype::Shape& shape, int size, int growX, int growY, unsigned advance, unsigned glyph,
+                       Glyph& out) {
+  auto floorPixels = [&](int v) { return (v * size - (v < 0 ? 999 : 0)) / 1000; };
+  const int left = floorPixels(shape.xMin() - growX), top = -floorPixels(-shape.yMax() - growY);
+  const int w = -floorPixels(-shape.xMax() - growX) - left, h = top - floorPixels(shape.yMin() - growY);
+  out = {uint8_t(w), uint8_t(h), uint16_t(advance), int16_t(left), int16_t(top), uint16_t((w * h + 3) / 4), glyph};
+}
+
 // Bounds, advance and packed size. Glyph needs the fields width, height, advance (sixteenths of
 // a pixel), left, top, bytes and index, in that order.
 struct Glyph {
@@ -122,6 +161,18 @@ struct Glyph {
 template<typename Glyph>
 inline void metrics(const Font& font, unsigned glyph, Glyph& out) {
   const unsigned px = font.size;
+#if FREEINK_NOTO_IPA
+  if (glyph >= ipa::first) {
+    const unsigned i = glyph - ipa::first;
+    const auto* pair = ipa::advances + (i / 2) * 3;
+    const unsigned units = pair[i & 1] + 256u * ((pair[2] >> (4 * (i & 1))) & 15) + font.isBold() * ipa::boldAdvance;
+    const auto hint = ipa::hint(font);
+    outlineBox(ipa::bank.shapes[i], px, (hint.boldX + 1) / 2, (hint.boldY + 1) / 2, (units * px * 16 + 500) / 1000,
+               glyph, out);
+    out.left += ipa::shift(font);
+    return;
+  }
+#endif
   if (glyph >= scripts::first) {
     scripts::metrics(px, glyph, out);
     return;
@@ -152,15 +203,12 @@ inline void metrics(const Font& font, unsigned glyph, Glyph& out) {
     return;
   }
   const auto& shape = font.bank(glyph).shapes[Font::local(glyph)];
-  const int size = font.size;
-  // Room for heavier strokes.
   const bool grown = glyph < marksFirst && shape.count();
-  const int growX = grown ? (font.hint.boldX + 1) / 2 : 0, growY = grown ? (font.hint.boldY + 1) / 2 : 0;
-  auto floorPixels = [&](int v) { return (v * size - (v < 0 ? 999 : 0)) / 1000; };
-  const int left = floorPixels(shape.xMin() - growX), top = -floorPixels(-shape.yMax() - growY);
-  const int w = -floorPixels(-shape.xMax() - growX) - left, h = top - floorPixels(shape.yMin() - growY);
-  out = {uint8_t(w), uint8_t(h), font.advance(glyph), int16_t(left), int16_t(top), uint16_t((w * h + 3) / 4), glyph};
+  outlineBox(shape, font.size, grown ? (font.hint.boldX + 1) / 2 : 0, grown ? (font.hint.boldY + 1) / 2 : 0,
+             font.advance(glyph), glyph, out);
 }
+
+inline inktype::Outline hinted;  // Too large for a small render stack
 
 // Draws a glyph measured by metrics(): two bits a pixel, darkest = 3, four to a byte from the high
 // bits, rows not padded. Returns the bytes written, or a negative error. BandWorkspace<12> is the
@@ -168,6 +216,14 @@ inline void metrics(const Font& font, unsigned glyph, Glyph& out) {
 template<int Rows, typename Glyph>
 int draw(const Font& font, unsigned glyph, const Glyph& box, [[maybe_unused]] HanRegion region,
          inktype::BandWorkspace<Rows>& work, uint8_t* out, size_t capacity) {
+#if FREEINK_NOTO_IPA
+  if (glyph >= ipa::first) {
+    const auto& shape = ipa::bank.shapes[glyph - ipa::first];
+    return inktype::renderHinted(&work, hinted, ipa::hint(font), ipa::bank.refs + shape.offset(), shape.count(),
+                                 ipa::bank.geometry, ipa::bank.length, shape.em(), font.size,
+                                 box.left - ipa::shift(font), box.top, box.width, box.height, out, capacity);
+  }
+#endif
   if (glyph >= scripts::first) return scripts::draw(box, glyph, font.size, work, out, capacity);
 #if FREEINK_NOTO_CJK
   if (glyph >= hangul::first) return hangul::draw(glyph, font.size, work, out, capacity);
@@ -182,10 +238,9 @@ int draw(const Font& font, unsigned glyph, const Glyph& box, [[maybe_unused]] Ha
   const auto& shape = bank.shapes[Font::local(glyph)];
   const auto* refs = bank.refs + shape.offset();
   if (glyph < hintedEnd || (font.hint.mono && glyph < marksFirst)) {
-    static inktype::Outline points;
     auto hint = font.hint;
     if (glyph >= hintedEnd) hint.style = nullptr;
-    return inktype::renderHinted(&work, points, hint, refs, shape.count(), bank.geometry, bank.length, shape.em(),
+    return inktype::renderHinted(&work, hinted, hint, refs, shape.count(), bank.geometry, bank.length, shape.em(),
                                  font.size, box.left, box.top, box.width, box.height, out, capacity);
   }
   return inktype::render<Rows, false, false, true>(&work, refs, shape.count(), bank.geometry, bank.length, shape.em(),

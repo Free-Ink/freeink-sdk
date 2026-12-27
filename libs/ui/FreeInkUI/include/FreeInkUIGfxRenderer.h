@@ -66,8 +66,7 @@ class GfxRendererTarget final : public DrawTarget {
   static constexpr FontId FONT_NOTOSANS_14 = 5;
   static constexpr FontId FONT_NOTOSANS_16 = 6;
   static constexpr FontId FONT_NOTOSANS_18 = 7;
-  // User-configured reader body font (e.g. CrossPoint's reader font & size).
-  // Follows FONT_BODY unless bound explicitly.
+  // User-configured reader body font. Follows FONT_BODY unless bound explicitly.
   static constexpr FontId FONT_READER = 8;
   static constexpr size_t FONT_SLOTS = 9;
 
@@ -471,10 +470,9 @@ class GfxRendererTarget final : public DrawTarget {
   }
 
   static EpdFontFamily::Style fontStyle(const TextStyle& style) {
-    if (style.bold && style.italic) return EpdFontFamily::BOLD_ITALIC;
-    if (style.bold) return EpdFontFamily::BOLD;
-    if (style.italic) return EpdFontFamily::ITALIC;
-    return EpdFontFamily::REGULAR;
+    return static_cast<EpdFontFamily::Style>(
+        (style.bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR) |
+        (style.italic ? EpdFontFamily::ITALIC : EpdFontFamily::REGULAR));
   }
 };
 

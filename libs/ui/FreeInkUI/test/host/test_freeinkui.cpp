@@ -6385,6 +6385,8 @@ void testComponentStyleOverrides() {
   CHECK_EQ(text.maxLines, 3);
   CHECK(text.align == TextAlign::Center);
   {
+    static_assert(sizeof(TextStyle) == 8, "TextStyle must remain 8 bytes");
+    static_assert(std::is_trivially_copyable<TextStyle>::value, "TextStyle must stay trivially copyable");
     TextStyle italicText;
     CHECK(textStyleUnset(italicText));
     italicText.italic = true;

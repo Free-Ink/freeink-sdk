@@ -126,6 +126,16 @@ large, _ = tool.build("fixture_all", {"all": str(source)}, None, skip=True)
 again, _ = tool.build("fixture", {"latin": str(source), "cubic": str(work / "cubic.otf")}, latin)
 assert small == again, "The same fonts must give the same header"
 (work / "Small.h").write_text(small)
+(work / "latin.bin").write_bytes(tool.face_file(str(source), latin))
+(work / "all.bin").write_bytes(tool.face_file(str(source), None, skip=True))
+for name, chosen in ("latin", latin), ("all", None):
+    index, records, refused = tool.card_face(str(source), chosen)
+    assert (0x2328 in refused) == (chosen is None)
+    (work / f"{name}.card").write_bytes(index)
+    (work / f"{name}.glyphs").write_bytes(records)
+filled, records, _ = tool.card_face(str(work / "cubic.otf"), [65, 0x2654], fallback=str(source))
+(work / "filled.card").write_bytes(filled)
+(work / "filled.glyphs").write_bytes(records)
 (work / "Large.h").write_text(large)
 (work / "Fixture.h").write_text('#pragma once\n#include "Small.h"\n#include "Large.h"\nnamespace fixture { using fixture_all::all; }\n')
 

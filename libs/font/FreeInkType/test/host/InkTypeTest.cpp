@@ -1,6 +1,6 @@
 // Compares compiled outlines with stb_truetype reading the original font, then checks tiles, limits and damaged data.
 #include "FreeInkType.h"
-#include "InkTypeHint.h"
+#include "InkTypeCard.h"
 #include "Fixture.h"
 
 #include <cstdio>
@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <iterator>
 #include <random>
+#include <string>
 #include <vector>
 
 #define STB_TRUETYPE_IMPLEMENTATION
@@ -217,8 +218,142 @@ static void damaged(const Face& face) {
   printf("%ld damaged drawings stayed in bounds, %ld refused\n", count, refused);
 }
 
+static std::vector<uint32_t> load(const std::string& path) {
+  std::ifstream file(path, std::ios::binary);
+  const std::vector<char> bytes{std::istreambuf_iterator<char>(file), {}};
+  CHECK(!bytes.empty() && bytes.size() % 4 == 0);
+  std::vector<uint32_t> words(bytes.size() / 4);
+  memcpy(words.data(), bytes.data(), bytes.size());
+  return words;
+}
+
+// A file draws and kerns exactly like the header, and damaged files stay inside their memory.
+static void files(const std::string& path, const Face& face, bool damage) {
+  const auto words = load(path);
+  const auto* data = reinterpret_cast<const uint8_t*>(words.data());
+  const size_t length = words.size() * 4;
+  FaceFile file;
+  CHECK(file.open(data, length));
+  CHECK(!FaceFile().open(data, length - 4) && !FaceFile().open(data + 1, length) && !FaceFile().open(nullptr, 0));
+  CHECK(file.face.ascent == face.ascent && file.face.descent == face.descent && file.face.lineGap == face.lineGap);
+  const auto all = characters(face);
+  CHECK(characters(file.face) == all);
+  std::vector<uint8_t> a(20000), b(20000);
+  for (uint32_t c : all) {
+    Metrics x, y;
+    const int index = lookup(face, c), size = drawHinted(work, outline, face, index, 29, x, a.data(), a.size());
+    CHECK(lookup(file.face, c) == index && drawHinted(work, outline, file.face, index, 29, y, b.data(), b.size()) == size);
+    CHECK(x.advance16 == y.advance16 && x.left == y.left && x.top == y.top && !memcmp(a.data(), b.data(), size_t(size)));
+    for (uint32_t d : {uint32_t('A'), uint32_t('V'), uint32_t('o'), uint32_t('.')})
+      CHECK(kerning(face, c, d, 29) == kerning(file.face, c, d, 29) && kerning(face, d, c, 29) == kerning(file.face, d, c, 29));
+  }
+  const uint32_t text[] = {'f', 'f', 'i'};
+  int used, other;
+  CHECK(glyphAt(face, text, 3, used) == glyphAt(file.face, text, 3, other) && used == 3 && other == 3);
+  if (!damage) return;
+  std::mt19937 random(2);
+  int opened = 0;
+  for (int round = 0; round < 3000; ++round) {
+    auto bad = words;
+    auto* bytes = reinterpret_cast<uint8_t*>(bad.data());
+    for (int i = 0; i <= round % 4; ++i) bytes[random() % (round % 3 ? length : 700)] = uint8_t(random());
+    FaceFile f;
+    if (!f.open(bytes, length)) continue;
+    ++opened;
+    for (int i = 0; i < 40; ++i) {
+      const uint32_t c = all[random() % all.size()], d = all[random() % all.size()];
+      Metrics box;
+      drawHinted(work, outline, f.face, lookup(f.face, c), 20 + i % 20, box, a.data(), a.size());
+      kerning(f.face, c, d, 29);
+      glyphAt(f.face, text, 3, used);
+    }
+  }
+  CHECK(opened > 500 && opened < 2990);
+  printf("%d of 3000 damaged files opened and stayed in bounds\n", opened);
+}
+
+// A card font draws, kerns and joins like the header. Glyphs are numbered differently.
+static void cards(const std::string& path, const Face& face, bool damage) {
+  const auto index = load(path + ".card"), records = load(path + ".glyphs");
+  const auto* data = reinterpret_cast<const uint8_t*>(index.data());
+  const auto* bytes = reinterpret_cast<const uint8_t*>(records.data());
+  const size_t length = index.size() * 4, size = records.size() * 4;
+  CardFace card;
+  CHECK(card.open(data, length));
+  CHECK(!CardFace().open(data, length - 4) && !CardFace().open(data + 1, length) && !CardFace().open(nullptr, 0));
+  const auto all = characters(face);
+  std::vector<uint8_t> a(20000), b(20000);
+  int drawn = 0;
+  for (uint32_t c : all) {
+    if (c >= 0x110000) continue;
+    Metrics x, y;
+    const int glyph = lookup(card.face, c), wanted = drawGlyph(work, face, lookup(face, c), 29, x, a.data(), a.size());
+    CHECK(glyph >= 0 && card.advance16(unsigned(glyph), 29) == x.advance16);
+    uint32_t at;
+    unsigned bytesUsed;
+    if (!card.place(glyph, at, bytesUsed)) {
+      CHECK(wanted == 0);
+      continue;
+    }
+    CHECK(at + bytesUsed <= size);
+    CardGlyph one;
+    CHECK(one.open(card, bytes + at, bytesUsed));
+    // Hinting can depend on the order of the contours, which differs, so only its size is compared.
+    CHECK(drawHinted(work, outline, one.face, 0, 29, y, b.data(), b.size()) == wanted);
+    CHECK(drawGlyph(work, one.face, 0, 29, y, b.data(), b.size()) == wanted);
+    static LargeWorkspace large;
+    for (const int px : {8, 17, 29, 46, 90}) {
+      const int usual = drawGlyph(work, one.face, 0, px, y, b.data(), b.size());
+      std::vector<uint8_t> once(b.size());
+      const int whole = drawGlyph(large, one.face, 0, px, y, once.data(), once.size());
+      CHECK(whole == (usual > 0 && y.width > CONTOUR_WIDTH ? -1 : usual));
+      CHECK(whole <= 0 || !memcmp(once.data(), b.data(), usual));
+    }
+    CHECK(drawGlyph(work, one.face, 0, 29, y, b.data(), b.size()) == wanted);
+    CHECK(x.left == y.left && x.top == y.top && x.width == y.width && !memcmp(a.data(), b.data(), size_t(wanted)));
+    ++drawn;
+    for (uint32_t d : {uint32_t('A'), uint32_t('V'), uint32_t('o'), uint32_t('.')}) {
+      const int other = lookup(card.face, d);
+      CHECK(kerning(face, c, d, 29) == card.kerning(glyph, other, 29) && kerning(face, d, c, 29) == card.kerning(other, glyph, 29));
+    }
+  }
+  CHECK(drawn > 100);
+  const uint32_t text[] = {'f', 'f', 'i'};
+  int used;
+  CHECK(glyphAt(card.face, text, 3, used) >= 0 && used == 3);
+  if (!damage) return;
+  std::mt19937 random(3);
+  int opened = 0;
+  for (int round = 0; round < 3000; ++round) {
+    auto bad = index;
+    auto* p = reinterpret_cast<uint8_t*>(bad.data());
+    for (int i = 0; i <= round % 4; ++i) p[random() % (round % 3 ? length : 700)] = uint8_t(random());
+    CardFace f;
+    if (!f.open(p, length)) continue;
+    ++opened;
+    for (int i = 0; i < 40; ++i) {
+      const int glyph = lookup(f.face, all[random() % all.size()]);
+      f.kerning(glyph, lookup(f.face, all[random() % all.size()]), 29);
+      f.advance16(unsigned(glyph), 29);
+      glyphAt(f.face, text, 3, used);
+      uint32_t at;
+      unsigned count;
+      if (!f.place(glyph, at, count) || at > size || count > size - at || at & 3) continue;
+      std::vector<uint32_t> record((count + 3) / 4);
+      memcpy(record.data(), bytes + at, count);
+      auto* q = reinterpret_cast<uint8_t*>(record.data());
+      if (i & 1) q[random() % count] = uint8_t(random());
+      CardGlyph one;
+      Metrics box;
+      if (one.open(f, q, count)) drawHinted(work, outline, one.face, 0, 20 + i % 20, box, a.data(), a.size());
+    }
+  }
+  CHECK(opened > 500 && opened < 2990);
+  printf("%d of 3000 damaged card fonts opened and stayed in bounds\n", opened);
+}
+
 int main(int argc, char** argv) {
-  CHECK(argc == 2);
+  CHECK(argc == 3);
   std::ifstream file(argv[1], std::ios::binary);
   const std::vector<uint8_t> data{std::istreambuf_iterator<char>(file), {}};
   stbtt_fontinfo font;
@@ -235,4 +370,12 @@ int main(int argc, char** argv) {
   hinting(fixture::cubic);
   limits(fixture::latin);
   damaged(fixture::latin);
+  files(std::string(argv[2]) + "/latin.bin", fixture::latin, true);
+  files(std::string(argv[2]) + "/all.bin", fixture::all, false);
+  cards(std::string(argv[2]) + "/latin", fixture::latin, true);
+  cards(std::string(argv[2]) + "/all", fixture::all, false);
+  const auto filled = load(std::string(argv[2]) + "/filled.card");
+  CardFace card;
+  CHECK(card.open(reinterpret_cast<const uint8_t*>(filled.data()), filled.size() * 4));
+  CHECK(lookup(card.face, 'A') >= 0 && lookup(card.face, 0x2654) >= 0);  // the second from the fallback font
 }

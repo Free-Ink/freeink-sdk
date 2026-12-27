@@ -511,6 +511,10 @@ class Rules:
                 yield table
 
 
+# Ligatures with a codepoint, which many fonts leave out of their character map.
+NAMED = {(0x66, 0x66): 0xFB00, (0x66, 0x69): 0xFB01, (0x66, 0x6C): 0xFB02, (0x66, 0x66, 0x69): 0xFB03, (0x66, 0x66, 0x6C): 0xFB04, (0x73, 0x74): 0xFB06}
+
+
 def find_ligatures(font, characters):
     """{sequence of codepoints: glyph name} for the ligatures that the font uses by default."""
     from itertools import product
@@ -899,8 +903,8 @@ def verify(glyphs, shapes, refs, window):
             raise ValueError("Packed outline differs")
 
 
-def build(namespace, faces, characters, skip=False, command="", kerning=True, ligatures=True, hinting=True):
-    """Header text for {name: font spec}, and its size in flash."""
+def compile_faces(faces, characters, skip=False, ligatures=True, extra_glyphs=None):
+    """{name: (font, codepoints, glyphs, ligatures)} and the banks as (name, first glyph, end)."""
     compiled, banks = {}, []
     for name, spec in faces.items():
         font = Font(spec)
@@ -909,10 +913,15 @@ def build(namespace, faces, characters, skip=False, command="", kerning=True, li
             raise SystemExit(f"{font.path} has none of the chosen characters")
         joined = find_ligatures(font, have) if ligatures else {}
         extra = {}
+        if extra_glyphs:
+            font.cmap.update(extra_glyphs)
+            have = sorted({*have, *extra_glyphs})
         for text, made in sorted(joined.items()):
             if any(font.cmap[c] == made for c in have) or made in extra:
                 continue
-            key = SPECIAL + len(extra)
+            key = NAMED.get(text, 0)
+            if not key or key in font.cmap:
+                key = SPECIAL + len(extra)
             font.cmap[key] = made
             try:
                 font.glyph(key)
@@ -922,22 +931,18 @@ def build(namespace, faces, characters, skip=False, command="", kerning=True, li
                 continue
             extra[made] = key
             font.scripts[key] = next((s for s in map(script_of, text) if s), "")
-        kept, glyphs = compile_face(font, have + list(extra.values()), skip)
+        kept, glyphs = compile_face(font, sorted(have + list(extra.values())), skip)
         compiled[name] = font, kept, glyphs, joined
         banks += [(name, a, b) for a, b in split_banks(glyphs)]
         print(f"{name}: {len(kept) - len(extra)} characters" + (f", {len(characters) - len(have)} not in the font" if characters else ""), file=sys.stderr)
+    return compiled, banks
+
+
+def pack_banks(compiled, banks):
+    """The shared outline bytes, and for each bank (name, base, length, shapes, refs)."""
     parts = [{code for g in compiled[name][2][a:b] for code, _ in g[3]} for name, a, b in banks]
     pool, windows, places = pack_windows(parts)
-
-    out = [f"// Written by FreeInkType's inktype_font.py. Do not edit.\n//   {command}\n"
-           "// The outlines keep the licence of the fonts they came from:\n"]
-    for name, (font, *_) in compiled.items():
-        label = lambda i: re.sub(r"\s+", " ", font.font["name"].getDebugName(i) or "").strip()
-        out.append(f"//   {name}: {label(4) or Path(font.path).name}. {label(0)[:160]}\n".rstrip() + "\n")
-    out.append(f"#pragma once\n#include <FreeInkType.h>\n#include <InkTypeHint.h>\n\nnamespace {namespace} {{\nnamespace data {{\n")
-    size = len(pool)
-    out.append(array("uint8_t", "geometry", pool))
-    rows = defaultdict(list)
+    out = []
     for i, (name, a, b) in enumerate(banks):
         glyphs = compiled[name][2][a:b]
         base, length = windows[i]
@@ -950,9 +955,206 @@ def build(namespace, faces, characters, skip=False, command="", kerning=True, li
             shapes.append((x0 + 640 | y0 + 768 << 10 | y1 + 256 << 21, x1 + 512 | positions[group] << 12 | len(group) << 24 | units << 29))
         refs = b"".join(records)
         verify(glyphs, shapes, refs, pool[base:base + length])
+        out.append((name, base, length, shapes, refs))
+    return pool, out
+
+
+def face_kerning(font, kept, without=()):
+    try:
+        return pack_kerning(Kerning(font.font, font.cmap, font.location, font.scripts).table([c for c in kept if c not in INVISIBLE and c not in without]), kept, font.em)
+    except Unsupported as error:
+        raise SystemExit(f"{font.path}: {error}. Pass --no-kerning")
+
+
+def ligature_words(font, kept, joined):
+    """Words for Ligatures in FreeInkType.h, longest first for each letter, and the number of ligatures."""
+    place = {c: i for i, c in enumerate(kept)}
+    drawn = {font.cmap[c]: i for i, c in reversed(list(enumerate(kept))) if c in font.cmap}
+    entries = [(place[text[0]], -len(text), *(place[c] for c in text[1:]), drawn[made]) for text, made in joined.items()
+               if made in drawn and all(c in place for c in text) and max(drawn[made], *(place[c] for c in text)) < 65536]
+    words = [abs(v) for entry in sorted(entries) for v in entry]
+    if len(words) > 65535:
+        raise SystemExit(f"{font.path}: too many ligatures. Pass --no-ligatures")
+    return words, len(entries)
+
+
+def face_file(spec, characters, skip=False, kerning=True, ligatures=True, hinting=True, extra_glyphs=None):
+    """One face as the bytes that FaceFile in InkTypeFile.h opens.
+
+    extra_glyphs adds glyphs that have no codepoint, for text shaped elsewhere: {private-use codepoint: glyph name}.
+    """
+    compiled, banks = compile_faces({"face": spec}, characters, skip, ligatures, extra_glyphs)
+    font, kept, glyphs, joined = compiled["face"]
+    pool, packed = pack_banks(compiled, banks)
+    if len(packed) > 8:
+        raise SystemExit(f"{font.path}: too many characters for one file")
+    out = bytearray(88)
+
+    def add(data, align=4):
+        out.extend(bytes(-len(out) % align))
+        at = len(out)
+        out.extend(data)
+        return at
+
+    numbers = lambda kind, values: struct.pack(f"<{len(values)}{kind}", *values)
+    found = ranges([c for c in kept if c < SPECIAL])
+    ranges_at = add(numbers("I", [v for row in found for v in row]))
+    records = [(add(numbers("I", [v for shape in shapes for v in shape])), add(refs, 1), base, length, len(refs), len(shapes))
+               for _, base, length, shapes, refs in packed]
+    geometry = add(pool, 1)
+    banks_at = add(b"".join(struct.pack("<4I2H", shapes, refs, geometry + base, size, length, count) for shapes, refs, base, length, size, count in records))
+    advances_at = add(advances(glyphs), 1)
+    kern = face_kerning(font, kept, extra_glyphs or ()) if kerning else None
+    places, counts = [0] * 5, [0] * 4
+    if kern:
+        classes, starts, used, cells, values, stride = kern
+        places = [add(classes, 1), add(numbers("I", starts)), add(used, 1), add(cells, 1), add(numbers("h", values))]
+        counts = len(cells), len(starts), stride, len(values)
+    words, _ = ligature_words(font, kept, joined)
+    words_at = add(numbers("H", words)) if words else 0
+    zones, across, down = (measure_hints(font) if hinting else None) or ([(0, 0)] * 5, 0, 0)
+    out.extend(bytes(-len(out) % 4))
+    struct.pack_into("<12I6H3h10h2B", out, 0, 0x31544B49, len(out), ranges_at, banks_at, advances_at, *places, counts[0], words_at,
+                     len(found), len(records), *counts[1:], len(words), *font.metrics, *(v for zone in zones for v in zone), across, down)
+    return bytes(out)
+
+
+CARD_BLOCK, CARD_UNIT = 16, 8
+
+
+def card_record(box, units, contours):
+    """One glyph as CardGlyph in InkTypeCard.h opens it."""
+    pieces = [write_contour(p) for p in contours]
+    geometry, places = pack_pool({code for code, _ in pieces})
+    refs = b"".join(sorted((x + 2048 | y + 2048 << 12 | places[code] << 24).to_bytes(5, "little") for code, (x, y) in pieces))
+    x0, y0, x1, y1 = box
+    shape = x0 + 640 | y0 + 768 << 10 | y1 + 256 << 21, x1 + 512 | len(pieces) << 24 | units << 29
+    verify([(0, 0, 0, pieces)], [shape], refs, geometry)
+    record = struct.pack("<2I", *shape) + refs + geometry
+    record += bytes(-len(record) % CARD_UNIT)
+    if len(record) > 255 * CARD_UNIT:
+        raise Unsupported(f"{len(record)} bytes, the limit is {255 * CARD_UNIT}")
+    return record
+
+
+def card_face(spec, characters, fallback=None, kerning=True, ligatures=True, hinting=True, extra_glyphs=None):
+    """(index, records, left out) for CardFace in InkTypeCard.h.
+
+    fallback is a second font for characters that the first lacks or that cannot be stored from it.
+    extra_glyphs is as for face_file(). left out is {codepoint: reason}.
+    """
+    font = Font(spec)
+    second = Font(fallback) if fallback else None
+    have = [c for c in characters if c in font.cmap] if characters else sorted(font.cmap)
+    joined = find_ligatures(font, have) if ligatures else {}
+    names = {c: font.cmap[c] for c in have}
+    names.update(extra_glyphs or {})
+    made_from, free = {}, (c for c in range(0xE000, 0xF900) if c not in font.cmap)
+    for text, made in sorted(joined.items()):  # ligatures without a codepoint get one for private use
+        if made in names.values() or made in made_from.values():
+            continue
+        key = NAMED.get(text, 0)
+        key = key if key and key not in font.cmap else next(free)
+        names[key] = made_from[key] = made
+        font.scripts[key] = next((s for s in map(script_of, text) if s), "")
+    font.cmap.update(names)
+    own_hints = measure_hints(font) if hinting else None
+    hints = own_hints or (measure_hints(second) if hinting and second else None)
+    glyphs, refused = {}, {}
+    for c in sorted({*names, *(c for c in characters or () if second and c in second.cmap)}):
+        for source in (font, second):
+            if not source or c not in source.cmap or (source is second and c in (extra_glyphs or ())):
+                continue
+            try:
+                advance, units, box, contours = source.glyph(c)
+                suits = hintable(SPECIAL if c in made_from else c, contours) and (source is font) == bool(own_hints)
+                record = card_record(box, units | suits << 2, contours) if contours else b""
+            except Unsupported as error:
+                refused[c] = str(error)
+                continue
+            glyphs[c] = source, advance, record
+            refused.pop(c, None)
+            break
+    if not glyphs:
+        raise SystemExit(f"{font.path}: no characters left")
+    if len(glyphs) > 65535:
+        raise SystemExit(f"{font.path}: {len(glyphs)} characters, the limit is 65535")
+
+    kern = None
+    own = sorted(c for c in glyphs if glyphs[c][0] is font and c not in (extra_glyphs or ()))
+    rows = {}
+    if kerning:
+        rows = Kerning(font.font, font.cmap, font.location, font.scripts).table([c for c in own if c not in INVISIBLE])
+    kerned = {c for left, row in rows.items() if row for c in (left, *row)}
+    runs = ranges(sorted(glyphs))
+    first = [r for r in runs if any(a in kerned for a in range(r[0], r[1] + 1))]
+    found, order = {}, []
+    for a, b, _ in first + [r for r in runs if r not in first]:
+        found[a] = a, b, len(order)
+        order += range(a, b + 1)
+    count = sum(b - a + 1 for a, b, _ in first)
+    if kerned:
+        try:
+            kern = pack_kerning(rows, order[:count], font.em)
+        except Unsupported as error:
+            raise SystemExit(f"{font.path}: {error}. Pass --no-kerning")
+
+    records, offsets, widths, mixed = bytearray(), [], [], []
+    for at in range(0, len(order), CARD_BLOCK):
+        block = [glyphs[c] for c in order[at:at + CARD_BLOCK]]
+        offsets.append(len(records))
+        for _, _, record in block:
+            records += record
+        advance = [a for _, a, _ in block]
+        if len(set(advance)) == 1:
+            widths.append(advance[0])
+        else:
+            widths.append(0x8000 | len(mixed) // CARD_BLOCK)
+            mixed += advance + [0] * (CARD_BLOCK - len(advance))
+    out = bytearray(104)
+
+    def add(kind, values):
+        data = bytes(values) if kind == "B" else struct.pack(f"<{len(values)}{kind}", *values)
+        out.extend(bytes(-len(out) % 4))
+        at = len(out)
+        out.extend(data)
+        return at
+
+    places = [add("I", [v for a in sorted(found) for v in found[a]]), add("I", offsets), add("H", widths),
+              add("B", [len(glyphs[c][2]) // CARD_UNIT for c in order]), add("H", mixed)]
+    kern_places, counts = [0] * 5, [0] * 4
+    if kern:
+        classes, starts, used, cells, values, stride = kern
+        kern_places = [add("B", classes), add("I", starts), add("B", used), add("B", cells), add("h", values)]
+        counts = len(cells), len(starts), stride, len(values)
+    words, _ = ligature_words(font, order, {t: m for t, m in joined.items() if all(c in glyphs for c in t)})
+    words_at = add("H", words)
+    zones, across, down = hints or ([(0, 0)] * 5, 0, 0)
+    out.extend(bytes(-len(out) % 4))
+    struct.pack_into("<15I7H3h10h2BH", out, 0, 0x31434B49, len(out), *places, *kern_places, counts[0], words_at, len(order),
+                     len(found), len(mixed) // CARD_BLOCK, count, *counts[1:], len(words), *font.metrics,
+                     *(v for zone in zones for v in zone), across, down, 0)
+    return bytes(out), bytes(records), refused
+
+
+def build(namespace, faces, characters, skip=False, command="", kerning=True, ligatures=True, hinting=True):
+    """Header text for {name: font spec}, and its size in flash."""
+    compiled, banks = compile_faces(faces, characters, skip, ligatures)
+    pool, packed = pack_banks(compiled, banks)
+
+    out = [f"// Written by FreeInkType's inktype_font.py. Do not edit.\n//   {command}\n"
+           "// The outlines keep the licence of the fonts they came from:\n"]
+    for name, (font, *_) in compiled.items():
+        label = lambda i: re.sub(r"\s+", " ", font.font["name"].getDebugName(i) or "").strip()
+        out.append(f"//   {name}: {label(4) or Path(font.path).name}. {label(0)[:160]}\n".rstrip() + "\n")
+    out.append(f"#pragma once\n#include <FreeInkType.h>\n#include <InkTypeHint.h>\n\nnamespace {namespace} {{\nnamespace data {{\n")
+    size = len(pool)
+    out.append(array("uint8_t", "geometry", pool))
+    rows = defaultdict(list)
+    for i, (name, base, length, shapes, refs) in enumerate(packed):
         out.append(array("freeink::inktype::Shape", f"shapes{i}", (f"{{{v}u,{r}u}}" for v, r in shapes), 8))
         out.append(array("uint8_t", f"refs{i}", refs or [0]))
-        rows[name].append(f"{{shapes{i},refs{i},geometry+{base},{length},{len(glyphs)}}}")
+        rows[name].append(f"{{shapes{i},refs{i},geometry+{base},{length},{len(shapes)}}}")
         size += 8 * len(shapes) + len(refs)
     named = {}
 
@@ -975,11 +1177,7 @@ def build(namespace, faces, characters, skip=False, command="", kerning=True, li
         ascent, descent, gap = font.metrics
         kern = "nullptr"
         if kerning:
-            shown = [c for c in kept if c not in INVISIBLE]
-            try:
-                packed = pack_kerning(Kerning(font.font, font.cmap, font.location, font.scripts).table(shown), kept, font.em)
-            except Unsupported as error:
-                raise SystemExit(f"{font.path}: {error}. Pass --no-kerning")
+            packed = face_kerning(font, kept)
             if packed:
                 before = size
                 classes, starts, used, cells, values, stride = packed
@@ -990,18 +1188,12 @@ def build(namespace, faces, characters, skip=False, command="", kerning=True, li
                 kern = f"&data::{name}Kerning"
                 print(f"{name}: {size - before} bytes of kerning", file=sys.stderr)
         join = hints = "nullptr"
-        place = {c: i for i, c in enumerate(kept)}
-        drawn = {font.cmap[c]: i for i, c in reversed(list(enumerate(kept)))}
-        entries = [(place[text[0]], -len(text), *(place[c] for c in text[1:]), drawn[made]) for text, made in joined.items()
-                   if made in drawn and all(c in place for c in text) and max(drawn[made], *(place[c] for c in text)) < 65536]
-        if entries:
-            words = [abs(v) for entry in sorted(entries) for v in entry]  # longest first for each letter
-            if len(words) > 65535:
-                raise SystemExit(f"{font.path}: too many ligatures. Pass --no-ligatures")
+        words, count = ligature_words(font, kept, joined)
+        if words:
             out.append(f"inline constexpr freeink::inktype::Ligatures {name}Ligatures{{{shared('uint16_t', 'ligatures', words, each=2)},{len(words)}}};\n")
             size += 8
             join = f"&data::{name}Ligatures"
-            print(f"{name}: {len(entries)} ligatures", file=sys.stderr)
+            print(f"{name}: {count} ligatures", file=sys.stderr)
         measured = measure_hints(font) if hinting else None
         if measured:
             zones, across, down = measured
@@ -1025,7 +1217,7 @@ def parse_characters(text):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    cli.add_argument("output", type=Path, help="header to write")
+    cli.add_argument("output", type=Path, help="header to write, or one face as a file if it does not end in .h")
     cli.add_argument("faces", nargs="+", metavar="NAME=FILE[@AXIS=VALUE,...]")
     cli.add_argument("--namespace", help="C++ namespace, by default from the file name")
     cli.add_argument("--chars", action="append", default=[], help="hexadecimal codepoints and ranges, such as 20-7E,400-4FF")
@@ -1036,6 +1228,8 @@ def main():
     cli.add_argument("--no-kerning", action="store_true", help="leave out kerning, to save flash")
     cli.add_argument("--no-ligatures", action="store_true", help="leave out ligatures")
     cli.add_argument("--no-hinting", action="store_true", help="draw the face without automatic hinting")
+    cli.add_argument("--card", action="store_true", help="write an index and a .glyphs file for InkTypeCard.h, for fonts too large for memory")
+    cli.add_argument("--fallback", help="with --card, a font for characters that the face lacks")
     args = cli.parse_args()
     faces = {}
     for item in args.faces:
@@ -1050,12 +1244,30 @@ def main():
         chosen |= {ord(c) for c in path.read_text(encoding="utf-8") if c.isprintable()}
     if args.latin or not (chosen or args.all):
         chosen |= parse_characters(LATIN)
+    options = dict(kerning=not args.no_kerning, ligatures=not args.no_ligatures, hinting=not args.no_hinting)
+    characters = None if args.all else sorted(chosen)
+    if args.card:
+        if len(faces) != 1:
+            cli.error("a card font holds one face")
+        index, records, refused = card_face(*faces.values(), characters, args.fallback, **options)
+        for c, why in refused.items():
+            print(f"left out U+{c:04X}: {why}", file=sys.stderr)
+        args.output.write_bytes(index)
+        args.output.with_suffix(".glyphs").write_bytes(records)
+        print(f"{args.output}: {len(index)} bytes, and {len(records)} bytes of glyphs", file=sys.stderr)
+        return
+    if args.output.suffix != ".h":
+        if len(faces) != 1:
+            cli.error("a file holds one face")
+        data = face_file(*faces.values(), characters, args.skip_unsupported, **options)
+        args.output.write_bytes(data)
+        print(f"{args.output}: {len(data)} bytes", file=sys.stderr)
+        return
     namespace = args.namespace or re.sub(r"(?<=[a-z0-9])(?=[A-Z])|\W+", "_", args.output.stem).lower()
     if not re.fullmatch(r"[A-Za-z_]\w*", namespace):
         cli.error("pass --namespace, the file name does not make a C++ name")
     command = " ".join(["inktype_font.py", args.output.name] + [f"{n}={Path(s.partition('@')[0]).name}{''.join(s.partition('@')[1:])}" for n, s in faces.items()])
-    text, size = build(namespace, faces, None if args.all else sorted(chosen), args.skip_unsupported, command, not args.no_kerning,
-                       not args.no_ligatures, not args.no_hinting)
+    text, size = build(namespace, faces, characters, args.skip_unsupported, command, **options)
     args.output.write_text(text, encoding="utf-8")
     print(f"{args.output}: {size} bytes of flash", file=sys.stderr)
 

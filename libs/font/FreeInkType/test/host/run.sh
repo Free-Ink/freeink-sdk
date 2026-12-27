@@ -21,6 +21,6 @@ c++ -std=c++17 -O1 -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-fun
   -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$ROOT/include" -I"$BUILD_DIR" -isystem "$SDK_ROOT/libs/font/FreeInkFont/third_party/stb" \
   "$SCRIPT_DIR/InkTypeTest.cpp" -o "$BUILD_DIR/inktype-test"
-"$BUILD_DIR/inktype-test" "$FONT"
+"$BUILD_DIR/inktype-test" "$FONT" "$BUILD_DIR"
 
 echo "FreeInkType host test: OK"

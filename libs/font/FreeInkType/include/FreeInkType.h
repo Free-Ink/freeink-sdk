@@ -91,6 +91,9 @@ struct Region {
 };
 
 using Workspace = BandWorkspace<BAND>;
+// Room to scan a whole letter of Han at once, up to 40 pixels high. About 8.4 KB. The usual workspace
+// decodes such a letter several times, because it holds a few rows at a time.
+using LargeWorkspace = BandWorkspace<60>;
 constexpr int MAX_PPEM = 65535;
 
 // Glyph index of a codepoint, or -1 if the face does not have it.
@@ -210,7 +213,12 @@ __attribute__((noinline)) inline bool measure(const Face& face, int index, int p
   if (px < 1 || px > MAX_PPEM || !find(face, index, glyph)) return false;
   const Shape& s = *glyph.shape;
   const int em = s.em();
-  auto down = [&](int v) { return int((int64_t(v) * px - (v < 0 ? em - 1 : 0)) / em); };
+  // 32 bits are enough at the usual sizes, and much faster on a chip without 64-bit division.
+  const bool small = px < 1024;
+  auto down = [&](int v) {
+    const int up = v < 0 ? em - 1 : 0;
+    return small ? (v * px - up) / em : int((int64_t(v) * px - up) / em);
+  };
   const uint8_t* pair = face.advances + (index / 2) * 3;
   const unsigned side = index & 1;
   const int advance = pair[side] + 256 * ((pair[2] >> (4 * side)) & 15);
@@ -218,7 +226,7 @@ __attribute__((noinline)) inline bool measure(const Face& face, int index, int p
   box.top = -down(-s.yMax());
   box.width = -down(-s.xMax()) - box.left;
   box.height = box.top - down(s.yMin());
-  box.advance16 = int((int64_t(advance) * px * 16 + 500) / 1000);
+  box.advance16 = small ? (advance * px * 16 + 500) / 1000 : int((int64_t(advance) * px * 16 + 500) / 1000);
   return true;
 }
 }  // namespace detail
@@ -246,8 +254,9 @@ inline int kerningGlyphs(const Face& face, int first, int second, int px) {
   if (!(used[byte] >> bit & 1)) return 0;
   unsigned cell = k.rows[row - 1] + unsigned(__builtin_popcount(used[byte] & ((1u << bit) - 1)));
   for (unsigned i = 0; i < byte; ++i) cell += unsigned(__builtin_popcount(used[i]));
-  const int64_t scaled = int64_t(k.values[k.cells[cell]]) * px * 16;
-  return int((scaled + (scaled < 0 ? -500 : 500)) / 1000);
+  const int value = k.values[k.cells[cell]];
+  if (px < 1024) return (value * px * 16 + (value < 0 ? -500 : 500)) / 1000;
+  return int((int64_t(value) * px * 16 + (value < 0 ? -500 : 500)) / 1000);
 }
 
 inline int kerning(const Face& face, uint32_t first, uint32_t second, int px) {
@@ -256,15 +265,20 @@ inline int kerning(const Face& face, uint32_t first, uint32_t second, int px) {
 
 // Draws one glyph by index. Returns the bytes written, 0 for a blank glyph, -1 for a missing
 // glyph or bad size, -2 if the buffer is too small, or -3 and -4 for damaged font data.
-__attribute__((noinline)) inline int drawGlyph(Workspace& work, const Face& face, int index, int px, Metrics& box, uint8_t* pixels, size_t capacity) {
+// Give it a LargeWorkspace to draw many complex letters faster. The pixels are the same.
+template <int Rows>
+__attribute__((noinline)) int drawGlyph(BandWorkspace<Rows>& work, const Face& face, int index, int px, Metrics& box, uint8_t* pixels, size_t capacity) {
+  static_assert(Rows >= BAND, "Use Workspace or LargeWorkspace");
   detail::Glyph glyph;
   if (!pixels || !detail::measure(face, index, px, box, glyph)) return -1;
   const Shape& shape = *glyph.shape;
   if (!shape.count()) return 0;
-  if (px > 255 || box.width > CONTOUR_WIDTH || box.height > 255)
-    return detail::drawTiles(work, glyph, px, box, {0, 0, box.width, box.height}, pixels, capacity);
+  if (px > 255 || box.width > CONTOUR_WIDTH || box.height > 255) {
+    if constexpr (Rows == BAND) return detail::drawTiles(work, glyph, px, box, {0, 0, box.width, box.height}, pixels, capacity);
+    return -1;  // Only Workspace draws letters this large
+  }
   const Bank& bank = *glyph.bank;
-  return render<BAND, false, false, true>(&work, bank.refs + shape.offset(), shape.count(), bank.geometry, bank.length, shape.em(), px,
+  return render<Rows, false, false, true>(&work, bank.refs + shape.offset(), shape.count(), bank.geometry, bank.length, shape.em(), px,
                                           box.left, box.top, box.width, box.height, pixels, capacity, true);
 }
 

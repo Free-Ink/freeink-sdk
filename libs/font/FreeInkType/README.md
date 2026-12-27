@@ -63,6 +63,22 @@ Small text looks sharper with the automatic hinter in [InkTypeHint.h](include/In
 
 Cache drawn letters if you use them again. The engine keeps nothing between calls.
 
+## Fonts from a file
+
+A face can also be a file, for fonts that people install.
+
+```sh
+uv run --with fonttools libs/font/FreeInkType/tools/inktype_font.py MyFont.face regular=MyFont-Regular.ttf
+uv run --with fonttools libs/font/FreeInkType/tools/inktype_font.py --card MyFont.index regular=MyFont-Regular.ttf
+```
+
+- The first command writes one block, because the name does not end in `.h`. Open it with `FaceFile` in [InkTypeFile.h](include/InkTypeFile.h) and draw as above. The whole block must be in memory or mapped flash.
+- `--card` writes an index and `MyFont.index.glyphs`. Only the index has to be in memory. Open it with `CardFace` in [InkTypeCard.h](include/InkTypeCard.h). `place` tells where a letter is in the second file. Read those bytes, at most 2,040, and draw them with `CardGlyph`. Use this for large fonts: a Japanese style of about 24,000 letters has an index of 56 KB and 6 MB of outlines.
+- To draw many letters of Han, give `drawGlyph` a `LargeWorkspace` (about 8.4 KB). It decodes each letter once, and the pixels are the same. Letters for which `CardGlyph::hinted()` is true still need `drawHinted`.
+- `--fallback`, with `--card`, names a second font for characters the first one lacks.
+
+Both readers check the data, so a damaged file is refused or draws wrong letters, but never reads outside its memory.
+
 ## Limits
 
 - Kerning covers pairs of letters, to within 2/1000 em. Rules that depend on more than two letters are left out.

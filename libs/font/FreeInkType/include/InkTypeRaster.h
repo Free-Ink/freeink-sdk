@@ -28,7 +28,7 @@ constexpr int CONTOUR_WIDTH = 109; // Widest glyph or tile, in pixels
 
 // Working memory for drawing. BandWorkspace<12> takes about 1.9 KB. BandWorkspace<1> is smaller and slower.
 template<int Rows> struct BandWorkspace {
-  static constexpr int capacity=Rows==1 ? MAX_HITS : 192;
+  static constexpr int capacity=Rows==1 ? MAX_HITS : 16*Rows;
   static constexpr int maxRows=Rows==1 ? 1 : capacity/8;
   uint16_t hits[capacity*SAMPLES];
   uint8_t count[maxRows*SAMPLES];
@@ -257,6 +257,8 @@ struct TileScale {
 // Gray steps. Even splits coverage at 25, 50 and 75 percent. Mono is black from 38 percent.
 enum class Shades : uint8_t { Usual, Even, Mono };
 
+#pragma GCC push_options
+#pragma GCC optimize("O2")
 template<bool tiled, bool axis=false> struct ScanRaster {
   uint16_t* hits;
   uint8_t* count;
@@ -514,6 +516,8 @@ template<bool tiled, bool axis=false> struct ScanRaster {
     return true;
   }
 };
+
+#pragma GCC pop_options
 
 template<int Rows, bool small=false, bool differences=false, bool phrases=false, bool axis=false> int render(BandWorkspace<Rows>* memory, const uint8_t* refs, int count, const uint8_t* data, size_t length,
                       int em, int ppem, int left, int top, int width, int height, uint8_t* out, size_t capacity,bool packed=false, unsigned hint=0, bool bars=false) {

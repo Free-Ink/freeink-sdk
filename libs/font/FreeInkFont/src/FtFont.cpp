@@ -2,6 +2,7 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_ADVANCES_H
 #include FT_MODULE_H
 #include FT_MULTIPLE_MASTERS_H
 #include FT_OUTLINE_H
@@ -644,6 +645,15 @@ FtFont::GlyphId FtFont::glyphId(const uint32_t codepoint) const {
 
 bool FtFont::metrics26_6(const uint32_t codepoint, const uint32_t pixelSize26_6, GlyphMetrics& out) {
   return metricsGlyph26_6(glyphId(codepoint), pixelSize26_6, out);
+}
+
+int32_t FtFont::advanceGlyph26_6(const GlyphId glyph, const uint32_t pixelSize26_6) {
+  if (!glyph || !face_ || !ensureSize26_6(pixelSize26_6)) return -1;
+  auto face = static_cast<FT_Face>(face_);
+  FT_Fixed units = 0;
+  if (FT_Get_Advance(face, glyph, FT_LOAD_NO_SCALE | FT_ADVANCE_FLAG_FAST_ONLY, &units) != 0) return -1;
+  // As FT_Load_Glyph derives linearHoriAdvance.
+  return fixed16_16To26_6(FT_MulDiv(units, face->size->metrics.x_scale, 64));
 }
 
 bool FtFont::metricsGlyph26_6(const GlyphId glyph, const uint32_t pixelSize26_6, GlyphMetrics& out) {

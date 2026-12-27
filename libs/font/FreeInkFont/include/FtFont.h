@@ -161,6 +161,10 @@ class FtFont : public RasterFont {
   GlyphId glyphId(uint32_t codepoint) const;
   bool metrics26_6(uint32_t codepoint, uint32_t pixelSize26_6, GlyphMetrics& out);
   bool metricsGlyph26_6(GlyphId glyph, uint32_t pixelSize26_6, GlyphMetrics& out);
+  // metricsGlyph26_6()'s advance from the metrics table alone, without loading
+  // the outline: laying out text from a streamed font needs only widths. -1
+  // when only loading the glyph can tell (some variable fonts).
+  int32_t advanceGlyph26_6(GlyphId glyph, uint32_t pixelSize26_6);
   int32_t kerning26_6(uint32_t left, uint32_t right, uint32_t pixelSize26_6);
   int32_t kerningGlyphs26_6(GlyphId left, GlyphId right, uint32_t pixelSize26_6);
   bool lineMetrics26_6(uint32_t pixelSize26_6, LineMetrics& out);

@@ -126,6 +126,17 @@ int main(int argc, char** argv) {
          "metricsGlyph26_6() preserves fractional pixel sizing");
   expect(font.rasterizeGlyph26_6(glyphA, kFractionalSize26_6) != nullptr,
          "rasterizeGlyph26_6() renders an explicit glyph ID");
+  int known = 0;
+  bool widthsAgree = true;
+  for (FtFont::GlyphId glyph = 1; glyph < 3000; ++glyph) {
+    FtFont::GlyphMetrics loaded;
+    const int32_t advance = font.advanceGlyph26_6(glyph, kFractionalSize26_6);
+    if (advance < 0 || !font.metricsGlyph26_6(glyph, kFractionalSize26_6, loaded)) continue;
+    ++known;
+    widthsAgree = widthsAgree && advance == loaded.advance26_6;
+  }
+  expect(known > 2000 && widthsAgree, "advanceGlyph26_6() matches the advance of a loaded glyph");
+  expect(font.advanceGlyph26_6(0, kFractionalSize26_6) == -1, "advanceGlyph26_6() rejects a missing glyph");
   FtFont::LineMetrics fractionalLine;
   expect(font.lineMetrics26_6(kFractionalSize26_6, fractionalLine) && fractionalLine.height26_6 > 0,
          "lineMetrics26_6() reports fixed-point line metrics");

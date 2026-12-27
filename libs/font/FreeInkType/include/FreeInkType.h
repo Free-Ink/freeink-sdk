@@ -1,0 +1,226 @@
+#pragma once
+
+// FreeInk SDK: compact outline fonts (FreeInkType).
+//
+// A Face is a font compiled into the firmware as compressed outlines. It draws
+// at any pixel size, needs no font file and no heap, and stores each letter once
+// instead of once per size. Make one from a TTF or OTF with tools/inktype_font.py.
+//
+//   #include <FreeInkType.h>
+//   #include "MyFont.h"                       // written by inktype_font.py
+//
+//   freeink::inktype::Workspace work;         // about 1.9 KB, reusable
+//   uint8_t pixels[1024];
+//   freeink::inktype::Metrics box;
+//   int bytes = freeink::inktype::draw(work, my_font::regular, 'g', 29, box, pixels, sizeof pixels);
+//
+// Pixels are 2-bit, darkest = 3, packed four to a byte from the high bits with
+// no padding between rows. Sizes are pixels per em.
+
+#include "InkTypeRaster.h"
+
+namespace freeink {
+namespace inktype {
+
+// Bounds and contour list of one glyph. inktype_font.py packs these fields.
+struct Shape {
+  uint32_t vertical, record;
+  int xMin() const { return int(vertical & 1023) - 640; }
+  int yMin() const { return int((vertical >> 10) & 2047) - 768; }
+  int yMax() const { return int(vertical >> 21) - 256; }
+  int xMax() const { return int(record & 4095) - 512; }
+  unsigned offset() const { return 5 * ((record >> 12) & 4095); }
+  unsigned count() const { return (record >> 24) & 31; }
+  int em() const { return 1000 >> ((record >> 29) & 3); }
+};
+static_assert(sizeof(Shape) == 8, "Shape is stored in flash as two words");
+
+// Codepoints first..last use glyphs index, index + 1, ...
+struct Range {
+  uint32_t first, last, index;
+};
+
+// A run of glyphs whose contours share one 64 KB window.
+struct Bank {
+  const Shape* shapes;
+  const uint8_t* refs;
+  const uint8_t* geometry;
+  uint16_t length;
+  uint16_t glyphs;
+};
+
+struct Face {
+  const Range* ranges;
+  const Bank* banks;
+  const uint8_t* advances;  // Two 12-bit advances in every three bytes, 1000 units per em
+  uint16_t rangeCount;
+  uint16_t bankCount;
+  int16_t ascent, descent, lineGap;  // 1000 units per em, descent is negative
+};
+
+struct Metrics {
+  int left, top;      // Offset of the top left pixel from the pen, y up
+  int width, height;
+  int advance16;      // Advance in sixteenths of a pixel
+};
+
+struct Region {
+  int x, y, width, height;
+};
+
+using Workspace = BandWorkspace<BAND>;
+constexpr int MAX_PPEM = 65535;
+
+// Glyph index of a codepoint, or -1 if the face does not have it.
+inline int lookup(const Face& face, uint32_t codepoint) {
+  unsigned low = 0, high = face.rangeCount;
+  while (low < high) {
+    const unsigned mid = (low + high) / 2;
+    const Range& r = face.ranges[mid];
+    if (codepoint < r.first)
+      high = mid;
+    else if (codepoint > r.last)
+      low = mid + 1;
+    else
+      return int(r.index + (codepoint - r.first));
+  }
+  return -1;
+}
+
+namespace detail {
+struct Glyph {
+  const Bank* bank;
+  const Shape* shape;
+};
+
+inline bool find(const Face& face, int index, Glyph& out) {
+  if (index < 0) return false;
+  for (unsigned i = 0; i < face.bankCount; ++i) {
+    const Bank& bank = face.banks[i];
+    if (index < bank.glyphs) {
+      out = {&bank, bank.shapes + index};
+      return true;
+    }
+    index -= bank.glyphs;
+  }
+  return false;
+}
+
+__attribute__((noinline)) inline int drawTiles(Workspace& work, const Glyph& glyph, int px, const Metrics& box, Region area, uint8_t* pixels,
+                     size_t capacity) {
+  if (!pixels || area.x < 0 || area.y < 0 || area.width <= 0 || area.height <= 0 || area.width > box.width - area.x ||
+      area.height > box.height - area.y)
+    return -1;
+  const int64_t count = int64_t(area.width) * area.height;
+  if (count > INT32_MAX || size_t((count + 3) / 4) > capacity) return -2;
+  const int bytes = int((count + 3) / 4);
+  memset(pixels, 0, bytes);
+  const Bank& bank = *glyph.bank;
+  const Shape& shape = *glyph.shape;
+  const int em = shape.em();
+  const int64_t factor = (int64_t(px) * UNIT * 65536 + em / 2) / em;
+  for (int col = 0; col < area.width; col += CONTOUR_WIDTH) {
+    const int width = area.width - col < CONTOUR_WIDTH ? area.width - col : CONTOUR_WIDTH;
+    ScanRaster<true> raster{work.hits,
+                            work.count,
+                            work.ink,
+                            0,
+                            {factor, area.x + col, box.width},
+                            width,
+                            box.height,
+                            area.y,
+                            {box.left * UNIT, box.top * UNIT},
+                            px <= 13 && box.width <= 6 && box.height <= 6,
+                            8,
+                            false,
+                            px >= 17 && px <= 25};
+    const int end = area.y + area.height;
+    while (raster.band < end) {
+      raster.rows = Workspace::capacity / raster.stride;
+      if (raster.rows > end - raster.band) raster.rows = end - raster.band;
+      memset(work.count, 0, raster.rows * SAMPLES);
+      for (unsigned i = 0; i < shape.count(); ++i) {
+        const uint8_t* p = bank.refs + shape.offset() + 5 * i;
+        const int x = int(p[0] + 256 * (p[1] & 15)) - 2048;
+        const int y = int((p[1] >> 4) + 16 * p[2]) - 2048;
+        const unsigned offset = p[3] + 256 * p[4];
+        if (offset >= bank.length) return -3;
+        const Cursor cursor{bank.geometry + offset, bank.geometry + bank.length, true, false};
+        if (!raster.contour(PhraseCursor{cursor, bank.geometry}, x, y)) {
+          if (!raster.overflow || raster.stride == MAX_HITS) return -3;
+          break;
+        }
+      }
+      if (raster.overflow) {
+        raster.overflow = false;
+        raster.stride = MAX_HITS;
+        continue;
+      }
+      if (!raster.emit(pixels, area.y, area.width, col)) return -4;
+      raster.band += raster.rows;
+    }
+  }
+  return bytes;
+}
+
+__attribute__((noinline)) inline bool measure(const Face& face, int index, int px, Metrics& box, Glyph& glyph) {
+  if (px < 1 || px > MAX_PPEM || !find(face, index, glyph)) return false;
+  const Shape& s = *glyph.shape;
+  const int em = s.em();
+  auto down = [&](int v) { return int((int64_t(v) * px - (v < 0 ? em - 1 : 0)) / em); };
+  const uint8_t* pair = face.advances + (index / 2) * 3;
+  const unsigned side = index & 1;
+  const int advance = pair[side] + 256 * ((pair[2] >> (4 * side)) & 15);
+  box.left = down(s.xMin());
+  box.top = -down(-s.yMax());
+  box.width = -down(-s.xMax()) - box.left;
+  box.height = box.top - down(s.yMin());
+  box.advance16 = int((int64_t(advance) * px * 16 + 500) / 1000);
+  return true;
+}
+}  // namespace detail
+
+// Bounds and advance of one glyph. Returns its index, or -1 if there is none.
+inline int measureGlyph(const Face& face, int index, int px, Metrics& box) {
+  detail::Glyph glyph;
+  return detail::measure(face, index, px, box, glyph) ? index : -1;
+}
+
+inline int measure(const Face& face, uint32_t codepoint, int px, Metrics& box) {
+  return measureGlyph(face, lookup(face, codepoint), px, box);
+}
+
+// Draws one glyph by index. Returns the bytes written, 0 for a blank glyph, -1 for a missing
+// glyph or bad size, -2 if the buffer is too small, or -3 and -4 for damaged font data.
+__attribute__((noinline)) inline int drawGlyph(Workspace& work, const Face& face, int index, int px, Metrics& box, uint8_t* pixels, size_t capacity) {
+  detail::Glyph glyph;
+  if (!pixels || !detail::measure(face, index, px, box, glyph)) return -1;
+  const Shape& shape = *glyph.shape;
+  if (!shape.count()) return 0;
+  if (px > 255 || box.width > CONTOUR_WIDTH || box.height > 255)
+    return detail::drawTiles(work, glyph, px, box, {0, 0, box.width, box.height}, pixels, capacity);
+  const Bank& bank = *glyph.bank;
+  return render<BAND, false, false, true>(&work, bank.refs + shape.offset(), shape.count(), bank.geometry, bank.length, shape.em(), px,
+                                          box.left, box.top, box.width, box.height, pixels, capacity, true);
+}
+
+inline int draw(Workspace& work, const Face& face, uint32_t codepoint, int px, Metrics& box, uint8_t* pixels, size_t capacity) {
+  return drawGlyph(work, face, lookup(face, codepoint), px, box, pixels, capacity);
+}
+
+// Draws part of a glyph, for letters larger than memory allows. The area starts at the top left of
+// the measured glyph.
+inline int drawRegion(Workspace& work, const Face& face, uint32_t codepoint, int px, Region area, uint8_t* pixels, size_t capacity) {
+  detail::Glyph glyph;
+  Metrics box;
+  if (!detail::measure(face, lookup(face, codepoint), px, box, glyph)) return -1;
+  return detail::drawTiles(work, glyph, px, box, area, pixels, capacity);
+}
+
+inline int pixelAt(const uint8_t* pixels, int width, int x, int y) {
+  const int i = y * width + x;
+  return pixels[i / 4] >> (6 - 2 * (i & 3)) & 3;
+}
+
+}  // namespace inktype
+}  // namespace freeink

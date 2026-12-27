@@ -10,7 +10,7 @@
 // The glyph is unpacked once into Outline (about 0.9 KB). It can be made heavier
 // first, for menu text.
 
-#include "InkTypeRaster.h"
+#include "FreeInkType.h"
 
 namespace freeink {
 namespace inktype {
@@ -456,6 +456,21 @@ int renderHinted(BandWorkspace<Rows>* memory, Outline& o, const HintOptions& opt
     raster.band += raster.rows;
   }
   return int(bytes);
+}
+
+// drawGlyph() with hinting. Letters that do not suit it, and sizes above 64, are drawn without.
+inline int drawHinted(Workspace& work, Outline& outline, const Face& face, int index, int px, Metrics& box,
+                      uint8_t* pixels, size_t capacity) {
+  detail::Glyph glyph;
+  if (!pixels || !detail::measure(face, index, px, box, glyph)) return -1;
+  const Shape& shape = *glyph.shape;
+  if (!face.hints || !shape.hinted() || px > 64 || box.width > CONTOUR_WIDTH - 2 || box.height > 255)
+    return drawGlyph(work, face, index, px, box, pixels, capacity);
+  const Bank& bank = *glyph.bank;
+  HintOptions options;
+  options.style = face.hints;
+  return renderHinted(&work, outline, options, bank.refs + shape.offset(), int(shape.count()), bank.geometry,
+                      bank.length, shape.em(), px, box.left, box.top, box.width, box.height, pixels, capacity);
 }
 
 }  // namespace inktype

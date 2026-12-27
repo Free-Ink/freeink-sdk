@@ -3,10 +3,10 @@
 Compact fonts for firmware. A compiler turns a TTF or OTF into a C++ header of compressed outlines, and the engine draws them straight from flash. Each letter is stored once and draws at any size.
 
 - No font file, heap or decompression buffer. Drawing needs one reusable workspace of about 1.9 KB.
-- About 7 KB of code on the ESP32-C3, plus the font. A Latin face of 469 characters takes 17 KB to 26 KB.
+- About 7 KB of code on the ESP32-C3, or 13 KB with hinting, kerning and ligatures, plus the font. A Latin face of 469 characters takes 17 KB to 26 KB, and its kerning often 3 KB to 15 KB more.
 - Output is packed 2-bit gray, ready for an e-paper reader.
 
-Use [FreeInkFont](../FreeInkFont) instead when people load their own font files, or when you need kerning.
+Use [FreeInkFont](../FreeInkFont) instead when people load their own font files.
 
 ## Compile a font
 
@@ -26,7 +26,9 @@ Each `NAME=FILE` becomes a face. Put the styles of a family in one header, becau
 | `--text strings.txt` | every character used in a UTF-8 file |
 | `--all` | everything in the font |
 
-The options add up. Set the axes of a variable font after an `@`, separated by commas: `regular=Family.ttf@wght=400,opsz=12`. If the font has an optical size axis (`opsz`), set it: some fonts default to a display size whose thin strokes vanish in body text.
+The options add up. The header also gets the font's kerning and ligatures, and measurements for hinting. `--no-kerning` leaves out the font's kerning, which can save a lot in fonts that kern every accented letter separately. The compiler prints how much it takes. `--no-ligatures` and `--no-hinting` save very little.
+
+Set the axes of a variable font after an `@`, separated by commas: `regular=Family.ttf@wght=400,opsz=12`. If the font has an optical size axis (`opsz`), set it: some fonts default to a display size whose thin strokes vanish in body text.
 
 The outlines keep the font's licence. Check that it allows embedding, and ship its notice with your firmware.
 
@@ -46,22 +48,26 @@ int bytes = inktype::draw(work, my_font::regular, U'é', 29, box, pixels, sizeof
 for (int y = 0; bytes > 0 && y < box.height; ++y)
   for (int x = 0; x < box.width; ++x)
     blend(penX + box.left + x, baseline - box.top + y, inktype::pixelAt(pixels, box.width, x, y));
-penX16 += box.advance16;
+penX16 += box.advance16;  // plus kerning(face, letter, next, size)
 ```
 
 `draw` returns the bytes written, 0 for a blank glyph such as a space, or a negative error. Sizes are pixels per em. Pixels run from 0 to 3 (darkest), four to a byte from the high bits, with no padding between rows. `advance16` is in sixteenths of a pixel, so add up a line before rounding.
 
 - `measure` gives the box and advance without drawing. The box can be slightly larger than the ink.
+- `glyphAt(face, text, count, used)` finds the glyph for the start of a text, and `used` is how many characters it replaces. It is more than one for a ligature such as ffi. Measure, kern and draw the result with `measureGlyph`, `kerningGlyphs` and `drawGlyph`. Use `lookup` instead when letters are spaced out.
+- `kerning(face, first, second, px)` is the space to add between two letters, in sixteenths of a pixel. It is usually negative. Add it to the pen before you draw the second letter.
 - `drawRegion` draws part of a letter, for sizes too large to hold in memory.
 - `Face::ascent`, `descent` and `lineGap` are in thousandths of an em.
 
-Small text looks sharper with the automatic hinter in [InkTypeHint.h](include/InkTypeHint.h). It moves stems and flat edges to whole pixels at any size, and can make letters heavier for menus. It needs a few measurements of the face. [FreeInkNoto](../FreeInkNoto) shows how to use it.
+Small text looks sharper with the automatic hinter in [InkTypeHint.h](include/InkTypeHint.h). `drawHinted` moves the stems and flat edges of Latin, Greek and Cyrillic letters to whole pixels, up to 64 pixels per em. It needs an `Outline` of about 0.8 KB as well as the workspace. The metrics do not change. The hinter can also make letters heavier for menus: see how [FreeInkNoto](../FreeInkNoto) calls `renderHinted`.
 
 Cache drawn letters if you use them again. The engine keeps nothing between calls.
 
 ## Limits
 
-- Kerning, ligatures and the hints in the font are not converted. Letters map one to one from codepoints, so Arabic, Indic and other scripts that need shaping will not join or reorder.
+- Kerning covers pairs of letters, to within 2/1000 em. Rules that depend on more than two letters are left out.
+- Ligatures are the ones a font uses by default. Rules that look at the letters around them, and rules for one language, are left out.
+- The hints in the font are not converted. Letters map one to one from codepoints, so Arabic, Indic and other scripts that need shaping will not join or reorder.
 - Outlines are rounded to 1000 units per em, and very large glyphs to 500.
 - A glyph can have 31 contours and 24 edges on any horizontal line. The compiler names the characters that do not fit. `--skip-unsupported` leaves them out.
 - Chinese and Japanese fonts compile, but whole character sets are large, because this format stores each character in full.

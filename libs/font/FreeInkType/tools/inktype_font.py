@@ -7,7 +7,8 @@
 Each NAME=FILE becomes one face in the header. Faces in one header share repeated outlines, so compile the styles of a
 family together. Variable fonts take axis values after an @. Choose characters with --chars, --text or --all.
 
-Outlines are rounded to 1000 units per em. Kerning, ligatures and hinting are not converted.
+Outlines are rounded to 1000 units per em. Kerning is kept to within 2 units. Ligatures are
+converted. The hints in the font are not: the letters are measured for the automatic hinter in InkTypeHint.h instead.
 Check that the font's licence allows embedding, and ship its notice with the firmware.
 """
 import argparse
@@ -384,11 +385,13 @@ class Font:
         if set(location) - known:
             raise SystemExit(f"{path} has no axis {', '.join(sorted(set(location) - known))}. It has {', '.join(sorted(known))}")
         self.glyphs = self.font.getGlyphSet(location=location or None)
+        self.location = dict(self.glyphs.location or {})
         self.cmap = self.font.getBestCmap()
         self.em = self.font["head"].unitsPerEm
         if "OS/2" in self.font and self.font["OS/2"].fsType & 2:
             print(f"{path}: the font says it may not be embedded without its owner's permission", file=sys.stderr)
         hhea = self.font["hhea"]
+        self.scripts = {}  # Of letters without a codepoint
         self.metrics = [self.scale(v) for v in (hhea.ascent, hhea.descent, hhea.lineGap)]
 
     def scale(self, value, units=UNITS):
@@ -456,6 +459,367 @@ def decompose_pen(glyphs, target):
     return Pen(glyphs)
 
 
+# ---- Layout rules
+
+SPECIAL = 0x110000  # Letters without a codepoint, such as most ligatures, are numbered from here
+
+
+def script_of(codepoint):
+    """Four-letter script, or "" for characters that every script uses."""
+    from fontTools import unicodedata
+    found = unicodedata.script(chr(codepoint))
+    return "" if found in ("Zyyy", "Zinh", "Zzzz") else found
+
+
+class Rules:
+    """The lookups of some features in GPOS or GSUB, for each script."""
+
+    def __init__(self, font, table, features, location):
+        self.scripts, self.lookups = {}, []
+        rules = font[table].table if table in font else None
+        if not (rules and rules.ScriptList and rules.FeatureList and rules.LookupList):
+            return
+        records = rules.FeatureList.FeatureRecord
+        chosen = [r.Feature for r in records]
+        if getattr(rules, "FeatureVariations", None) and "fvar" in font:
+            axes = font["fvar"].axes
+            for record in rules.FeatureVariations.FeatureVariationRecord:
+                if all(c.FilterRangeMinValue <= location.get(axes[c.AxisIndex].axisTag, 0) <= c.FilterRangeMaxValue
+                       for c in (record.ConditionSet.ConditionTable if record.ConditionSet else [])):
+                    for s in record.FeatureTableSubstitution.SubstitutionRecord:
+                        chosen[s.FeatureIndex] = s.Feature
+                    break
+        self.lookups = rules.LookupList.Lookup
+        for record in rules.ScriptList.ScriptRecord:
+            system = record.Script.DefaultLangSys
+            if system:
+                self.scripts[record.ScriptTag] = tuple(sorted({
+                    i for f in system.FeatureIndex if records[f].FeatureTag in features for i in chosen[f].LookupListIndex}))
+
+    def active(self, script):
+        from fontTools import unicodedata
+        tags = unicodedata.ot_tags_from_script(script) if script else ["latn"]
+        for tag in [*tags, "DFLT", "dflt", "latn"]:
+            if tag in self.scripts:
+                return self.scripts[tag]
+        return ()
+
+    def tables(self, index, kind):
+        for table in self.lookups[index].SubTable:
+            table = getattr(table, "ExtSubTable", table)
+            if table.LookupType == kind:
+                yield table
+
+
+def find_ligatures(font, characters):
+    """{sequence of codepoints: glyph name} for the ligatures that the font uses by default."""
+    from itertools import product
+    rules = Rules(font.font, "GSUB", ("liga", "clig", "rlig"), font.location)
+    users = defaultdict(list)
+    for c in characters:
+        if c not in INVISIBLE:
+            users[font.cmap[c]].append(c)
+
+    def shape(names, script):
+        for index in rules.active(script):
+            at = 0
+            while at < len(names):
+                for table in rules.tables(index, 4):
+                    match = next((l for l in table.ligatures.get(names[at], ()) if names[at + 1:at + 1 + len(l.Component)] == list(l.Component)), None)
+                    if match:
+                        names[at:at + 1 + len(match.Component)] = [match.LigGlyph]
+                        break
+                at += 1
+        return names
+
+    spelled = {name: {(c,) for c in found} for name, found in users.items()}
+    out = {}
+    for index in sorted({i for found in rules.scripts.values() for i in found}):
+        for table in rules.tables(index, 4):
+            for first, options in table.ligatures.items():
+                for option in options:
+                    parts = [spelled.get(name, ()) for name in (first, *option.Component)]
+                    for pieces in product(*parts):
+                        text = sum(pieces, ())
+                        scripts = {script_of(c) for c in text} - {""}
+                        if len(text) < 2 or len(text) > 16 or len(scripts) > 1:
+                            continue
+                        made = shape([font.cmap[c] for c in text], *(scripts or {""}))
+                        if len(made) == 1:  # as the font would do it, with all its lookups
+                            out[text] = made[0]
+                            spelled.setdefault(made[0], set()).add(text)
+    return out
+
+
+# ---- Kerning
+
+class Kerning:
+    """Pair adjustments between characters, from GPOS or the older kern table."""
+
+    def __init__(self, font, cmap, location, scripts={}):
+        self.cmap, self.known = cmap, scripts
+        self.rows = {}
+        self.rules = Rules(font, "GPOS", ("kern",), location)
+        self.lookups = self.rules.lookups
+        self.pairs, self.covered = {}, {}
+        self.classes = self.marks = {}
+        self.mark_sets = []
+        self.delta = lambda index: 0
+        gdef = font["GDEF"].table if "GDEF" in font else None
+        if gdef:
+            self.classes = gdef.GlyphClassDef.classDefs if gdef.GlyphClassDef else {}
+            self.marks = gdef.MarkAttachClassDef.classDefs if gdef.MarkAttachClassDef else {}
+            if getattr(gdef, "MarkGlyphSetsDef", None):
+                self.mark_sets = [set(c.glyphs) if c else set() for c in gdef.MarkGlyphSetsDef.Coverage]
+            if getattr(gdef, "VarStore", None) and "fvar" in font:
+                from fontTools.varLib.varStore import VarStoreInstancer
+                self.delta = VarStoreInstancer(gdef.VarStore, font["fvar"].axes, location).__getitem__
+        if not any(self.rules.scripts.values()) and "kern" in font:
+            for table in font["kern"].kernTables:
+                if hasattr(table, "kernTable") and table.coverage & 0xE7 == (0 if table.apple else 1):  # plain horizontal pairs
+                    for pair, value in table.kernTable.items():
+                        self.pairs[pair] = self.pairs.get(pair, 0) + value
+
+    def advance(self, value):
+        if value is None:
+            return 0
+        device = getattr(value, "XAdvDevice", None)
+        varies = device is not None and device.DeltaFormat == 0x8000
+        return getattr(value, "XAdvance", 0) + (self.delta((device.StartSize << 16) + device.EndSize) if varies else 0)
+
+    def skips(self, lookup, name):
+        """Whether a lookup looks past this glyph."""
+        flag, kind = lookup.LookupFlag, self.classes.get(name, 0)
+        if kind in (1, 2, 3) and flag & 1 << kind:
+            return True
+        if kind != 3:
+            return False
+        if flag & 16:
+            return name not in self.mark_sets[lookup.MarkFilteringSet]
+        return bool(flag >> 8) and self.marks.get(name, 0) != flag >> 8
+
+    def row(self, index, left, rights):
+        """Nonzero adjustments after one glyph from one lookup. The first subtable that matches a pair decides."""
+        lookup = self.lookups[index]
+        if self.skips(lookup, left):
+            return {}
+        steps = []
+        for at, table in enumerate(lookup.SubTable):
+            table = getattr(table, "ExtSubTable", table)
+            if table.LookupType != 2:
+                continue
+            place = self.places(index, at, table).get(left)
+            if place is None:
+                continue
+            if table.Format == 2:
+                steps.append((at, table, table.ClassDef1.classDefs.get(left, 0)))
+                break
+            steps.append((at, table, place))
+        key = index, tuple((at, place) for at, _, place in steps)
+        if key not in self.rows:
+            found = {}
+            for _, table, place in steps:
+                if table.Format == 1:
+                    for record in table.PairSet[place].PairValueRecord:
+                        found.setdefault(record.SecondGlyph, self.advance(record.Value1))
+                else:
+                    values = [self.advance(r.Value1) for r in table.Class1Record[place].Class2Record]
+                    for name in rights:
+                        found.setdefault(name, values[table.ClassDef2.classDefs.get(name, 0)])
+            self.rows[key] = {n: v for n, v in found.items() if v and n in rights and not self.skips(lookup, n)}
+        return self.rows[key]
+
+    def places(self, index, at, table):
+        if (index, at) not in self.covered:
+            self.covered[index, at] = {name: i for i, name in enumerate(table.Coverage.glyphs)}
+        return self.covered[index, at]
+
+    def table(self, characters):
+        """{left: {right: font units}} for every pair with an adjustment."""
+        users, script = {}, {c: self.known[c] if c in self.known else script_of(c) for c in characters}
+        for c in characters:
+            users.setdefault(self.cmap[c], []).append(c)
+        active = {s: self.rules.active(s) for s in set(script.values())}
+        every = {i for found in active.values() for i in found}
+        after = {}
+        for (a, b), value in self.pairs.items():
+            after.setdefault(a, {})[b] = value
+        out = {}
+        for left in characters:
+            row, name = {}, self.cmap[left]
+            rows = {i: self.row(i, name, users) for i in every}
+            rows[None] = after.get(name, {})
+            for i, values in rows.items():
+                for other, value in values.items():
+                    for right in users.get(other, ()):
+                        a, b = script[left], script[right]
+                        if a and b and a != b or i is not None and i not in active[a or b]:
+                            continue
+                        row[right] = row.get(right, 0) + value
+            out[left] = {c: v for c, v in row.items() if v}
+        return out
+
+
+INVISIBLE = {0xAD, 0x34F, 0x61C, 0xFEFF, *range(0x200B, 0x2010), *range(0x202A, 0x202F), *range(0x2060, 0x2070), *range(0xFE00, 0xFE10)}
+LOOSE = 2  # The most that a stored adjustment may be off, in units
+
+
+def merge(rows):
+    """Give rows of {key: (low, high)} that agree within LOOSE the same number. A missing key means no adjustment."""
+    none, groups, numbers, known = (-LOOSE, LOOSE), [], {}, {}
+    for name in sorted(rows, key=lambda n: (-len(rows[n]), n)):
+        row = rows[name]
+        if all(low <= 0 <= high for low, high in row.values()):
+            numbers[name] = 0
+            continue
+        key = tuple(sorted(row.items()))
+        if key not in known:
+            for at, group in enumerate(groups):
+                both = {k: (max(a[0], b[0]), min(a[1], b[1])) for k in row.keys() | group.keys()
+                        for a, b in [(row.get(k, none), group.get(k, none))]}
+                if all(low <= high for low, high in both.values()):
+                    groups[at] = both
+                    break
+            else:
+                at = len(groups)
+                groups.append(row)
+            known[key] = at + 1
+        numbers[name] = known[key]
+    return groups, numbers
+
+
+def pack_kerning(pairs, characters, em):
+    """Byte tables for Kerning in FreeInkType.h, or None if no pair needs an adjustment."""
+    from math import ceil, floor
+    wanted = {left: {right: v * UNITS / em for right, v in row.items()} for left, row in pairs.items()}
+    rows, lefts = merge({left: {right: (ceil(v - LOOSE), floor(v + LOOSE)) for right, v in row.items()} for left, row in wanted.items()})
+    if not rows:
+        return None
+    columns = defaultdict(dict)
+    for i, row in enumerate(rows):
+        for right, limits in row.items():
+            columns[right][i] = limits
+    columns, rights = merge(columns)
+    if max(len(rows), len(columns)) > 4095:
+        raise Unsupported("too many different kerning rows")
+    grid = [[(0, 0)] * len(columns) for _ in rows]
+    for j, column in enumerate(columns):
+        for i, (low, high) in column.items():
+            if low > 0 or high < 0:
+                grid[i][j] = low, high
+    values = []
+    for low, high in sorted({v for row in grid for v in row if v != (0, 0)}, key=lambda v: v[1]):
+        if not values or values[-1] < low:
+            values.append(high)
+    if len(values) > 256:
+        raise Unsupported("too many different kerning values")
+    starts, used, cells, stride = [], bytearray(), bytearray(), (len(columns) + 7) // 8
+    for row in grid:
+        starts.append(len(cells))
+        bits = bytearray(stride)
+        for j, (low, high) in enumerate(row):
+            if (low, high) != (0, 0):
+                bits[j // 8] |= 1 << j % 8
+                cells.append(next(i for i, v in enumerate(values) if low <= v <= high))
+        used += bits
+    classes = b"".join((lefts.get(c, 0) | rights.get(c, 0) << 12).to_bytes(3, "little") for c in characters)
+    members = defaultdict(list)
+    for right, column in rights.items():
+        members[column].append(right)
+    for left in characters:  # read every pair back
+        row, found = lefts.get(left, 0) - 1, {}
+        if row >= 0:
+            cell = starts[row]
+            for column in range(len(columns)):
+                if used[row * stride + column // 8] >> column % 8 & 1:
+                    found.update(dict.fromkeys(members[column + 1], values[cells[cell]]))
+                    cell += 1
+        row = wanted.get(left, {})
+        if any(abs(found.get(right, 0) - row.get(right, 0)) > LOOSE for right in found.keys() | row.keys()):
+            raise ValueError("Packed kerning differs")
+    return classes, starts, used, cells, values, stride
+
+
+# ---- Hinting
+
+def crossing(contours, at, axis):
+    """Where ink starts and ends on the line x = at (axis 0) or y = at (axis 1), as sorted pairs."""
+    hits = []
+    for points in contours:
+        path = []
+        for i, (x, y, on) in enumerate(points):
+            after = points[(i + 1) % len(points)]
+            path.append((x, y, on))
+            if not on and not after[2]:
+                path.append(((x + after[0]) / 2, (y + after[1]) / 2, 1))
+        first = next(i for i, p in enumerate(path) if p[2])
+        path = path[first:] + path[:first + 1]
+        line, i = [path[0]], 1
+        while i < len(path):
+            if path[i][2]:
+                line.append(path[i])
+                i += 1
+            else:
+                a, b, c = line[-1], path[i], path[i + 1]
+                line += [tuple((1 - t / 32) ** 2 * a[k] + 2 * (1 - t / 32) * t / 32 * b[k] + (t / 32) ** 2 * c[k] for k in (0, 1)) for t in range(1, 33)]
+                i += 2
+        for a, b in zip(line, line[1:]):
+            low, high = a[axis], b[axis]
+            if (low <= at) != (high <= at):
+                hits.append((a[1 - axis] + (b[1 - axis] - a[1 - axis]) * (at - low) / (high - low), 1 if high > low else -1))
+    spans, winding = [], 0
+    for value, turn in sorted(hits):
+        if not winding:
+            start = value
+        winding += turn
+        if not winding:
+            spans.append((start, value))
+    return spans
+
+
+def measure_hints(font):
+    """Zones and usual stem widths for HintStyle, or None if the face has no letters to measure."""
+    def letter(options):
+        for c in options:
+            if ord(c) in font.cmap:
+                contours = font.outline(font.cmap[ord(c)], UNITS)
+                if contours:
+                    ys = [y for points in contours for _, y, _ in points]
+                    return contours, min(ys), max(ys)
+        return None
+
+    x, o, H, O, d, f, p, l, e = map(letter, ("x\u0445\u03c7", "o\u043e\u03bf", "H\u041d\u0397", "O\u041e\u039f", "dhkb\u03b4", "f\u0444", "p\u0440\u03c1", "lI\u0406\u0399", "e\u0435"))
+    if not (x and o and l and e):
+        return None
+    H, O = H or O or x, O or H or o
+    d = d or H
+    f, p = f or d, p or x
+    middle = lambda spans: spans[len(spans) // 2][1] - spans[len(spans) // 2][0] if spans else 0
+    across = middle(crossing(l[0], (l[1] + l[2]) // 2, 1))
+    xs = [v for points in e[0] for v, _, _ in points]
+    down = middle(crossing(e[0], (min(xs) + max(xs)) // 2 + 0.5, 0))
+    if not (across and down):
+        return None
+    small, capital = "aceosubdpqgmnrtyz\u0430\u0435\u043e\u0441\u044d\u03b1\u03b5\u03bf\u03c3", "BCDGJOQSU\u041e\u0421\u042d\u0398\u039f\u03a9"
+
+    def curved(flat, letters, side, usual):
+        """The overshoot that brings most round letters within reach of the hinter, which allows 5 units."""
+        beyond = [abs(v - flat) for v in (found[side] for found in map(letter, letters) if found) if 5 < (v - flat) * (1 if side == 2 else -1) <= 30]
+        if not beyond:
+            return usual
+        best = max(range(6, 31), key=lambda r: (sum(abs(v - r) <= 5 for v in beyond), -abs(r - abs(usual - flat))))
+        return flat + best if side == 2 else flat - best
+
+    zones = [(0, curved(0, small + capital, 1, o[1])), (x[2], curved(x[2], small, 2, o[2])), (H[2], curved(H[2], capital, 2, O[2])), (d[2], f[2] if abs(f[2] - d[2]) < 40 else d[2]), (p[1], p[1])]
+    return zones, min(round(across), 255), min(round(down), 255)
+
+
+def hintable(codepoint, contours):
+    """Latin, Greek and Cyrillic letters, digits and punctuation that fit Outline in InkTypeHint.h."""
+    known = codepoint >= SPECIAL or script_of(codepoint) in ("Latn", "Grek", "Cyrl") or codepoint < 0x2190 and not script_of(codepoint)
+    return known and 0 < len(contours) <= 24 and sum(map(len, contours)) <= 176
+
+
 # ---- Writing the header
 
 def split_banks(glyphs):
@@ -485,7 +849,7 @@ def compile_face(font, characters, skip):
             refused.append((c, str(error)))
             continue
         kept.append(c)
-        glyphs.append((advance, units, box, [write_contour(p) for p in contours]))
+        glyphs.append((advance, units | hintable(c, contours) << 2, box, [write_contour(p) for p in contours]))
     if refused:
         lines = "\n".join(f"  U+{c:04X} {chr(c)}: {why}" for c, why in refused)
         message = f"{font.path}: {len(refused)} characters cannot be stored\n{lines}"
@@ -535,7 +899,7 @@ def verify(glyphs, shapes, refs, window):
             raise ValueError("Packed outline differs")
 
 
-def build(namespace, faces, characters, skip=False, command=""):
+def build(namespace, faces, characters, skip=False, command="", kerning=True, ligatures=True, hinting=True):
     """Header text for {name: font spec}, and its size in flash."""
     compiled, banks = {}, []
     for name, spec in faces.items():
@@ -543,19 +907,34 @@ def build(namespace, faces, characters, skip=False, command=""):
         have = [c for c in characters if c in font.cmap] if characters else sorted(font.cmap)
         if not have:
             raise SystemExit(f"{font.path} has none of the chosen characters")
-        kept, glyphs = compile_face(font, have, skip)
-        compiled[name] = font, kept, glyphs
+        joined = find_ligatures(font, have) if ligatures else {}
+        extra = {}
+        for text, made in sorted(joined.items()):
+            if any(font.cmap[c] == made for c in have) or made in extra:
+                continue
+            key = SPECIAL + len(extra)
+            font.cmap[key] = made
+            try:
+                font.glyph(key)
+            except Unsupported as error:
+                print(f"{font.path}: leaving out the ligature {''.join(map(chr, text))}: {error}", file=sys.stderr)
+                del font.cmap[key]
+                continue
+            extra[made] = key
+            font.scripts[key] = next((s for s in map(script_of, text) if s), "")
+        kept, glyphs = compile_face(font, have + list(extra.values()), skip)
+        compiled[name] = font, kept, glyphs, joined
         banks += [(name, a, b) for a, b in split_banks(glyphs)]
-        print(f"{name}: {len(kept)} characters" + (f", {len(characters) - len(have)} not in the font" if characters else ""), file=sys.stderr)
+        print(f"{name}: {len(kept) - len(extra)} characters" + (f", {len(characters) - len(have)} not in the font" if characters else ""), file=sys.stderr)
     parts = [{code for g in compiled[name][2][a:b] for code, _ in g[3]} for name, a, b in banks]
     pool, windows, places = pack_windows(parts)
 
     out = [f"// Written by FreeInkType's inktype_font.py. Do not edit.\n//   {command}\n"
            "// The outlines keep the licence of the fonts they came from:\n"]
-    for name, (font, _, _) in compiled.items():
+    for name, (font, *_) in compiled.items():
         label = lambda i: re.sub(r"\s+", " ", font.font["name"].getDebugName(i) or "").strip()
         out.append(f"//   {name}: {label(4) or Path(font.path).name}. {label(0)[:160]}\n".rstrip() + "\n")
-    out.append(f"#pragma once\n#include <FreeInkType.h>\n\nnamespace {namespace} {{\nnamespace data {{\n")
+    out.append(f"#pragma once\n#include <FreeInkType.h>\n#include <InkTypeHint.h>\n\nnamespace {namespace} {{\nnamespace data {{\n")
     size = len(pool)
     out.append(array("uint8_t", "geometry", pool))
     rows = defaultdict(list)
@@ -587,14 +966,51 @@ def build(namespace, faces, characters, skip=False, command=""):
         return named[prefix, items]
 
     lines = []
-    for name, (font, kept, glyphs) in compiled.items():
-        found = ranges(kept)
+    for name, (font, kept, glyphs, joined) in compiled.items():
+        found = ranges([c for c in kept if c < SPECIAL])
         table = shared("freeink::inktype::Range", "ranges", (f"{{0x{a:X},0x{b:X},{i}}}" for a, b, i in found), 6, 12)
         widths = shared("uint8_t", "advances", advances(glyphs))
         out.append(f"inline constexpr freeink::inktype::Bank {name}Banks[] = {{{','.join(rows[name])}}};\n")
         size += 16 * len(rows[name])
         ascent, descent, gap = font.metrics
-        lines.append(f"inline constexpr freeink::inktype::Face {name}{{data::{table},data::{name}Banks,data::{widths},{len(found)},{len(rows[name])},{ascent},{descent},{gap}}};\n")
+        kern = "nullptr"
+        if kerning:
+            shown = [c for c in kept if c not in INVISIBLE]
+            try:
+                packed = pack_kerning(Kerning(font.font, font.cmap, font.location, font.scripts).table(shown), kept, font.em)
+            except Unsupported as error:
+                raise SystemExit(f"{font.path}: {error}. Pass --no-kerning")
+            if packed:
+                before = size
+                classes, starts, used, cells, values, stride = packed
+                parts = [shared("uint8_t", "kernClasses", classes), shared("uint32_t", "kernRows", starts, each=4), shared("uint8_t", "kernUsed", used),
+                         shared("uint8_t", "kernCells", cells), shared("int16_t", "kernValues", values, each=2)]
+                out.append(f"inline constexpr freeink::inktype::Kerning {name}Kerning{{{','.join(parts)},{stride}}};\n")
+                size += 24
+                kern = f"&data::{name}Kerning"
+                print(f"{name}: {size - before} bytes of kerning", file=sys.stderr)
+        join = hints = "nullptr"
+        place = {c: i for i, c in enumerate(kept)}
+        drawn = {font.cmap[c]: i for i, c in reversed(list(enumerate(kept)))}
+        entries = [(place[text[0]], -len(text), *(place[c] for c in text[1:]), drawn[made]) for text, made in joined.items()
+                   if made in drawn and all(c in place for c in text) and max(drawn[made], *(place[c] for c in text)) < 65536]
+        if entries:
+            words = [abs(v) for entry in sorted(entries) for v in entry]  # longest first for each letter
+            if len(words) > 65535:
+                raise SystemExit(f"{font.path}: too many ligatures. Pass --no-ligatures")
+            out.append(f"inline constexpr freeink::inktype::Ligatures {name}Ligatures{{{shared('uint16_t', 'ligatures', words, each=2)},{len(words)}}};\n")
+            size += 8
+            join = f"&data::{name}Ligatures"
+            print(f"{name}: {len(entries)} ligatures", file=sys.stderr)
+        measured = measure_hints(font) if hinting else None
+        if measured:
+            zones, across, down = measured
+            out.append(f"inline constexpr freeink::inktype::HintStyle {name}Hints{{{{{','.join(f'{{{a},{b}}}' for a, b in zones)}}},{across},{down}}};\n")
+            size += 22
+            hints = f"&data::{name}Hints"
+        elif hinting:
+            print(f"{name}: no hinting, the font lacks the letters x, o, l and e", file=sys.stderr)
+        lines.append(f"inline constexpr freeink::inktype::Face {name}{{data::{table},data::{name}Banks,data::{widths},{len(found)},{len(rows[name])},{ascent},{descent},{gap},{kern},{join},{hints}}};\n")
     out.append("}  // namespace data\n\n" + "".join(lines) + f"}}  // namespace {namespace}\n")
     return "".join(out), size
 
@@ -617,6 +1033,9 @@ def main():
     cli.add_argument("--latin", action="store_true", help="Western, Central European and Vietnamese letters and punctuation (the default)")
     cli.add_argument("--all", action="store_true", help="every character in each font")
     cli.add_argument("--skip-unsupported", action="store_true", help="leave out characters that the format cannot hold")
+    cli.add_argument("--no-kerning", action="store_true", help="leave out kerning, to save flash")
+    cli.add_argument("--no-ligatures", action="store_true", help="leave out ligatures")
+    cli.add_argument("--no-hinting", action="store_true", help="draw the face without automatic hinting")
     args = cli.parse_args()
     faces = {}
     for item in args.faces:
@@ -635,7 +1054,8 @@ def main():
     if not re.fullmatch(r"[A-Za-z_]\w*", namespace):
         cli.error("pass --namespace, the file name does not make a C++ name")
     command = " ".join(["inktype_font.py", args.output.name] + [f"{n}={Path(s.partition('@')[0]).name}{''.join(s.partition('@')[1:])}" for n, s in faces.items()])
-    text, size = build(namespace, faces, None if args.all else sorted(chosen), args.skip_unsupported, command)
+    text, size = build(namespace, faces, None if args.all else sorted(chosen), args.skip_unsupported, command, not args.no_kerning,
+                       not args.no_ligatures, not args.no_hinting)
     args.output.write_text(text, encoding="utf-8")
     print(f"{args.output}: {size} bytes of flash", file=sys.stderr)
 

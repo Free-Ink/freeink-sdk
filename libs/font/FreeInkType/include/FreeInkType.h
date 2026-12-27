@@ -32,6 +32,7 @@ struct Shape {
   unsigned offset() const { return 5 * ((record >> 12) & 4095); }
   unsigned count() const { return (record >> 24) & 31; }
   int em() const { return 1000 >> ((record >> 29) & 3); }
+  bool hinted() const { return record >> 31; }  // Suits the hinter in InkTypeHint.h
 };
 static_assert(sizeof(Shape) == 8, "Shape is stored in flash as two words");
 
@@ -49,6 +50,24 @@ struct Bank {
   uint16_t glyphs;
 };
 
+// Kerning by class: letters that kern alike share a row (first letter) or a column (second letter).
+struct Kerning {
+  const uint8_t* classes;  // Three bytes per glyph: 12-bit row, then 12-bit column. 0 is no kerning.
+  const uint32_t* rows;    // First cell of each row
+  const uint8_t* used;     // A bit per column, in every row: whether the row has a cell there
+  const uint8_t* cells;    // Index into values
+  const int16_t* values;   // 1000 units per em
+  uint16_t stride;         // Bytes of used per row
+};
+
+// Entries of first glyph, number of letters, the other letters and the glyph that replaces them all.
+struct Ligatures {
+  const uint16_t* words;  // Sorted by first glyph, longest first
+  uint16_t length;
+};
+
+struct HintStyle;  // InkTypeHint.h
+
 struct Face {
   const Range* ranges;
   const Bank* banks;
@@ -56,6 +75,9 @@ struct Face {
   uint16_t rangeCount;
   uint16_t bankCount;
   int16_t ascent, descent, lineGap;  // 1000 units per em, descent is negative
+  const Kerning* kerning;            // These three are nullptr if the face has none
+  const Ligatures* ligatures;
+  const HintStyle* hints;
 };
 
 struct Metrics {
@@ -85,6 +107,27 @@ inline int lookup(const Face& face, uint32_t codepoint) {
       return int(r.index + (codepoint - r.first));
   }
   return -1;
+}
+
+// Glyph index for the start of a text, or -1 if the face does not have it. used is the number of
+// codepoints it stands for: more than one for a ligature.
+inline int glyphAt(const Face& face, const uint32_t* text, int count, int& used) {
+  used = 1;
+  if (count < 1) return -1;
+  const int first = lookup(face, text[0]);
+  if (first < 0 || !face.ligatures) return first;
+  const uint16_t* w = face.ligatures->words;
+  const uint16_t* const end = w + face.ligatures->length;
+  for (; w < end && w[0] <= first; w += w[1] + 2) {
+    const int letters = w[1];
+    if (w[0] != first || letters > count) continue;
+    int i = 1;
+    while (i < letters && lookup(face, text[i]) == w[1 + i]) ++i;
+    if (i < letters) continue;
+    used = letters;
+    return w[letters + 1];
+  }
+  return first;
 }
 
 namespace detail {
@@ -188,6 +231,27 @@ inline int measureGlyph(const Face& face, int index, int px, Metrics& box) {
 
 inline int measure(const Face& face, uint32_t codepoint, int px, Metrics& box) {
   return measureGlyph(face, lookup(face, codepoint), px, box);
+}
+
+// Space to add between two glyphs in sixteenths of a pixel, usually negative. 0 if either is missing.
+inline int kerningGlyphs(const Face& face, int first, int second, int px) {
+  if (!face.kerning || first < 0 || second < 0 || px < 1 || px > MAX_PPEM) return 0;
+  const Kerning& k = *face.kerning;
+  const uint8_t* a = k.classes + 3 * first;
+  const uint8_t* b = k.classes + 3 * second;
+  const unsigned row = a[0] + 256 * (a[1] & 15), column = (b[1] >> 4) + 16 * b[2];
+  if (!row || !column) return 0;
+  const uint8_t* used = k.used + (row - 1) * k.stride;
+  const unsigned byte = (column - 1) / 8, bit = (column - 1) & 7;
+  if (!(used[byte] >> bit & 1)) return 0;
+  unsigned cell = k.rows[row - 1] + unsigned(__builtin_popcount(used[byte] & ((1u << bit) - 1)));
+  for (unsigned i = 0; i < byte; ++i) cell += unsigned(__builtin_popcount(used[i]));
+  const int64_t scaled = int64_t(k.values[k.cells[cell]]) * px * 16;
+  return int((scaled + (scaled < 0 ? -500 : 500)) / 1000);
+}
+
+inline int kerning(const Face& face, uint32_t first, uint32_t second, int px) {
+  return face.kerning ? kerningGlyphs(face, lookup(face, first), lookup(face, second), px) : 0;
 }
 
 // Draws one glyph by index. Returns the bytes written, 0 for a blank glyph, -1 for a missing

@@ -1,5 +1,6 @@
 // Compares compiled outlines with stb_truetype reading the original font, then checks tiles, limits and damaged data.
 #include "FreeInkType.h"
+#include "InkTypeHint.h"
 #include "Fixture.h"
 
 #include <cstdio>
@@ -24,6 +25,7 @@ using namespace freeink::inktype;
   } while (0)
 
 static Workspace work;
+static Outline outline;
 
 static std::vector<uint32_t> characters(const Face& face) {
   std::vector<uint32_t> out;
@@ -95,6 +97,76 @@ static void tiles(const Face& face) {
   }
 }
 
+static void kerningPairs(const Face& face, const stbtt_fontinfo& font) {
+  const auto all = characters(face);
+  int kerned = 0;
+  const double em = 1 / stbtt_ScaleForMappingEmToPixels(&font, 1);
+  for (uint32_t a : all)
+    for (uint32_t b : all) {
+      if (a == 0xAD || b == 0xAD) continue;  // invisible
+      const double want = stbtt_GetCodepointKernAdvance(&font, int(a), int(b)) * 1000 / em;
+      const double got = kerning(face, a, b, 1000) / 16.0;
+      CHECK(want - got <= 2.01 && got - want <= 2.01);
+      kerned += got != 0;
+    }
+  printf("%d kerned pairs\n", kerned);
+  CHECK(kerned > 1000);
+  CHECK(kerning(face, 'A', 'V', 29) < 0 && kerning(face, 'A', 'V', 29) == kerningGlyphs(face, lookup(face, 'A'), lookup(face, 'V'), 29));
+  CHECK(kerning(face, 'A', 0x10FFFF, 29) == 0 && kerning(face, 0x10FFFF, 'V', 29) == 0);
+  CHECK(kerning(face, 'A', 'V', 0) == 0 && kerning(face, 'A', 'V', MAX_PPEM + 1) == 0 && kerning(face, 'A', 'V', MAX_PPEM) < 0);
+}
+
+static void ligatures(const Face& face) {
+  const uint32_t text[] = {'o', 'f', 'f', 'i', 'f', 'l', 'f'};
+  int used = 0;
+  CHECK(glyphAt(face, text, 7, used) == lookup(face, 'o') && used == 1);
+  CHECK(glyphAt(face, text + 1, 6, used) == lookup(face, 0xFB03) && used == 3);
+  CHECK(glyphAt(face, text + 1, 2, used) == lookup(face, 0xFB00) && used == 2);  // the text ends after ff
+  CHECK(glyphAt(face, text + 4, 3, used) == lookup(face, 0xFB02) && used == 2);
+  CHECK(glyphAt(face, text + 6, 1, used) == lookup(face, 'f') && used == 1);
+  CHECK(glyphAt(face, text, 0, used) == -1);
+  const uint32_t missing = 0x10FFFF;
+  CHECK(glyphAt(face, &missing, 1, used) == -1 && used == 1);
+}
+
+static void hinting(const Face& face) {
+  std::vector<uint8_t> pixels(20000), plain(20000);
+  long hinted = 0, changed = 0;
+  for (int px = 8; px <= 64; ++px)
+    for (uint32_t c : characters(face)) {
+      Metrics a, b;
+      const int index = lookup(face, c);
+      const int bytes = drawHinted(work, outline, face, index, px, a, pixels.data(), pixels.size());
+      CHECK(bytes == drawGlyph(work, face, index, px, b, plain.data(), plain.size()));
+      CHECK(bytes >= 0 && a.left == b.left && a.top == b.top && a.width == b.width && a.height == b.height);
+      hinted += bytes > 0;
+      changed += memcmp(pixels.data(), plain.data(), size_t(bytes)) != 0;
+    }
+  CHECK(changed * 10 > hinted * 9);
+  // Flat and round letters end on the same row, and the x-height is one row too.
+  for (int px = 17; px <= 46; ++px) {
+    int top = -1000;
+    for (char c : {'x', 'o', 'e', 's', 'z', 'n'}) {
+      Metrics box;
+      CHECK(drawHinted(work, outline, face, lookup(face, uint32_t(c)), px, box, pixels.data(), pixels.size()) > 0);
+      int first = box.height, last = 0;
+      for (int y = 0; y < box.height; ++y)
+        for (int x = 0; x < box.width; ++x)
+          if (pixelAt(pixels.data(), box.width, x, y) >= 2) {
+            if (y < first) first = y;
+            last = y + 1;
+          }
+      CHECK(box.top - last == 0);
+      if (top == -1000) top = box.top - first;
+      CHECK(box.top - first == top);
+    }
+  }
+  Metrics box;
+  CHECK(drawHinted(work, outline, face, -1, 29, box, pixels.data(), pixels.size()) == -1);
+  CHECK(drawHinted(work, outline, face, lookup(face, 'g'), 29, box, pixels.data(), 3) == -2);
+  CHECK(drawHinted(work, outline, face, lookup(face, 'g'), 200, box, pixels.data(), pixels.size()) > 0);  // without hinting
+}
+
 static void limits(const Face& face) {
   Metrics box;
   uint8_t pixels[512];
@@ -135,7 +207,8 @@ static void damaged(const Face& face) {
       for (int i = 0; i < good.glyphs; i += 1 + int(random() % 3)) {
         Metrics box;
         refused += drawGlyph(work, copy, i, 20 + round % 30, box, pixels.data(), pixels.size()) < 0;
-        ++count;
+        refused += drawHinted(work, outline, copy, i, 20 + round % 30, box, pixels.data(), pixels.size()) < 0;
+        count += 2;
       }
     }
     break;  // every bank shares this format
@@ -155,6 +228,11 @@ int main(int argc, char** argv) {
   compare(fixture::cubic, font, "CFF");
   compare(fixture::all, font, "every character, several banks");
   tiles(fixture::latin);
+  kerningPairs(fixture::latin, font);
+  CHECK(fixture::cubic.kerning == nullptr && kerning(fixture::cubic, 'A', 'V', 29) == 0);
+  ligatures(fixture::latin);
+  hinting(fixture::latin);
+  hinting(fixture::cubic);
   limits(fixture::latin);
   damaged(fixture::latin);
 }

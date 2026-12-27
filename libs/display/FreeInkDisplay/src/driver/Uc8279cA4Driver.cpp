@@ -275,6 +275,33 @@ void Uc8279cA4Driver::begin(EpdBus& bus) {
   _firstRefreshPending = true;
 }
 
+bool Uc8279cA4Driver::restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
+  if (!fb) return false;
+  discardPrediction();
+  ensurePowerOn(bus);
+  const size_t n = static_cast<size_t>(_widthBytes) * _height;
+  // Seed DTM1 for a differential B/W wake (e.g. Home/menu).
+  writeFrame(bus, CMD_DTM1, fb);
+  if (!_grayBase) _grayBase = allocateGrayBuffer();
+  if (_grayBase && _grayBase != fb) memcpy(_grayBase, fb, n);
+  // Seed Gray3 history so an AA reader wake transitions directly from the
+  // visible Quick Resume frame in one Gray3 refresh.
+  if (allocateGray3()) {
+    memcpy(_gray3White, fb, n);
+    memset(_gray3Middle, 0, n);
+    if (_gray3Light) memset(_gray3Light, 0, n);
+    _gray3HistoryValid = true;
+  } else {
+    _gray3HistoryValid = false;
+  }
+  _firstRefreshPending = false;
+  _redriveAfterGray = false;
+  _basePending = false;
+  _cleanupPage = false;
+  _gray3Session = false;
+  return true;
+}
+
 void Uc8279cA4Driver::prepareVcom(EpdBus& bus) {
   _bwState = BwState::Unknown;
   // The measurement needs a freshly initialized controller (after a gray paint

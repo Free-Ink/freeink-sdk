@@ -1968,7 +1968,9 @@ constexpr BoardProfile PICCO = {
     // deep sleep (FUN_420094f4).
     {4},
     0,      // displayControllerVariant: not probed
-    {},     // viewableInsets: none measured
+    // viewableInsets (portrait): the default's 9 px top is tuned on the X4's bezel.
+    // 3 px, like the other sides, looks right on one unit; the overlap is not measured.
+    {3, 3, 3, 3},
     false,  // batteryChargeStatusActiveHigh
     // Frontlight: dual-channel warm/cool I2C LED driver @0x38 on the SHARED I2C bus
     // (SDA7/SCL8, same as touch), no separate enable GPIO. FrontlightManager's

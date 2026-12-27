@@ -32,6 +32,8 @@ class Uc8279cA4Driver : public PanelDriver {
   }
   void deepSleep(EpdBus& bus) override;
   void controllerIdle(EpdBus& bus) override;
+  void preparePowerOn(EpdBus& bus) override;
+  bool restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
                      uint16_t h, bool turnOff) override;
@@ -79,6 +81,7 @@ class Uc8279cA4Driver : public PanelDriver {
   void hardwareReset(EpdBus& bus);
   enum class Session : uint8_t { Bw, Gray3, FourGray };
   void initController(EpdBus& bus, Session session);
+  void settlePower(EpdBus& bus);
   void ensurePowerOn(EpdBus& bus);
   void loadFullLut(EpdBus& bus);
   void loadHalfFullLut(EpdBus& bus);
@@ -113,6 +116,8 @@ class Uc8279cA4Driver : public PanelDriver {
   bool _screenOn = false;
   enum class BwState : uint8_t { Unknown, AwaitingRefresh, Complete };
   BwState _bwState = BwState::Unknown;
+  bool _powerSettling = false;       // CMD_POWER_ON sent without waiting for BUSY
+  unsigned long _powerCommandMs = 0; // millis() when the non-blocking power-on was sent
   unsigned long _lastRefreshMs = 0;  // millis() when the last refresh() finished
   bool _grayControllerMode = false;
   bool _readerRefresh = false;  // the host is presenting book pages

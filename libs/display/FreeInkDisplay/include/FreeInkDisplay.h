@@ -213,6 +213,9 @@ class FreeInkDisplay {
   void displayBufferAsyncNoShadow(RefreshMode mode = FAST_REFRESH);
   // True while an async refresh is still running on the panel.
   bool refreshBusy();
+  // Live hardware BUSY pin state (true while any refresh waveform is active,
+  // including inside a synchronous setRefreshIdleHook() callback).
+  bool isRefreshBusy() const;
   // Block until a pending refresh completes (no-op when none is): the async
   // window drains via the ISR edge wait (finishDisplayAsync), a trigger/complete
   // split via syncPendingAsync's displayFinish path.
@@ -373,6 +376,12 @@ class FreeInkDisplay {
   // Physical-pixel rectangle; restore=true removes the overlay from the retained gray image.
   bool displayRetainedGrayscaleOverlay(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool restore = false);
   void skipInitialResync();
+  // Restore the controller's baseline from the current framebuffer (which
+  // already matches the visible Quick Resume frame on the glass) without
+  // refreshing the panel. Returns true when a differential first paint is safe.
+  // Only for glass that shows a pure black and white frame: any gray on it is
+  // recorded as white or black, then held, so it stays on the next page.
+  bool restoreVisibleFrame();
   // The glass shows this B/W frame, e.g. an image left on the panel before a
   // reboot (see PanelDriver::setGlassFrame).
   void setGlassFrame(const uint8_t* bwBuffer);
@@ -387,6 +396,8 @@ class FreeInkDisplay {
   bool hasPendingMaintenance() const;
   bool needsControllerIdle() const;
   void controllerIdle();
+  // Non-blocking early panel power-on so rail ramp-up overlaps page composition.
+  void preparePowerOn();
 
   // debug function
   void grayscaleRevert();

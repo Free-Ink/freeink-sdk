@@ -68,8 +68,8 @@ static void compare(const freeink::X4ProTextAa& aa, const Reference& ref) {
   assert(aa._median == ref.median && aa._chargeValid == ref.valid);
 }
 
-static void testHistory() {
-  freeink::X4ProTextAa aa;
+static void testHistory(freeink::X4ProTextAa::Layout layout) {
+  freeink::X4ProTextAa aa(layout);
   aa.allocate(true, 100, 480);
   Reference ref(aa._size);
   std::mt19937 random(12345);
@@ -118,8 +118,8 @@ static void testHistory() {
   }
 }
 
-static void testWindowTransitions() {
-  freeink::X4ProTextAa aa;
+static void testWindowTransitions(freeink::X4ProTextAa::Layout layout) {
+  freeink::X4ProTextAa aa(layout);
   aa.allocate(true, 1, 1);
   const uint8_t base = 0x58;
   const uint8_t gray = 0x31;
@@ -127,6 +127,10 @@ static void testWindowTransitions() {
   aa.begin(&base);
   aa.stage(0, &gray, 0, 1);
   aa.stage(1, &empty, 0, 1);
+  if (layout == freeink::X4ProTextAa::Layout::NormalOnly) {
+    for (auto pass : {freeink::TextPass::HoldBlack, freeink::TextPass::Periodic, freeink::TextPass::Clean})
+      assert(!aa.compose(pass));
+  }
   assert(aa.compose());
   aa.finish(24, 15, -1, -24);
 
@@ -152,8 +156,37 @@ static void testWindowTransitions() {
   assert(grayMask == 0);
 }
 
+static void testBorrowedBase(freeink::X4ProTextAa::Layout layout) {
+  freeink::X4ProTextAa aa(layout);
+  aa.allocate(true, 1, 1);
+  uint8_t shown = 0xff;
+  aa.setShownBase(&shown);
+  const uint8_t black = 0, gray = 0x80;
+  const auto present = [&] {
+    aa.begin(&black);
+    aa.stage(0, &gray, 0, 1);
+    aa.stage(1, &black, 0, 1);
+    assert(aa.compose());
+    aa.finish(24, 15, -1, -24);
+  };
+  present();
+  assert(shown == gray && aa.base()[0] == black);
+  assert(aa.beginWindow(&black, 0, 0, 1, 1));
+  assert(shown == black && aa.high()[0] == 0x7f);
+  aa.finish(24, 15, -1, -24);
+
+  // Even when reusing the allocation, the previous loan has ended.
+  aa.allocate(true, 1, 1);
+  present();
+  assert(shown == black && aa.base()[0] == gray);
+}
+
 int main() {
-  testHistory();
-  testWindowTransitions();
+  using Layout = freeink::X4ProTextAa::Layout;
+  for (auto layout : {Layout::NormalOnly, Layout::AllPasses}) {
+    testHistory(layout);
+    testWindowTransitions(layout);
+    testBorrowedBase(layout);
+  }
   puts("Text AA: scalar parity across 400 pages and all charge/median/code combinations passed");
 }

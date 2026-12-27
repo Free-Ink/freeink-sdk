@@ -715,6 +715,8 @@ bool FreeInkDisplay::refreshBusy() {
   return _refreshPending && _bus.isBusy();
 }
 
+bool FreeInkDisplay::isRefreshBusy() const { return _driver != nullptr && _bus.isBusy(); }
+
 void FreeInkDisplay::displayBuffer(RefreshMode mode, bool turnOffScreen) {
   cancelGrayscalePass();
   _grayPassFailed = false;
@@ -1331,6 +1333,21 @@ void FreeInkDisplay::skipInitialResync() {
   if (_driver) _driver->skipInitialResync();
 }
 
+bool FreeInkDisplay::restoreVisibleFrame() {
+  if (!_driver || !frameBuffer) return false;
+  cancelGrayscalePass();
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  const bool invert = _inverted;
+  if (invert) invertBytes(frameBuffer, bufferSize);
+  const bool restored = _driver->restoreVisibleFrame(_bus, frameBuffer);
+  if (invert) invertBytes(frameBuffer, bufferSize);
+  if (!restored) return false;
+  _inversionDirty = false;
+  _shadowValid = false;
+  return true;
+}
+
 void FreeInkDisplay::setGlassFrame(const uint8_t* bwBuffer) {
   if (_driver && bwBuffer) _driver->setGlassFrame(_bus, bwBuffer, _inverted);
 }
@@ -1365,6 +1382,13 @@ void FreeInkDisplay::controllerIdle() {
   DisplayPmLock pmLock;
   syncPendingAsync();
   _driver->controllerIdle(_bus);
+}
+
+void FreeInkDisplay::preparePowerOn() {
+  if (!_driver) return;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  _driver->preparePowerOn(_bus);
 }
 
 void FreeInkDisplay::requestCompleteWaveformNextRefresh() {

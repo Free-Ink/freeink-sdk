@@ -55,7 +55,8 @@ static_assert(first >= scripts::end);
 enum class Style : uint8_t { Regular, Bold, Italic, BoldItalic };
 
 // Reader draws the face in four grays. Menu is for black and white text: heavier (Regular becomes
-// about SemiBold, Bold about ExtraBold), with whole-pixel strokes.
+// about SemiBold, Bold about ExtraBold), with whole-pixel strokes. Small Regular text is a little
+// heavier still, to keep its thin strokes. Clear hint.mono to draw the same weights in grays.
 enum class Use : uint8_t { Reader, Menu };
 
 struct Font {
@@ -109,13 +110,14 @@ constexpr Font font(bool serif, Style style, uint16_t size, const ready::Set* re
   if (!FREEINK_NOTO_SERIF) serif = false;
   constexpr const uint8_t* widths[4] = {advancesRegular, advancesBold, advancesItalic, advancesBoldItalic};
   const bool bold = style == Style::Bold || style == Style::BoldItalic, menu = use == Use::Menu;
+  const bool small = size < 24;
   return {faces[serif][unsigned(style)],
           widths[unsigned(style)],
           bold ? &extensionBold : &extensionRegular,
           bold ? extensionBoldAdvances : extensionRegularAdvances,
           ready,
           size,
-          {&hintStyles[serif][unsigned(style)], uint8_t(!menu ? 0 : bold ? 18 : 51), uint8_t(!menu ? 0 : bold ? 14 : 38),
+          {&hintStyles[serif][unsigned(style)], uint8_t(!menu ? 0 : bold ? 18 : small ? 51 : 35), uint8_t(!menu ? 0 : bold ? 14 : small ? 38 : 26),
            menu}};
 }
 
@@ -237,7 +239,7 @@ int draw(const Font& font, unsigned glyph, const Glyph& box, [[maybe_unused]] Ha
   const auto& bank = font.bank(glyph);
   const auto& shape = bank.shapes[Font::local(glyph)];
   const auto* refs = bank.refs + shape.offset();
-  if (glyph < hintedEnd || (font.hint.mono && glyph < marksFirst)) {
+  if (glyph < hintedEnd || (font.hint.boldX && glyph < marksFirst)) {
     auto hint = font.hint;
     if (glyph >= hintedEnd) hint.style = nullptr;
     return inktype::renderHinted(&work, hinted, hint, refs, shape.count(), bank.geometry, bank.length, shape.em(),

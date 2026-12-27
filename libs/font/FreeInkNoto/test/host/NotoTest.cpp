@@ -21,7 +21,7 @@ namespace inktype = freeink::inktype;
 
 // Changes only when a drawing or an advance does.
 static constexpr uint64_t EXPECTED_DIGEST =
-    FREEINK_NOTO_SLIM ? 0xd1fe7de4e8bd1886ull : FREEINK_NOTO_PARTIAL ? 0x79ce5bcaf5c727c2ull : 0x3f5e0cc393cc6a85ull;
+    FREEINK_NOTO_SLIM ? 0x0669bd388524dc0eull : FREEINK_NOTO_PARTIAL ? 0xaf24cd9ba0b8af5eull : 0x2d8540ee73085512ull;
 static uint64_t digest = 1469598103934665603ull;
 static void add(const void* data, size_t bytes) {
   const auto* p = static_cast<const uint8_t*>(data);

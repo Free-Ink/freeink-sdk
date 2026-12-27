@@ -848,6 +848,8 @@ inline void layoutText(const DrawTarget &target, const Rect rect,
     }
     ranges[lineCount++] = Range{lineStart, fitLen, false};
     p = lineStart + fitLen;
+    while (*p == ' ')
+      ++p; // trailing spaces belong to this line
     if (*p == '\n')
       ++p;
   }
@@ -956,6 +958,10 @@ public:
   int16_t lineHeight(FontId font) const override {
     return inner_.lineHeight(font);
   }
+  Rect inkBounds(FontId font, const char *text,
+                 TextStyle style) const override {
+    return inner_.inkBounds(font, text, style);
+  }
   void fill(Rect rect, Paint paint, uint8_t radius = 0,
             uint8_t corners = CornersAll) override {
     inner_.fill(rect, enabled_ ? invertedPaint(paint) : paint, radius, corners);
@@ -973,8 +979,10 @@ public:
   }
   void text(Rect rect, const char *text, TextStyle style) override {
     if (enabled_) {
-      style.color = invertedColor(style.color);
-      style.inverted = style.color == Color::White;
+      // Resolve `inverted` here and pass a plain colour on: targets disagree
+      // on whether `inverted` flips `color` or just means "paper".
+      style.color = style.inverted ? Color::Black : invertedColor(style.color);
+      style.inverted = false;
     }
     inner_.text(rect, text, style);
   }
@@ -1175,6 +1183,12 @@ public:
     flashValue_ = value;
   }
   void clearFlash() { flashAction_ = NO_ACTION; }
+  // True while the tap flash targets this action/value. Components that take
+  // over the flash's look use this to find the
+  // flashing element; stateFor() still decorates it with StateFocused.
+  bool isFlashing(const ActionId action, const int16_t value) const {
+    return flashAction_ != NO_ACTION && flashAction_ == action && flashValue_ == value;
+  }
 
 private:
   // Two generations of hit rects; building_ picks which one clear()/
@@ -1525,6 +1539,10 @@ public:
   State stateFor(ActionId action, int16_t value = 0,
                  State base = StateNormal) const {
     return interactions_.stateFor(action, value, base);
+  }
+
+  bool isFlashing(ActionId action, int16_t value) const {
+    return interactions_.isFlashing(action, value);
   }
 
   ActionEvent finish() { return interactions_.route(input_); }

@@ -52,6 +52,8 @@ class Uc8253X3Driver : public PanelDriver {
   PanelGeometry geometry() const override;
 
   void begin(EpdBus& bus) override;
+  bool needsControllerIdle() const override;
+  void controllerIdle(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
@@ -99,6 +101,8 @@ private:
   uint32_t _bufferSize;
 
   bool _isScreenOn = false;
+  bool _idlePoweredOff = false;
+  unsigned long _lastRefreshMs = 0;
   bool _redRamSynced = false;
   bool _inGrayscaleMode = false;
   bool _absoluteInput = false;

@@ -108,12 +108,19 @@ the configuration file, so the sensor's data path still needs a device.
 sh libs/font/FreeInkFont/test/host/run.sh
 sh libs/font/FreeInkFont/test/host/run_ligature.sh
 sh libs/font/FreeInkFont/test/host/run_gpos.sh
+sh libs/font/FreeInkType/test/host/run.sh
+sh libs/font/FreeInkNoto/test/host/run.sh
 ```
 
 Covers `FtFont::RenderOptions` (every `HintingMode` plus monochrome) against a
 real bundled font, plus a minimal build with none of the three
 `FREEINK_FONT_ENABLE_*` flags set to confirm existing consumers see no change
 in output and unsupported requests are reported rather than silently degraded.
+
+The FreeInkType suite needs fontTools, through `uv` or `PYTHON=/path/to/python`.
+It compiles DejaVu Sans from TrueType and CFF outlines and compares every glyph with
+stb_truetype at six sizes. It also checks tiles, buffer limits and refused glyphs, and
+draws from damaged data under ASan/UBSan.
 
 Covers `FtFont::ligature()`/`ligatureGlyphId()` (GSUB-based) against a real
 bundled font: exact-value assertions for the five standard Latin ligatures,

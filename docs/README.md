@@ -10,6 +10,8 @@ Device build flags and dependencies are in [platformio.sample.ini](../platformio
 | [ESP-IDF](esp-idf.md) | Building the display and FreeInkUI as an ESP-IDF component, without arduino-esp32 |
 | [FreeInkUI](freeink-ui.md) | UI runtime, components, themes, input adapters, and adoption |
 | [FreeInkBook](freeink-book.md) | EPUB parsing, layout, fonts, rendering, and caches |
+| [Compact outline fonts](../libs/font/FreeInkType/README.md) | Compiling a TTF or OTF into firmware and drawing it at any size |
+| [Noto outline fonts](../libs/font/FreeInkNoto/README.md) | Ready-compiled Noto Sans and Serif for many scripts |
 | [Grayscale capabilities](grayscale-capabilities.md) | Overlay and absolute encodings, uploads, and recovery |
 | [Measuring gray levels](measuring-gray-levels.md) | Gray chart and photo measurement of a panel's four image gray levels |
 | [Deferred refresh migration](deferred-refresh-migration.md) | Split refresh interface and consumer migration |

@@ -1,0 +1,123 @@
+// Draws every glyph and checks its size, its limits and that both workspaces agree.
+#include <FreeInkNoto.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace noto = freeink::noto;
+namespace inktype = freeink::inktype;
+
+#define CHECK(ok, ...)                              \
+  do {                                              \
+    if (!(ok)) {                                    \
+      std::printf("%s:%d: ", __FILE__, __LINE__);   \
+      std::printf(__VA_ARGS__);                     \
+      std::puts("");                                \
+      std::exit(1);                                 \
+    }                                               \
+  } while (0)
+
+// Changes only when a drawing or an advance does.
+static constexpr uint64_t EXPECTED_DIGEST =
+    FREEINK_NOTO_SLIM ? 0xd8385113016b191full : FREEINK_NOTO_PARTIAL ? 0x0d5e606aadc460fbull : 0x1352b1503f1de2c2ull;
+static uint64_t digest = 1469598103934665603ull;
+static void add(const void* data, size_t bytes) {
+  const auto* p = static_cast<const uint8_t*>(data);
+  while (bytes--) digest = (digest ^ *p++) * 1099511628211ull;
+}
+
+static unsigned drawAll(const noto::Font& font, unsigned from, unsigned to, noto::HanRegion region) {
+  static inktype::BandWorkspace<12> fast;
+  static inktype::BandWorkspace<1> small;
+  unsigned drawn = 0;
+  for (unsigned glyph = from; glyph < to; ++glyph) {
+    noto::Glyph box{};
+    noto::metrics(font, glyph, box);
+    CHECK(box.bytes == (box.width * box.height + 3) / 4, "glyph %u: box", glyph);
+    add(&box.advance, sizeof box.advance);
+    if (!box.bytes) continue;
+    if (font.isReady(glyph)) continue;
+    // Exactly the promised size, so the sanitizer catches one byte more.
+    std::vector<uint8_t> a(box.bytes), b(box.bytes);
+    const int size = noto::draw(font, glyph, box, region, fast, a.data(), a.size());
+    if (size < 0 && glyph >= noto::han::first && glyph < noto::hangul::first && !noto::han::find(glyph, region)) continue;
+    CHECK(size == box.bytes, "glyph %u at %u: %d bytes, expected %u", glyph, font.size, size, box.bytes);
+    CHECK(noto::draw(font, glyph, box, region, small, b.data(), b.size()) == size && a == b, "glyph %u: bands", glyph);
+    CHECK(noto::draw(font, glyph, box, region, fast, b.data(), b.size() - 1) < 0, "glyph %u: short buffer", glyph);
+    add(a.data(), a.size());
+    ++drawn;
+  }
+  return drawn;
+}
+
+// The stored letters must be what the engine draws. If not, run tools/make_ready.py.
+static void checkReady(const noto::Font& font, const noto::ready::Set& set) {
+  static inktype::BandWorkspace<12> work;
+  auto stored = font;
+  stored.ready = &set;
+  for (unsigned glyph = set.first; set.contains(glyph); ++glyph) {
+    noto::Glyph full{}, box{};
+    noto::metrics(font, glyph, full);
+    noto::metrics(stored, glyph, box);
+    std::vector<uint8_t> a(full.bytes + 1), b(box.bytes + 1);
+    CHECK(noto::draw(font, glyph, full, noto::HanRegion::Simplified, work, a.data(), a.size()) == full.bytes, "ready %u", glyph);
+    const auto* pixels = noto::ready::draw(set, glyph, box.bytes, b.data());
+    auto at = [](const uint8_t* p, int i) { return p[i / 4] >> (6 - 2 * (i & 3)) & 3; };
+    for (int y = 0; y < full.height; ++y) {
+      for (int x = 0; x < full.width; ++x) {
+        const int bx = x + full.left - box.left, by = y + box.top - full.top;
+        const bool in = bx >= 0 && by >= 0 && bx < box.width && by < box.height;
+        CHECK(at(a.data(), y * full.width + x) == (in ? at(pixels, by * box.width + bx) : 0), "ready %u at %u", glyph, font.size);
+      }
+    }
+  }
+}
+
+int main() {
+  const auto region = noto::HanRegion::Simplified;
+  unsigned drawn = 0;
+#if FREEINK_NOTO_SERIF
+  const std::vector<bool> families = {false, true};
+#else
+  const std::vector<bool> families = {false};
+#endif
+  for (const bool serif : families) {
+    for (unsigned style = 0; style < 4; ++style) {
+      for (const uint16_t size : {17, 29, 46}) {
+        drawn += drawAll(noto::font(serif, noto::Style(style), size), 0, serif ? noto::extensionFirst : noto::marksFirst + noto::marksCount,
+                         region);
+      }
+    }
+  }
+  for (const bool serif : families) {
+    for (const auto style : {noto::Style::Regular, noto::Style::Bold}) {
+      for (const uint16_t size : {17, 21, 25}) {
+        drawn += drawAll(noto::font(serif, style, size, nullptr, noto::Use::Menu), 0, noto::marksFirst, region);
+      }
+    }
+  }
+  {
+    using namespace noto::ready;
+    using noto::Style;
+    using noto::Use;
+    const Set* reader[2][4] = {{&set3, &set7, &set11, &set15}, {&other3, &other7, &other11, &other15}};
+    const uint16_t sizes[4] = {25, 29, 33, 38};
+    for (int i = 0; i < (FREEINK_NOTO_SERIF ? 8 : 4); ++i) checkReady(noto::font(i / 4, Style::Regular, sizes[i % 4]), *reader[i / 4][i % 4]);
+    checkReady(noto::font(false, Style::Regular, 17, nullptr, Use::Menu), set20);
+    checkReady(noto::font(false, Style::Regular, 21, nullptr, Use::Menu), set17);
+    checkReady(noto::font(false, Style::Bold, 21, nullptr, Use::Menu), set16);
+    checkReady(noto::font(false, Style::Regular, 25, nullptr, Use::Menu), set19);
+    checkReady(noto::font(false, Style::Bold, 25, nullptr, Use::Menu), set18);
+  }
+
+  const auto regular = noto::font(false, noto::Style::Regular, 29);
+  if (FREEINK_NOTO_CJK) drawn += drawAll(regular, noto::han::first, noto::hangul::limit, region);
+  if (FREEINK_NOTO_INDIC) drawn += drawAll(regular, noto::scripts::first, noto::scripts::worldFirst, region);
+  drawn += drawAll(regular, noto::scripts::worldFirst, noto::scripts::end, region);
+
+  CHECK(noto::han::region("ja") != noto::han::region("zh"), "regions");
+  std::printf("%u drawings, digest %016llx\n", drawn, static_cast<unsigned long long>(digest));
+  CHECK(digest == EXPECTED_DIGEST, "drawings changed");
+}

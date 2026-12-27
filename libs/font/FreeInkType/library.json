@@ -1,0 +1,12 @@
+{
+  "name": "FreeInkType",
+  "version": "0.1.0",
+  "description": "Compact outline fonts compiled into firmware: one copy of each letter draws at any size, with no font file, no heap and about 1.9 KB of working memory. Includes a TTF/OTF compiler.",
+  "keywords": "font, outline, ttf, otf, glyph, eink, epaper, rasterizer, compression",
+  "authors": [{"name": "FreeInk SDK Contributors"}],
+  "dependencies": {},
+  "platforms": "*",
+  "frameworks": "*",
+  "license": "MIT",
+  "export": {"exclude": ["test"]}
+}

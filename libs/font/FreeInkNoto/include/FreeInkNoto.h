@@ -1,0 +1,196 @@
+#pragma once
+
+// FreeInk SDK: Noto faces for the outline engine (FreeInkNoto).
+//
+// Sans and Serif in four styles, with Han, kana, Hangul, Arabic, Hebrew, Ethiopic,
+// Thai, Lao, the Indic scripts and more, drawn at any size from one copy in flash.
+//
+// A glyph is one number for all fonts:
+//
+//       0 -  1196  Latin, Greek and Cyrillic, one drawing in each of the eight faces
+//    1197 -  2509  extension: Arabic, Hebrew, Ethiopic and more Latin, regular and bold
+//    2510 -  3149  Thai, Lao and small scripts that place marks (MarkRules.h)
+//    4096 - 25626  Han, kana and full-width forms, some drawn differently for each region
+//   25627 - 36798  Hangul syllables
+//   37000 -        Indic (layout tables in LayoutData.h) and further scripts
+//
+// Mapping text to glyphs is left to the caller: it needs shaping for most scripts.
+// Include this from one .cpp file. The data is large and only what is used is linked.
+// To leave out Serif, the Indic scripts or Han, kana and Hangul, see noto/Config.h.
+// The code is MIT. The font data is under the SIL Open Font License 1.1.
+
+#include <FreeInkType.h>
+#include <InkTypeHint.h>
+
+#include "noto/Config.h"
+#include "noto/Han.h"
+#include "noto/Hangul.h"
+#include "noto/LatinData.h"
+#include "noto/MarkData.h"
+#include "noto/MarkRules.h"
+#include "noto/Ready.h"
+#include "noto/Scripts.h"
+
+namespace freeink {
+namespace noto {
+
+// Goes up when an existing glyph gets another number. Check it where you map text to glyphs.
+constexpr unsigned glyphNumbering = 1;
+
+constexpr unsigned extensionFirst = 1197;
+constexpr unsigned hintedEnd = 1318;  // Latin, Greek and Cyrillic are hinted
+constexpr unsigned marksFirst = 2510;
+constexpr unsigned marksCount = sizeof(marks::widths) / sizeof(marks::widths[0]);
+constexpr unsigned maxPixels = 47;  // Largest size every script supports
+
+enum class Style : uint8_t { Regular, Bold, Italic, BoldItalic };
+
+// Reader draws the face in four grays. Menu is for black and white text: heavier (Regular becomes
+// about SemiBold, Bold about ExtraBold), with whole-pixel strokes.
+enum class Use : uint8_t { Reader, Menu };
+
+struct Font {
+  const inktype::Bank* face;
+  const uint8_t* advances;
+  const inktype::Bank* extension;
+  const uint8_t* extensionAdvances;
+  const ready::Set* ready;     // Optional ready-drawn pixels of this face at this size
+  uint16_t size;               // Pixels per em
+  inktype::HintOptions hint;   // For glyphs below marksFirst
+
+  const inktype::Bank& bank(unsigned glyph) const {
+    return glyph >= marksFirst ? markStyle : glyph >= extensionFirst ? *extension : *face;
+  }
+  static unsigned local(unsigned glyph) {
+    return glyph >= marksFirst ? glyph - marksFirst : glyph >= extensionFirst ? glyph - extensionFirst : glyph;
+  }
+  bool isReady(unsigned glyph) const { return ready && ready->contains(glyph); }
+
+  // Sixteenths of a pixel. For glyphs below han::first.
+  uint16_t advance(unsigned glyph) const {
+    const unsigned i = local(glyph);
+    if (glyph >= marksFirst) return (marks::widths[i] * size * 16 + 500) / 1000;
+    const auto* pair = (glyph < extensionFirst ? advances : extensionAdvances) + (i / 2) * 3;
+    const unsigned side = i & 1;
+    const unsigned units = pair[side] + 256u * ((pair[2] >> (4 * side)) & 15);
+    return (units * size * 16 + 500) / 1000;
+  }
+};
+
+// Measured from the letters x o H O d f p, l and e of these faces.
+inline constexpr inktype::HintStyle hintStyles[2][4] = {
+    {{{{0, -10}, {552, 562}, {735, 747}, {783, 788}, {-247, -247}}, 90, 72},
+     {{{0, -10}, {552, 562}, {722, 733}, {768, 774}, {-243, -243}}, 151, 113},
+     {{{0, -10}, {552, 560}, {735, 747}, {783, 788}, {-247, -247}}, 88, 72},
+     {{{0, -10}, {552, 562}, {722, 733}, {768, 774}, {-243, -243}}, 151, 112}},
+    {{{{0, -10}, {552, 563}, {735, 747}, {783, 793}, {-247, -247}}, 98, 57},
+     {{{0, -10}, {552, 566}, {735, 747}, {783, 792}, {-243, -243}}, 155, 66},
+     {{{0, -10}, {552, 563}, {735, 747}, {783, 793}, {-247, -247}}, 100, 55},
+     {{{0, -10}, {552, 563}, {735, 747}, {783, 793}, {-247, -247}}, 152, 63}}};
+
+// Without FREEINK_NOTO_SERIF this always returns Sans.
+constexpr Font font(bool serif, Style style, uint16_t size, const ready::Set* ready = nullptr,
+                    Use use = Use::Reader) {
+  constexpr const inktype::Bank* faces[][4] = {{&sansRegular, &sansBold, &sansItalic, &sansBoldItalic},
+#if FREEINK_NOTO_SERIF
+                                               {&serifRegular, &serifBold, &serifItalic, &serifBoldItalic}
+#endif
+  };
+  if (!FREEINK_NOTO_SERIF) serif = false;
+  constexpr const uint8_t* widths[4] = {advancesRegular, advancesBold, advancesItalic, advancesBoldItalic};
+  const bool bold = style == Style::Bold || style == Style::BoldItalic, menu = use == Use::Menu;
+  return {faces[serif][unsigned(style)],
+          widths[unsigned(style)],
+          bold ? &extensionBold : &extensionRegular,
+          bold ? extensionBoldAdvances : extensionRegularAdvances,
+          ready,
+          size,
+          {&hintStyles[serif][unsigned(style)], uint8_t(!menu ? 0 : bold ? 18 : 51), uint8_t(!menu ? 0 : bold ? 14 : 38),
+           menu}};
+}
+
+// Bounds, advance and packed size. Glyph needs the fields width, height, advance (sixteenths of
+// a pixel), left, top, bytes and index, in that order.
+struct Glyph {
+  uint8_t width, height;
+  uint16_t advance;
+  int16_t left, top;
+  uint16_t bytes;
+  uint32_t index;
+};
+
+template<typename Glyph>
+inline void metrics(const Font& font, unsigned glyph, Glyph& out) {
+  const unsigned px = font.size;
+  if (glyph >= scripts::first) {
+    scripts::metrics(px, glyph, out);
+    return;
+  }
+  if (glyph >= hangul::limit) {  // Two blanks: the Hangul fillers
+    out = {0, 0, uint16_t(glyph == hangul::limit ? px * 16 : (920 * px * 16 + 500) / 1000), 0, 0, 0, glyph};
+    return;
+  }
+  if (glyph >= han::first) {
+    unsigned units = 1000;
+    if (glyph >= 25113 && glyph <= 25114) units = 250;
+    if (glyph >= 25359 && glyph <= 25451) units = 920;
+    if (glyph >= 25564 && glyph <= 25626) units = 500;
+    if (glyph >= hangul::first) units = 920;
+    unsigned w = (1010 * px + 999) / 1000, top = (865 * px + 999) / 1000, h = top + (px + 9) / 10;
+    if (glyph >= 25072) {
+      w = (units * px + 999) / 1000;
+      top = (940 * px + 999) / 1000;
+      h = top + (px + 3) / 4;
+    }
+    out = {uint8_t(w), uint8_t(h), uint16_t((units * px * 16 + 500) / 1000), 0, int16_t(top), uint16_t((w * h + 3) / 4),
+           glyph};
+    return;
+  }
+  if (font.isReady(glyph)) {
+    const auto& e = font.ready->entries[glyph - font.ready->first];
+    out = {e.width, e.height, font.advance(glyph), e.left, e.top, uint16_t((e.width * e.height + 3) / 4), glyph};
+    return;
+  }
+  const auto& shape = font.bank(glyph).shapes[Font::local(glyph)];
+  const int size = font.size;
+  // Room for heavier strokes.
+  const bool grown = glyph < marksFirst && shape.count();
+  const int growX = grown ? (font.hint.boldX + 1) / 2 : 0, growY = grown ? (font.hint.boldY + 1) / 2 : 0;
+  auto floorPixels = [&](int v) { return (v * size - (v < 0 ? 999 : 0)) / 1000; };
+  const int left = floorPixels(shape.xMin() - growX), top = -floorPixels(-shape.yMax() - growY);
+  const int w = -floorPixels(-shape.xMax() - growX) - left, h = top - floorPixels(shape.yMin() - growY);
+  out = {uint8_t(w), uint8_t(h), font.advance(glyph), int16_t(left), int16_t(top), uint16_t((w * h + 3) / 4), glyph};
+}
+
+// Draws a glyph measured by metrics(): two bits a pixel, darkest = 3, four to a byte from the high
+// bits, rows not padded. Returns the bytes written, or a negative error. BandWorkspace<12> is the
+// fast workspace. Han, Hangul and hinted letters also use static scratch, so draw from one task at a time.
+template<int Rows, typename Glyph>
+int draw(const Font& font, unsigned glyph, const Glyph& box, [[maybe_unused]] HanRegion region,
+         inktype::BandWorkspace<Rows>& work, uint8_t* out, size_t capacity) {
+  if (glyph >= scripts::first) return scripts::draw(box, glyph, font.size, work, out, capacity);
+#if FREEINK_NOTO_CJK
+  if (glyph >= hangul::first) return hangul::draw(glyph, font.size, work, out, capacity);
+  if (glyph >= han::first) {
+    const auto* source = font.size <= maxPixels ? han::find(glyph, region) : nullptr;
+    return source ? han::draw(source, font.size, box.top, box.width, box.height, work, out, capacity) : -1;
+  }
+#else
+  if (glyph >= han::first) return -1;
+#endif
+  const auto& bank = font.bank(glyph);
+  const auto& shape = bank.shapes[Font::local(glyph)];
+  const auto* refs = bank.refs + shape.offset();
+  if (glyph < hintedEnd || (font.hint.mono && glyph < marksFirst)) {
+    static inktype::Outline points;
+    auto hint = font.hint;
+    if (glyph >= hintedEnd) hint.style = nullptr;
+    return inktype::renderHinted(&work, points, hint, refs, shape.count(), bank.geometry, bank.length, shape.em(),
+                                 font.size, box.left, box.top, box.width, box.height, out, capacity);
+  }
+  return inktype::render<Rows, false, false, true>(&work, refs, shape.count(), bank.geometry, bank.length, shape.em(),
+                                                   font.size, box.left, box.top, box.width, box.height, out, capacity,
+                                                   true);
+}
+}  // namespace noto
+}  // namespace freeink

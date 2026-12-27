@@ -1,0 +1,63 @@
+# FreeInkNoto
+
+The Noto fonts, compiled for [FreeInkType](../FreeInkType). Firmware can draw books in many languages at any size with no font file on the card.
+
+| Characters | Drawings |
+|---|---|
+| Latin, Greek and Cyrillic | Sans and Serif, each in regular, bold, italic and bold italic |
+| Arabic, Hebrew, Ethiopic and further Latin | regular and bold |
+| Chinese and Japanese | about 4,500 common characters, with regional forms, one weight |
+| Korean | all 11,172 syllables, one weight |
+| Thai, Lao, Thaana, the main Indic scripts and others | one weight |
+
+Everything together takes about 1.8 MB of flash. Drawing uses no heap.
+
+Three sizes, chosen with a build flag:
+
+| Build | Flag | Fonts |
+|---|---|---|
+| Full | none | all of the above |
+| Partial | `-DFREEINK_NOTO_PARTIAL=1` | no Serif, no Indic scripts |
+| Slim | `-DFREEINK_NOTO_SLIM=1` | also no Chinese, Japanese or Korean |
+
+[Config.h](include/noto/Config.h) also has a switch for each group. Text in a font that was left out needs another font.
+
+To compile your own font instead, use the compiler in [FreeInkType](../FreeInkType/README.md).
+
+## Draw a glyph
+
+```cpp
+#include <FreeInkNoto.h>  // In one .cpp file only: the data is large
+
+namespace noto = freeink::noto;
+
+constexpr auto font = noto::font(false, noto::Style::Regular, 29);  // Sans, 29 pixels per em
+
+freeink::inktype::Workspace work;
+uint8_t pixels[1024];
+noto::Glyph box;
+
+noto::metrics(font, glyph, box);
+int bytes = noto::draw(font, glyph, box, noto::han::region("ja"), work, pixels, sizeof pixels);
+```
+
+`glyph` is a number from the table in [FreeInkNoto.h](include/FreeInkNoto.h), not a codepoint. `draw` returns the bytes written or a negative error. Pixels are packed as FreeInkType describes.
+
+- Han characters without a drawing still have metrics. `noto::han::find` tells whether one exists.
+- Latin, Greek and Cyrillic are hinted. Pass `noto::Use::Menu` to `noto::font` for black and white menu text: heavier letters with whole-pixel strokes.
+- Han, Hangul and hinted letters share static scratch memory, so draw from one task at a time.
+- Complex scripts need shaping. `noto/LayoutData.h` holds their OpenType tables in compressed 4 KB blocks, and `noto/MarkRules.h` places marks for Thai, Lao and others.
+
+CrossPoint Reader's `BuiltinFonts` library maps text to glyphs, applies kerning and caches drawings. Use it as an example.
+
+## Licences
+
+The code is MIT. The font data comes from Noto and Andika under the SIL Open Font License 1.1, and is a modified version of those fonts. The notices are in [licenses](licenses). Ship them with your firmware.
+
+## Test
+
+```sh
+sh libs/font/FreeInkNoto/test/host/run.sh
+```
+
+It draws every glyph, in both workspaces, with memory checks on. The digest in the test changes only when a drawing does. After such a change, run `tools/make_ready.py` to redraw the stored letters.

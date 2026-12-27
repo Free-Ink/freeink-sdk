@@ -828,6 +828,30 @@ int main(int argc, char** argv) {
     assert(bus.busyWaits == waits4 + 2 && bus.powerOffs == offs4 + 1);
     driver.begin(bus);
   }
+  {
+    // Quick Resume wake via restoreVisibleFrame(): seeds DTM1 and Gray3 history
+    // so an AA reader wake paints in one Gray3 refresh without a B/W clear pass.
+    driver.begin(bus);
+    std::vector<uint8_t> saved(bytes, 0xff);
+    saved[0] = 0b10111111;  // bit 6 was black on the Quick Resume frame
+    const auto beforeRestore = bus.refreshes;
+    assert(!driver.restoreVisibleFrame(bus, nullptr));
+    assert(driver.restoreVisibleFrame(bus, saved.data()));
+    assert(bus.refreshes == beforeRestore && "restoreVisibleFrame must not trigger a refresh");
+    gray3Page(page.data(), RefreshMode::Fast);
+    assert(bus.refreshes == beforeRestore + 1 && "Quick Resume AA wake must take one Gray3 refresh");
+    assert(bus.interval == 0x00 && bus.oldAtRefresh[physical0] == 0b01100000 &&
+           bus.newAtRefresh[physical0] == 0b00010000);
+    // Quick Resume wake into a B/W screen (Home/menu) uses one FAST refresh
+    // diffing against the restored frame.
+    driver.begin(bus);
+    assert(driver.restoreVisibleFrame(bus, saved.data()));
+    const auto beforeBw = bus.refreshes;
+    driver.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.refreshes == beforeBw + 1 && bus.interval == 0xd7 &&
+           "Quick Resume B/W wake must take one FAST refresh");
+    assert(bus.oldAtRefresh[physical0] == saved[0] && bus.newAtRefresh[physical0] == page[0]);
+  }
   std::cout << "PASS: A4 FAST cadence, post-AA pixel transitions, retained baseline, explicit cleanup, four-gray and "
                "Gray3 wire encoding, refresh idle hook, stock power hold and wake, idle power-off, sleep-time VCOM "
                "refresh, Gray3 codes against "

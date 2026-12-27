@@ -56,6 +56,7 @@ class FakeDrawTarget : public DrawTarget {
     TextAlign align = TextAlign::Left;
     const uint8_t* bitmapData = nullptr;
     bool bold = false;
+    char text[16] = {};  // a Text op's string, cut to fit
   };
 
   Op ops[256]{};
@@ -66,11 +67,14 @@ class FakeDrawTarget : public DrawTarget {
   int16_t boldCharWidth = 0;
   int16_t lineH = 12;
   int16_t fontLineH[DisplayTarget::FONT_SLOTS]{};
+  int16_t fontCharWidth[DisplayTarget::FONT_SLOTS]{};  // per byte, in place of charWidth where set
 
   Size measureText(FontId font, const char* text, TextStyle style) const override {
     if (text != nullptr && std::strcmp(text, "must-not-measure") == 0)
       measuredForbiddenLabel = true;
-    const int16_t width = style.bold && boldCharWidth > 0 ? boldCharWidth : charWidth;
+    const int16_t perByte =
+        font < DisplayTarget::FONT_SLOTS && fontCharWidth[font] > 0 ? fontCharWidth[font] : charWidth;
+    const int16_t width = style.bold && boldCharWidth > 0 ? boldCharWidth : perByte;
     return Size{static_cast<int16_t>(width * static_cast<int16_t>(std::strlen(text))), lineHeight(font)};
   }
   int16_t lineHeight(FontId font) const override {
@@ -98,6 +102,7 @@ class FakeDrawTarget : public DrawTarget {
       ops[opCount - 1].font = style.font;
       ops[opCount - 1].align = style.align;
       ops[opCount - 1].bold = style.bold;
+      if (text) std::strncpy(ops[opCount - 1].text, text, sizeof(ops[opCount - 1].text) - 1);
     }
   }
   void bitmap(Rect rect, BitmapRef bitmap, BitmapMode, Paint foreground, Rotation rotation) override {
@@ -4346,6 +4351,78 @@ void testGreekLayout() {
   CHECK(std::strcmp(keyboardAltOutputFor(upper, ';'), ":") == 0);     // held, ";" gives ":"
 }
 
+// A key labelled with its character draws it whole: a letter wider than the key takes the alternates' face, and one
+// wider than that is drawn past the key's edges, centred on it. A target cuts a string wider than its rect to an
+// ellipsis, so "whole" is: the label's own text, in a rect at least as wide as the label measures.
+void testKeyboardCharacterLabelsAreNeverCut() {
+  const Insets keyPadding = ButtonProps{}.padding;  // a key draws through button() with its default padding
+  for (const bool narrowSmallFace : {true, false}) {
+    for (const KeyboardLayoutId id : {KeyboardLayoutId::ArabicAr, KeyboardLayoutId::CyrillicKk, KeyboardLayoutId::GreekEl}) {
+      for (const bool numbers : {false, true}) {
+        FakeDrawTarget draw;
+        draw.fontCharWidth[FONT_SLOT_BODY] = 8;  // two bytes of a letter: 16 px, wider than a 240 px row's keys
+        draw.fontCharWidth[FONT_SLOT_SMALL] = narrowSmallFace ? 3 : 8;
+        DeviceContext device = makeDevice(240, 300);
+        InputSnapshot input;
+        InteractionBuffer<64> interactions;
+        Frame<64> frame(draw, device, input, interactions);
+        KeyboardLayoutBuffer buffer;
+        const KeyboardLayout& layout = buildKeyboardLayout(buffer, id, false, false, numbers);
+        KeyboardProps props;
+        props.layout = &layout;
+        props.keyAction = 1;
+        props.altText.font = FONT_SLOT_SMALL;
+        keyboard(frame, Rect{0, 0, 240, 300}, props);
+
+        size_t index = 0;
+        size_t wide = 0;
+        for (uint8_t r = 0; r < layout.rowCount; ++r) {
+          for (uint8_t c = 0; c < layout.rows[r].count; ++c, ++index) {
+            const KeyboardKey& key = layout.rows[r].keys[c];
+            if (key.kind != KeyKind::Normal || !keyboardSingleCharacter(key.label)) continue;
+            const Rect hitRect = interactions.data()[index].rect;
+            for (const char* character : {key.label, key.alt}) {
+              if (!character) continue;
+              // The key's text op, and the key itself: the outline its button stroked before it.
+              const FakeDrawTarget::Op* drawn = nullptr;
+              Rect keyRect{};
+              for (size_t i = 0; i < draw.opCount; ++i) {
+                const auto& op = draw.ops[i];
+                if (op.kind != FakeDrawTarget::Op::Text || std::strcmp(op.text, character) != 0) continue;
+                for (size_t k = i; k-- > 0;) {
+                  if (draw.ops[k].kind != FakeDrawTarget::Op::Stroke) continue;
+                  if (hitRect.contains(draw.ops[k].rect.x, draw.ops[k].rect.y)) {
+                    drawn = &op;
+                    keyRect = draw.ops[k].rect;
+                  }
+                  break;
+                }
+              }
+              CHECK(drawn != nullptr);
+              if (!drawn) continue;
+              CHECK(drawn->rect.width >= draw.measureText(drawn->font, character, TextStyle{}).width);
+              if (character == key.label && draw.measureText(FONT_SLOT_BODY, character, TextStyle{}).width >
+                                                keyRect.width - keyPadding.left - keyPadding.right) {
+                ++wide;
+                // The narrower face when there is one; else the body face, centred on the key.
+                CHECK_EQ(drawn->font, narrowSmallFace ? FONT_SLOT_SMALL : FONT_SLOT_BODY);
+                const int center = keyRect.x + keyRect.width / 2;
+                const int drawnCenter = drawn->rect.x + drawn->rect.width / 2;
+                CHECK(drawnCenter - center <= 1 && center - drawnCenter <= 1);
+              }
+            }
+          }
+        }
+        CHECK(wide > 0);  // the case under test happened
+      }
+    }
+  }
+  CHECK(keyboardSingleCharacter("\xd8\xb6"));  // ض
+  CHECK(!keyboardSingleCharacter("https://"));
+  CHECK(!keyboardSingleCharacter(""));
+  CHECK(!keyboardSingleCharacter(nullptr));
+}
+
 void testCompactLayoutsMatchBuiltin() {
   // buildKeyboardLayout() must be builtinKeyboardLayout() without the tables:
   // every layer of every layout, one id past the last as the unknown-id path,
@@ -4829,6 +4906,44 @@ void testKeyboardAltCaseFlip() {
   const KeyboardLayout& sym = builtinKeyboardLayout(KeyboardLayoutId::QwertyEn, false, true);
   CHECK(keyboardAltOutputFor(sym, '/') == nullptr);
   CHECK(keyboardAltOutputFor(en, QWERTY_KEY_BACKSPACE) == nullptr);
+
+  // The flip follows the letter a key types, not its id. ü, ß and ö keep ids
+  // 1101..1103, the code points of Cyrillic э, ю and я, and a held German key
+  // used to type Э, Ю and Я.
+  const auto same = [](const char* a, const char* b) { return a && b && std::strcmp(a, b) == 0; };
+  KeyboardLayoutBuffer buffer;
+  for (const bool compact : {false, true}) {
+    const KeyboardLayout& de = compact ? buildKeyboardLayout(buffer, KeyboardLayoutId::QwertzDe)
+                                       : builtinKeyboardLayout(KeyboardLayoutId::QwertzDe);
+    CHECK(same(keyboardAltOutputFor(de, 1101), "\xc3\x9c"));  // ü -> Ü
+    CHECK(same(keyboardAltOutputFor(de, 1103), "\xc3\x96"));  // ö -> Ö
+    CHECK(same(keyboardAltOutputFor(de, 1104), "\xc3\x84"));  // ä -> Ä
+    CHECK(keyboardAltOutputFor(de, 1102) == nullptr);          // ß has no capital here
+    CHECK(same(keyboardAltOutputFor(de, 'z'), "Z"));
+    const KeyboardLayout& deShift = compact ? buildKeyboardLayout(buffer, KeyboardLayoutId::QwertzDe, true)
+                                            : builtinKeyboardLayout(KeyboardLayoutId::QwertzDe, true);
+    CHECK(same(keyboardAltOutputFor(deShift, 1151), "\xc3\xbc"));  // Ü -> ü
+    const KeyboardLayout& es = compact ? buildKeyboardLayout(buffer, KeyboardLayoutId::SpanishEs)
+                                       : builtinKeyboardLayout(KeyboardLayoutId::SpanishEs);
+    CHECK(same(keyboardAltOutputFor(es, 1201), "\xc3\x91"));  // ñ -> Ñ
+    const KeyboardLayout& ru = compact ? buildKeyboardLayout(buffer, KeyboardLayoutId::CyrillicRu)
+                                       : builtinKeyboardLayout(KeyboardLayoutId::CyrillicRu);
+    CHECK(same(keyboardAltOutputFor(ru, 0x439), "\xd0\x99"));  // й -> Й
+    CHECK(same(keyboardAltOutputFor(ru, 0x44F), "\xd0\xaf"));  // я -> Я
+    // The Cyrillic letters outside А-я have capitals too: ї, і and є, ў.
+    const KeyboardLayout& uk = compact ? buildKeyboardLayout(buffer, KeyboardLayoutId::CyrillicUk)
+                                       : builtinKeyboardLayout(KeyboardLayoutId::CyrillicUk);
+    CHECK(same(keyboardAltOutputFor(uk, 0x457), "\xd0\x87"));  // ї -> Ї
+    CHECK(same(keyboardAltOutputFor(uk, 0x456), "\xd0\x86"));  // і -> І
+    const KeyboardLayout& beShift = compact ? buildKeyboardLayout(buffer, KeyboardLayoutId::CyrillicBe, true)
+                                            : builtinKeyboardLayout(KeyboardLayoutId::CyrillicBe, true);
+    CHECK(same(keyboardAltOutputFor(beShift, 0x40E), "\xd1\x9e"));  // Ў -> ў
+    CHECK(keyboardAltOutputFor(beShift, '\'') == nullptr);          // the apostrophe key has no case
+    const KeyboardLayout& el = compact ? buildKeyboardLayout(buffer, KeyboardLayoutId::GreekEl)
+                                       : builtinKeyboardLayout(KeyboardLayoutId::GreekEl);
+    CHECK(same(keyboardAltOutputFor(el, 0x3C1), "\xce\xa1"));  // ρ -> Ρ
+    CHECK(keyboardAltOutputFor(el, 0x3C2) == nullptr);          // ς has no capital
+  }
 }
 
 void testTouchTapQueue() {
@@ -6737,6 +6852,7 @@ int main() {
   testKeyboardBlackKeyFlash();
   testLocalizedKeyboardLayout();
   testGermanAndFrenchLetters();
+  testKeyboardCharacterLabelsAreNeverCut();
   testCompactLayoutsMatchBuiltin();
   testGreekLayout();
   testKeyboardUniformRowWidths();

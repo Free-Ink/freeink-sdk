@@ -77,6 +77,7 @@ int main(int argc, char** argv) {
     auto& d = static_cast<Ssd1677Driver&>(ssd1677Driver());
     EpdBus bus;
     d.begin(bus);
+    assert(fakeLargestHeapCapsRequest == 15 * 48000);
     Bytes base(48000, 0xFF), lsb(48000, 0), msb(48000, 0);
     base[0] = 0x1F;
     lsb[0] = 0x18;
@@ -113,6 +114,7 @@ int main(int argc, char** argv) {
   fakeHeapCapsFail = argc > 1 && !strcmp(argv[1], "no-old-plane");
   s.begin(bus);
   if (argc > 1 && !strcmp(argv[1], "textaa")) {
+    assert(fakeLargestHeapCapsRequest == 13 * 48000);
     auto& t = static_cast<Ssd2677Driver&>(s);
     Bytes base(48000, 0xFF), lsb(48000, 0), msb(48000, 0), next(48000, 0xFF);
     const size_t row0 = 479 * 200;  // rows go out bottom-to-top
@@ -130,6 +132,7 @@ int main(int argc, char** argv) {
       t.copyGrayscaleMsb(bus, msb.data());
       assert(bus.writes.empty() && "no separate B/W base");
       t.displayGray(bus, base.data(), false, nullptr, false);
+      assert(!t._lsb && t._old[0] == 0x1f && t.canUpdateGrayscaleWindow());
       // Reset + init only when an OTP waveform was latched; never an OTP latch here.
       assert(count(bus, 0x00) == (page == 0) && count(bus, 0xE6) == 0 && count(bus, 0x12) == 1);
       assert(*lastData(bus, 0x20) == Bytes(lut_picco_se0400_text, lut_picco_se0400_text + 535));
@@ -193,7 +196,15 @@ int main(int argc, char** argv) {
   // diffs against the retained old plane; the rails stay on.
   Bytes white(48000, 0xFF);
   bus.clear();
+  bool waited = false;
+  bus.onRefreshWait = [&] {
+    assert(bus.writes.back().command == 0x12);
+    assert(!memcmp(static_cast<Ssd2677Driver&>(s)._old, white.data(), white.size()));
+    waited = true;
+  };
   s.display(bus, white.data(), nullptr, RefreshMode::Fast, false);
+  assert(waited);
+  bus.onRefreshWait = {};
   assert(count(bus, 0x00) == 1 && "waveform change re-inits the panel");
   assert(*lastData(bus, 0xE6) == Bytes({0x19}));
   data = lastData(bus, 0x10);
@@ -215,6 +226,8 @@ int main(int argc, char** argv) {
   msb[0] = 0x3F;  // px 0-3: black 0, dark 0, light 1, white 1
   bus.clear();
   s.beginGrayscale(bus, white.data(), GrayscaleMode::Absolute, RefreshMode::Fast, false);
+  auto& driver = static_cast<Ssd2677Driver&>(s);
+  assert(driver._lsb && (!driver._textAa.ready() || driver._lsb == driver._textAa.ink()));
   assert(bus.writes.empty() && "no base refresh");
   s.copyGrayscaleLsb(bus, lsb.data());
   s.copyGrayscaleMsb(bus, msb.data());
@@ -247,6 +260,7 @@ int main(int argc, char** argv) {
   assert(count(bus, 0x02) == 0 && "fast overlay base keeps the rails on");
   bus.clear();
   s.copyGrayscaleLsb(bus, lsbMask.data());
+  assert(driver._lsb && (!driver._textAa.ready() || driver._lsb == driver._textAa.ink()));
   s.copyGrayscaleMsb(bus, msbMask.data());
   assert(bus.busyWaitWriteCounts == std::vector<size_t>({0, 1, 10}));
   assert(count(bus, 0x00) == 1 && count(bus, 0xE6) == 0 && *lastData(bus, 0xE0) == Bytes({0x10}) &&

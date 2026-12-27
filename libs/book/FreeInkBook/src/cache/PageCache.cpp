@@ -64,7 +64,8 @@ static BookStatus decodePageBlob(const uint8_t* blob, uint32_t blobLen, uint32_t
 // Bump when layout BEHAVIOR changes without a format change (ligatures,
 // breaking rules, spacing math) — stale caches would otherwise render with
 // mismatched widths after a firmware update.
-constexpr uint32_t kLayoutRevision = 10;  // 10: FtFont::ligature() now folds ff/fi/fl/ffi/ffl via GSUB
+constexpr uint32_t kLayoutRevision = 11;  // 11: display:none no longer interrupts paragraph flow
+                                          // 10: FtFont::ligature() now folds ff/fi/fl/ffi/ffl via GSUB
                                           // (previously always 0, unlike TtfFont's own check)
                                           // (9: uniform per-paragraph line grid (CrossPoint parity),
                                           //  8: inline CSS sizes/margins + line box sizing,

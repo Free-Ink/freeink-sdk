@@ -21,7 +21,7 @@ namespace inktype = freeink::inktype;
 
 // Changes only when a drawing or an advance does.
 static constexpr uint64_t EXPECTED_DIGEST =
-    FREEINK_NOTO_SLIM ? 0x0669bd388524dc0eull : FREEINK_NOTO_PARTIAL ? 0xaf24cd9ba0b8af5eull : 0x2d8540ee73085512ull;
+    FREEINK_NOTO_SLIM ? 0x0669bd388524dc0eull : FREEINK_NOTO_PARTIAL ? 0xcef63fe5a3d10ff1ull : 0xa5ff1177ad58f2adull;
 static uint64_t digest = 1469598103934665603ull;
 static void add(const void* data, size_t bytes) {
   const auto* p = static_cast<const uint8_t*>(data);
@@ -132,7 +132,26 @@ int main() {
     }
   }
 
+#if FREEINK_NOTO_CJK
+  next = 0;
+  unsigned dash = 0;
+  for (const auto& range : noto::symbols::ranges) {
+    CHECK(range.index == next && range.last >= range.first, "symbol range %x", unsigned(range.first));
+    if (range.first == 0x2014) dash = noto::symbols::first + next;
+    next += range.last - range.first + 1;
+  }
+  CHECK(next == noto::symbols::bank.glyphs, "symbol ranges");
+  for (const uint16_t size : {17, 29, 46}) {
+    const auto font = noto::font(false, noto::Style::Regular, size);
+    drawn += drawAll(font, noto::symbols::first, noto::symbols::first + next, region);
+    noto::Glyph box{};
+    noto::metrics(font, dash, box);
+    CHECK(dash && !box.left && box.width * 16 == box.advance, "two dashes join");
+  }
+#endif
+
   CHECK(noto::han::region("ja") != noto::han::region("zh"), "regions");
+  CHECK(noto::han::region("ko-KR") == noto::HanRegion::Japanese, "Korean");
   std::printf("%u drawings, digest %016llx\n", drawn, static_cast<unsigned long long>(digest));
   CHECK(digest == EXPECTED_DIGEST, "drawings changed");
 }

@@ -14,6 +14,7 @@
 //   25627 - 36798  Hangul syllables
 //   37000 - 45194  Indic (layout tables in LayoutData.h) and further scripts
 //   46000 - 46161  phonetic letters and marks (ipa::ranges), one drawing, made heavier for bold
+//   46500 - 46617  signs of Japanese print (symbols::ranges), one drawing for all styles, as for Han
 //
 // Mapping text to glyphs is left to the caller: it needs shaping for most scripts.
 // Include this from one .cpp file. The data is large and only what is used is linked.
@@ -34,6 +35,9 @@
 #include "noto/MarkRules.h"
 #include "noto/Ready.h"
 #include "noto/Scripts.h"
+#if FREEINK_NOTO_CJK
+#include "noto/SymbolData.h"
+#endif
 
 namespace freeink {
 namespace noto {
@@ -51,6 +55,15 @@ namespace ipa {
 constexpr unsigned first = 46000;
 static_assert(first >= scripts::end);
 }  // namespace ipa
+
+// Stars, circled numbers, units and so on. Also dashes and dots at the middle of the line, which
+// Chinese and Japanese books want in place of the Latin ones of the same codepoints.
+namespace symbols {
+constexpr unsigned first = 46500;
+#if FREEINK_NOTO_IPA
+static_assert(first >= ipa::first + ipa::bank.glyphs);
+#endif
+}  // namespace symbols
 
 enum class Style : uint8_t { Regular, Bold, Italic, BoldItalic };
 
@@ -145,8 +158,9 @@ template<typename Glyph>
 inline void outlineBox(const inktype::Shape& shape, int size, int growX, int growY, unsigned advance, unsigned glyph,
                        Glyph& out) {
   auto floorPixels = [&](int v) { return (v * size - (v < 0 ? 999 : 0)) / 1000; };
-  const int left = floorPixels(shape.xMin() - growX), top = -floorPixels(-shape.yMax() - growY);
-  const int w = -floorPixels(-shape.xMax() - growX) - left, h = top - floorPixels(shape.yMin() - growY);
+  const int unit = 1000 / shape.em();  // Simple shapes are on a coarser grid
+  const int left = floorPixels(shape.xMin() * unit - growX), top = -floorPixels(-shape.yMax() * unit - growY);
+  const int w = -floorPixels(-shape.xMax() * unit - growX) - left, h = top - floorPixels(shape.yMin() * unit - growY);
   out = {uint8_t(w), uint8_t(h), uint16_t(advance), int16_t(left), int16_t(top), uint16_t((w * h + 3) / 4), glyph};
 }
 
@@ -163,6 +177,17 @@ struct Glyph {
 template<typename Glyph>
 inline void metrics(const Font& font, unsigned glyph, Glyph& out) {
   const unsigned px = font.size;
+  if (glyph >= symbols::first) {
+#if FREEINK_NOTO_CJK
+    const unsigned i = glyph - symbols::first;
+    const auto* pair = symbols::advances + (i / 2) * 3;
+    const unsigned units = pair[i & 1] + 256u * ((pair[2] >> (4 * (i & 1))) & 15);
+    outlineBox(symbols::bank.shapes[i], px, 0, 0, (units * px * 16 + 500) / 1000, glyph, out);
+#else
+    out = {0, 0, uint16_t(px * 16), 0, 0, 0, glyph};
+#endif
+    return;
+  }
 #if FREEINK_NOTO_IPA
   if (glyph >= ipa::first) {
     const unsigned i = glyph - ipa::first;
@@ -218,6 +243,17 @@ inline inktype::Outline hinted;  // Too large for a small render stack
 template<int Rows, typename Glyph>
 int draw(const Font& font, unsigned glyph, const Glyph& box, [[maybe_unused]] HanRegion region,
          inktype::BandWorkspace<Rows>& work, uint8_t* out, size_t capacity) {
+  if (glyph >= symbols::first) {
+#if FREEINK_NOTO_CJK
+    const auto& shape = symbols::bank.shapes[glyph - symbols::first];
+    return inktype::render<Rows, false, false, true>(&work, symbols::bank.refs + shape.offset(), shape.count(),
+                                                     symbols::bank.geometry, symbols::bank.length, shape.em(),
+                                                     font.size, box.left, box.top, box.width, box.height, out, capacity,
+                                                     true);
+#else
+    return -1;
+#endif
+  }
 #if FREEINK_NOTO_IPA
   if (glyph >= ipa::first) {
     const auto& shape = ipa::bank.shapes[glyph - ipa::first];

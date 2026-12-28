@@ -33,7 +33,8 @@ constexpr bool same(std::string_view tag, std::string_view lower) {
   return true;
 }
 
-// Region whose shapes suit a BCP 47 language tag. Other languages use the simplified shapes.
+// Region whose shapes suit a BCP 47 language tag. Korean has no drawings of its own: its forms are
+// mostly those of Japanese print. Other languages use the simplified shapes.
 constexpr HanRegion region(std::string_view language) {
   auto part = [&]() {
     const auto n = language.find_first_of("-_");
@@ -42,7 +43,7 @@ constexpr HanRegion region(std::string_view language) {
     return token;
   };
   const auto lang = part();
-  if (same(lang, "ja")) return HanRegion::Japanese;
+  if (same(lang, "ja") || same(lang, "ko")) return HanRegion::Japanese;
   if (!same(lang, "zh") && !same(lang, "cmn") && !same(lang, "yue")) return HanRegion::Simplified;
   while (!language.empty()) {
     const auto token = part();

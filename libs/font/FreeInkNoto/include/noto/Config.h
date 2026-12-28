@@ -25,7 +25,7 @@
 #define FREEINK_NOTO_INDIC !FREEINK_NOTO_PARTIAL
 #endif
 
-// Han, kana, Hangul and full-width forms.
+// Han, kana, Hangul, full-width forms and the signs of Japanese print.
 #ifndef FREEINK_NOTO_CJK
 #define FREEINK_NOTO_CJK !FREEINK_NOTO_SLIM
 #endif

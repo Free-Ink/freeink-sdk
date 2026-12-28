@@ -5,9 +5,7 @@
 
 Needs Noto Sans 2.015. Glyph numbers follow the order of CHARACTERS, so add new ones at the end.
 """
-import re
 import sys
-import tempfile
 from pathlib import Path
 
 from fontTools.pens.transformPen import TransformPen
@@ -17,6 +15,7 @@ from fontTools.ttLib import TTFont
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parent / "FreeInkType/tools"))
 import inktype_font
+import small_bank
 
 OUTPUT = ROOT / "include/noto/IpaData.h"
 # IPA Extensions, Spacing Modifier Letters and a few more. Left out: letters that all faces have.
@@ -51,37 +50,7 @@ def fitted(path):
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder) / "ipa.ttf"
-        fitted(sys.argv[1]).save(path)
-        text, _ = inktype_font.build("ipa", {"face": str(path)}, sorted(CHARACTERS), False, "make_ipa.py")
-    if len(re.findall(r"shapes\d+\[\]", text)) != 1 or sorted(CHARACTERS) != CHARACTERS:
-        sys.exit("The letters must be one bank, in order")
-
-    def table(name):
-        return re.search(r"inline constexpr [\w:]+ " + name + r"0\[\] ?= ?\{.*?\};\n", text, re.S).group().replace(
-            f"{name}0[]", f"{name}[]", 1).replace("freeink::inktype::", "inktype::")
-
-    geometry = re.search(r"inline constexpr uint8_t geometry\[\] ?= ?\{.*?\};\n", text, re.S).group()
-    bank = re.search(r"faceBanks\[\] = \{\{shapes0,refs0,geometry\+0,(\d+),(\d+)\}\}", text)
-    rows, line = [], "   "
-    for item in inktype_font.ranges(CHARACTERS):
-        cell = f" {{0x{item[0]:X},0x{item[1]:X},{item[2]}}},"
-        if len(line + cell) > 118:
-            rows.append(line)
-            line = "   "
-        line += cell
-    rows.append(line)
-    OUTPUT.write_text(
-        "#pragma once\n// Written by tools/make_ipa.py from Noto Sans. Do not edit.\n"
-        "// Font data: SIL Open Font License 1.1, see licenses.\n// clang-format off\n#include <FreeInkType.h>\n\n"
-        "namespace freeink {\nnamespace noto {\nnamespace ipa {\n"
-        "// Codepoints first..last are glyphs ipa::first + index, ...\n"
-        "inline constexpr inktype::Range ranges[]={\n" + "\n".join(rows) + "\n};\n"
-        + geometry + table("shapes") + table("refs") + table("advances")
-        + f"inline constexpr inktype::Bank bank={{shapes,refs,geometry,{bank[1]},{bank[2]}}};\n"
-        "}  // namespace ipa\n}  // namespace noto\n}  // namespace freeink\n", encoding="utf-8")
-    print(f"{OUTPUT.name}: {len(CHARACTERS)} letters")
+    small_bank.write(OUTPUT, "ipa", "Noto Sans", "make_ipa.py", fitted(sys.argv[1]), CHARACTERS)
 
 
 main()

@@ -6,9 +6,10 @@ The Noto fonts, compiled for [FreeInkType](../FreeInkType). Firmware can draw bo
 |---|---|
 | Latin, Greek and Cyrillic | Sans and Serif, each in regular, bold, italic and bold italic |
 | Arabic, Hebrew, Ethiopic and further Latin | regular and bold |
-| Chinese and Japanese | about 4,500 common characters, with regional forms, one weight |
+| Chinese and Japanese | about 4,500 common characters, with regional forms, one weight. Korean text gets the Japanese forms |
 | Korean | all 11,172 syllables, one weight |
 | Phonetic letters (IPA), for pronunciations in dictionaries | regular, made heavier for bold |
+| Signs of Japanese print: ☆ ① Ⅱ ℃ ㈱ and the like, 118 in all | regular |
 | Thai, Lao, Thaana, the main Indic scripts and others | one weight |
 
 Everything together takes about 1.8 MB of flash. Drawing uses no heap.
@@ -48,6 +49,7 @@ int bytes = noto::draw(font, glyph, box, noto::han::region("ja"), work, pixels, 
 - Latin, Greek and Cyrillic are hinted. Pass `noto::Use::Menu` to `noto::font` for black and white menu text: heavier letters with whole-pixel strokes.
 - Han, Hangul and hinted letters share static scratch memory, so draw from one task at a time.
 - The codepoints of the phonetic letters are in `noto::ipa::ranges`. `tools/make_ipa.py` writes them. Some, such as `ə` and `ʒ`, are with the Latin letters instead.
+- The codepoints of the Japanese signs are in `noto::symbols::ranges`. `tools/make_symbols.py` writes them. Four of them, `—`, `―`, `‥` and `…`, are full-width drawings for Chinese and Japanese text. The Latin letters have their own.
 - Complex scripts need shaping. `noto/LayoutData.h` holds their OpenType tables in compressed 4 KB blocks, and `noto/MarkRules.h` places marks for Thai, Lao and others.
 
 CrossPoint Reader's `BuiltinFonts` library maps text to glyphs, applies kerning and caches drawings. Use it as an example.

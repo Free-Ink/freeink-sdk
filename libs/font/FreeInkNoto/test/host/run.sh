@@ -17,4 +17,10 @@ PIDS="${PIDS:-} $!"
 done
 for PID in $PIDS; do wait "$PID"; done
 
+python3 -B "$ROOT/tools/han_file.py" "$BUILD_DIR/Han.inkfont" --region jp
+c++ -std=c++20 -O2 -Wall -Wextra -Wno-missing-field-initializers -Wno-unused-function -Wno-unused-const-variable \
+  -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$ROOT/include" -I"$ROOT/../FreeInkType/include" "$SCRIPT_DIR/CardTest.cpp" -o "$BUILD_DIR/card-test"
+"$BUILD_DIR/card-test" "$BUILD_DIR/Han.inkfont"
+
 echo "FreeInkNoto host test: OK"

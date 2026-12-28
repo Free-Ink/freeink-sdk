@@ -257,8 +257,10 @@ struct TileScale {
 // Gray steps. Even splits coverage at 25, 50 and 75 percent. Mono is black from 38 percent.
 enum class Shades : uint8_t { Usual, Even, Mono };
 
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC push_options
 #pragma GCC optimize("O2")
+#endif
 template<bool tiled, bool axis=false> struct ScanRaster {
   uint16_t* hits;
   uint8_t* count;
@@ -517,7 +519,9 @@ template<bool tiled, bool axis=false> struct ScanRaster {
   }
 };
 
+#if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC pop_options
+#endif
 
 template<int Rows, bool small=false, bool differences=false, bool phrases=false, bool axis=false> int render(BandWorkspace<Rows>* memory, const uint8_t* refs, int count, const uint8_t* data, size_t length,
                       int em, int ppem, int left, int top, int width, int height, uint8_t* out, size_t capacity,bool packed=false, unsigned hint=0, bool bars=false) {

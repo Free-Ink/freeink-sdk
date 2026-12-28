@@ -280,6 +280,7 @@ static void cards(const std::string& path, const Face& face, bool damage) {
   const size_t length = index.size() * 4, size = records.size() * 4;
   CardFace card;
   CHECK(card.open(data, length));
+  CHECK(card.recordsFit(size) && !card.recordsFit(size - 1) && !card.recordsFit(size + 1));
   CHECK(!CardFace().open(data, length - 4) && !CardFace().open(data + 1, length) && !CardFace().open(nullptr, 0));
   const auto all = characters(face);
   std::vector<uint8_t> a(20000), b(20000);

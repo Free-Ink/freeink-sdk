@@ -70,6 +70,36 @@ struct CardFace {
     return true;
   }
 
+  // Validate the contiguous record area before allowing card seeks through this index.
+  bool recordsFit(unsigned bytes) const {
+    unsigned cursor = 0;
+    for (unsigned i = 0; i < glyphs; ++i) {
+      if (!(i % BLOCK) && offsets[i / BLOCK] != cursor) return false;
+      cursor += UNIT_BYTES * lengths[i];
+    }
+    return cursor == bytes;
+  }
+
+  // Check the last block when installing a file without mapping its index.
+  // The full recordsFit check still runs when the face opens.
+  template <typename Read>
+  static bool lastBlockFits(unsigned length, unsigned bytes, Read read) {
+    Header h;
+    if (length < sizeof h || !read(0, &h, sizeof h) || h.magic != MAGIC || h.length != length ||
+        !h.glyphs || h.glyphs > 0xFFFF) return false;
+    const unsigned block = (h.glyphs - 1) / BLOCK;
+    const unsigned first = block * BLOCK, count = h.glyphs - first;
+    if (h.offsetsAt > length || (block + 1) * 4 > length - h.offsetsAt ||
+        h.lengthsAt > length || h.glyphs > length - h.lengthsAt) return false;
+    uint32_t at;
+    uint8_t sizes[BLOCK];
+    if (!read(h.offsetsAt + block * 4, &at, sizeof at) || at > bytes ||
+        !read(h.lengthsAt + first, sizes, count)) return false;
+    unsigned tail = 0;
+    for (unsigned i = 0; i < count; ++i) tail += sizes[i] * UNIT_BYTES;
+    return bytes - at == tail;
+  }
+
   // Width in sixteenths of a pixel.
   int advance16(unsigned index, int px) const {
     if (index >= glyphs) return 0;

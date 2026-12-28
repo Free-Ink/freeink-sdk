@@ -2,6 +2,8 @@
 
 The Noto fonts, compiled for [FreeInkType](../FreeInkType). Firmware can draw books in many languages at any size with no font file on the card.
 
+For optional files, see [building and reading regional .inkfont families](CARD-FONTS.md).
+
 | Characters | Drawings |
 |---|---|
 | Latin, Greek and Cyrillic | Sans and Serif, each in regular, bold, italic and bold italic |

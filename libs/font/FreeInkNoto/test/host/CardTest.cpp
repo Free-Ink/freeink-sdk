@@ -1,7 +1,12 @@
 // A generated card bank must produce exactly the built-in regional masks.
 #undef NDEBUG
 #include <noto/Han.h>
+#include <noto/HanCard.h>
+
+// Arduino can define word() between the base and companion headers.
+#define word(...) makeWord(__VA_ARGS__)
 #include <noto/InkFamily.h>
+#undef word
 
 #include <cassert>
 #include <cstdio>

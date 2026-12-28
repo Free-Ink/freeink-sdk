@@ -15,7 +15,7 @@ constexpr unsigned headerBytes = 144, mappedLimit = 8 * 1024 * 1024;
 constexpr uint8_t standalone = 4, shared = 0x84;
 constexpr unsigned referenceTag = 0x31464552;  // REF1
 
-inline unsigned word(const uint8_t* p) {
+inline unsigned readU32(const uint8_t* p) {
   uint32_t v;
   memcpy(&v, p, sizeof v);
   return v;
@@ -30,8 +30,8 @@ inline unsigned check(const uint8_t* p, unsigned n) {
 // A one-unit ordinary record points to a full record earlier in the file.
 // Resolve it once. Reject a target starting with referenceTag before drawing.
 inline bool resolveReference(const uint8_t* record, uint32_t& position, unsigned& bytes) {
-  if (!record || bytes != 8 || word(record) != referenceTag || position < headerBytes) return false;
-  const unsigned value = word(record + 4);
+  if (!record || bytes != 8 || readU32(record) != referenceTag || position < headerBytes) return false;
+  const unsigned value = readU32(record + 4);
   const unsigned back = (value >> 8) * 8u, length = (value & 255u) * 8u;
   if (length < 16 || back < length || back > position - headerBytes) return false;
   position -= back;
@@ -45,9 +45,9 @@ struct Entry {
     return offset >= first && !(offset & 3) && size && hash && offset <= length && size <= length - offset;
   }
   bool read(const uint8_t* p, unsigned length) {
-    offset = word(p);
-    size = word(p + 4);
-    hash = word(p + 8);
+    offset = readU32(p);
+    size = readU32(p + 4);
+    hash = readU32(p + 8);
     return fits(length);
   }
 };
@@ -94,19 +94,19 @@ struct Header {
   bool open(const uint8_t* data, unsigned n, unsigned fileSize, unsigned indexLimit = maxIndex) {
     if (!data || n < headerBytes || fileSize < headerBytes || memcmp(data, "INKFONT", 7)) return false;
     // Version 4 sets bit 7 for files with shared ordinary records. A standalone Han bank has none.
-    if (data[7] != (word(data + 12) ? shared : standalone)) return false;
+    if (data[7] != (readU32(data + 12) ? shared : standalone)) return false;
     if (data[7] == standalone) {
       for (unsigned i = 8; i < 116; ++i)
         if (data[i]) return false;
     }
-    region = word(data + 140) & 255;
-    companions = word(data + 140) & 256;
-    if (region >= 3 || word(data + 140) >= 512 || !index.read(data + 116, fileSize) ||
+    region = readU32(data + 140) & 255;
+    companions = readU32(data + 140) & 256;
+    if (region >= 3 || readU32(data + 140) >= 512 || !index.read(data + 116, fileSize) ||
         index.size > indexLimit || !payload.read(data + 128, fileSize) || payload.offset < index.offset + index.size ||
         payload.size > 1u << 24 || (!companions && payload.offset + payload.size != fileSize)) return false;
     if (data[7] == standalone) return true;
     Entry primary;
-    return primary.read(data + 8, index.offset) && primary.size <= maxIndex && word(data + 72);
+    return primary.read(data + 8, index.offset) && primary.size <= maxIndex && readU32(data + 72);
   }
 };
 
@@ -141,7 +141,7 @@ struct Locations {
   const uint8_t* data;
   bool wide;
   unsigned operator[](unsigned i) const {
-    if (wide) return word(data + 4 * i);
+    if (wide) return readU32(data + 4 * i);
     uint16_t value;
     memcpy(&value, data + 2 * i, 2);
     return value;
@@ -169,17 +169,17 @@ class ComponentIndex {
     masks = directory = nullptr;
     if (!data || (uintptr_t(data) & 3) || n < 40 || file.index.size != n) return false;
     const bool wide = mapped && !memcmp(data, "HNW1", 4);
-    if (n > (wide ? mappedLimit : maxIndex) || (!wide && memcmp(data, "HNC1", 4)) || word(data + 4) != n ||
-        word(data + 36) != file.payload.size || file.payload.size < 4 || check(data, n) != file.index.hash)
+    if (n > (wide ? mappedLimit : maxIndex) || (!wide && memcmp(data, "HNC1", 4)) || readU32(data + 4) != n ||
+        readU32(data + 36) != file.payload.size || file.payload.size < 4 || check(data, n) != file.index.hash)
       return false;
     auto& t = decoder;
-    t.grid = word(data + 8);
-    t.symbolCount = word(data + 12);
-    t.componentCount = word(data + 16);
-    t.shapeCount = word(data + 20);
-    t.directShapes = word(data + 24);
-    t.componentsSize = word(data + 28);
-    t.shapesSize = word(data + 32);
+    t.grid = readU32(data + 8);
+    t.symbolCount = readU32(data + 12);
+    t.componentCount = readU32(data + 16);
+    t.shapeCount = readU32(data + 20);
+    t.directShapes = readU32(data + 24);
+    t.componentsSize = readU32(data + 28);
+    t.shapesSize = readU32(data + 32);
     if (!t.grid || t.grid > 64 || !t.symbolCount || t.symbolCount > 65535 || t.componentCount > 65535 ||
         t.shapeCount > 65535 || t.directShapes > t.shapeCount || t.componentsSize > n || t.shapesSize > n)
       return false;
@@ -226,7 +226,7 @@ class ComponentIndex {
               unsigned& hint) const {
     uint32_t at;
     unsigned size;
-    if (!data || !place(key, at, size) || bytes != size || word(data) != word(masks + 4 * (key >> 5))) return false;
+    if (!data || !place(key, at, size) || bytes != size || readU32(data) != readU32(masks + 4 * (key >> 5))) return false;
     auto* source = components::findInPage(data, bytes, key, region);
     return decoder.decode(data, data + bytes, source, out, hint);
   }

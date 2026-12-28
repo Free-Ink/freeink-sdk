@@ -25,7 +25,7 @@ struct Companion {
       uint32_t at = start + offset;
       if (!resolveReference(rec, at, length)) return false;
       rec = records - start + at;
-      if (word(rec) == referenceTag) return false;
+      if (readU32(rec) == referenceTag) return false;
     }
     return record.open(card, rec, length);
   }
@@ -68,10 +68,10 @@ struct Companions {
   static bool validDirectory(const Header& h, unsigned bytes, const uint8_t* directory, unsigned n) {
     unsigned end;
     if (!locate(h, bytes, end) || !directory || n < 16) return false;
-    const unsigned entries = word(directory + 8);
-    if (memcmp(directory, "IKX1", 4) || !entries || entries > limit || word(directory + 4) != 40 * entries ||
+    const unsigned entries = readU32(directory + 8);
+    if (memcmp(directory, "IKX1", 4) || !entries || entries > limit || readU32(directory + 4) != 40 * entries ||
         40 * entries > n - 16 || 40 * entries > bytes - end - 16 ||
-        check(directory + 16, 40 * entries) != word(directory + 12))
+        check(directory + 16, 40 * entries) != readU32(directory + 12))
       return false;
     end += 16 + 40 * entries;
     unsigned nextRegion = 0;
@@ -111,7 +111,7 @@ struct Companions {
     count = syllables = 0;
     alternate = limit;
     if ((!data && !load) || !validDirectory(h, bytes, directory, n)) return false;
-    const unsigned entries = word(directory + 8);
+    const unsigned entries = readU32(directory + 8);
     for (unsigned i = 0; i < entries; ++i) {
       Row row;
       memcpy(&row, directory + 16 + 40 * i, sizeof row);

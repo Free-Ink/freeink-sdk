@@ -236,6 +236,57 @@ def binary(s):
     return int(s, 2).to_bytes(len(s) // 8, "big")
 
 
+def join_bits(strings, alignment):
+    """Share matching ends and beginnings. Logical IDs and every used bit stay fixed."""
+    n = len(strings)
+    after, before = {}, set()
+    first = list(range(n))
+    last = list(range(n))
+    # At each length join two paths, preserving a start and an end for later matches.
+    # Cap the search at six bytes to bound the cost on the large Serif bank.
+    for size in range(48, 0, -1):
+        starts = {}
+        for i, s in enumerate(strings):
+            if i not in before and len(s) > size:
+                starts.setdefault(s[:size], []).append(i)
+        for i, s in enumerate(strings):
+            if i in after or size >= len(s) or (len(s) - size) % alignment:
+                continue
+            choices = starts.get(s[-size:])
+            if not choices:
+                continue
+            if choices[-1] == first[i]:
+                if len(choices) == 1:
+                    continue
+                choices[-1], choices[-2] = choices[-2], choices[-1]
+            j = choices.pop()
+            before.add(j)
+            after[i] = (j, size)
+            last[first[i]] = last[j]
+            first[last[j]] = first[i]
+    addresses = [None] * n
+    pieces, position = [], 0
+    for head in range(n):
+        if head in before:
+            continue
+        i = head
+        while i is not None:
+            assert position % alignment == 0
+            addresses[i] = position
+            s = strings[i]
+            if i in after:
+                i, size = after[i]
+                piece = s[:-size]
+            else:
+                piece = s + "0" * (-len(s) % alignment)
+                i = None
+            pieces.append(piece)
+            position += len(piece)
+    data = "".join(pieces)
+    assert all(data[p : p + len(s)] == s for p, s in zip(addresses, strings, strict=True))
+    return binary(data) if data else bytes(1), addresses
+
+
 def dictionary(entries, refs, codes):
     """Ranks in one length class cost the same. Sort them by bit length inside
     the class. Then eight adjacent records can share a stride and an offset."""
@@ -244,15 +295,16 @@ def dictionary(entries, refs, codes):
     while len(order) < len(refs):
         group = refs[len(order) : 2 * len(order) + 1]
         order.extend(sorted(group, key=lambda i: len(data[i])))
-    chunks, spans, pos = [], [], 0
+    groups, strides = [], []
     for a in range(0, len(order), 8):
         group = [data[i] for i in order[a : a + 8]]
         stride = max(map(len, group))
-        assert stride < 2048 and pos < (1 << 21)
-        spans.append(pos | stride << 21)
-        chunks.extend(s.ljust(stride, "0") for s in group)
-        pos += len(group) * stride
-    return order, (binary("".join(chunks)) if chunks else bytes(1)), spans or [0]
+        strides.append(stride)
+        groups.append("".join(s.ljust(stride, "0") for s in group[:-1]) + group[-1])
+    bank, positions = join_bits(groups, 1)
+    assert all(k < 2048 for k in strides) and len(bank) * 8 < 1 << 21
+    spans = [p | k << 21 for p, k in zip(positions, strides, strict=True)]
+    return order, bank, spans or [0]
 
 
 def curve(points):
@@ -267,21 +319,21 @@ def curve(points):
 
 
 def shape_bank(shapes, order, codes):
-    # Keep frequent templates in direct form. Curves in the tail have
-    # smaller coordinate changes than their absolute values.
-    data, offsets = bytearray(), []
+    # Keep hot outlines direct. Tail curves can share their final partial byte.
+    records = []
     for rank, idx in enumerate(order):
         item = shapes[idx]
         assert 3 <= len(item) <= 254 and item[0][2]
-        offsets.append(len(data))
-        data.append(len(item))
+        n = f"{len(item):08b}"
         if rank >= FAST:
-            data.extend(binary(bits(curve(item), codes)))
+            body = bits(curve(item), codes)
         else:
-            for i in range(0, len(item), 8):
-                data.append(sum(q[2] << j for j, q in enumerate(item[i : i + 8])))
-            data.extend(v for x, y, _ in item for v in (x, y))
-    return data, offsets
+            flags = [sum(q[2] << j for j, q in enumerate(item[i : i + 8])) for i in range(0, len(item), 8)]
+            body = "".join(f"{v:08b}" for v in flags)
+            body += "".join(f"{v:08b}" for x, y, _ in item for v in (x, y))
+        records.append(n + body)
+    data, addresses = join_bits(records, 8)
+    return data, [p // 8 for p in addresses]
 
 
 def outline(term, grid, shapes, shift):
@@ -397,18 +449,35 @@ def encode(model, routes):
         codes, tables = coding([*entries.values(), *streams, *cold])
         if not phase:
             refs, bank, spans = dictionary(entries, refs, codes)
+    # A length gives the distance to the next start. The decoder stops by contour count.
     records = {}
+    previous, tail, minimum = None, "", 1
     for key, row in sorted(routes.items()):
         offsets = {}
         start = 0
         for g in dict.fromkeys(row):
             b = links[g][1]
-            if b >= 0:
-                offsets.setdefault(b, start)
-            records[key, g] = binary(
-                bits(stream(key, g, start - offsets.get(b, 0)), codes)
-            )
-            start += len(records[key, g])
+            sibling = b in offsets
+            back = start - offsets[b] if sibling else 1
+            raw = bits(stream(key, g, back), codes)
+            if (previous and previous[0] // BLOCK == key // BLOCK and len(records[previous]) > minimum):
+                # Recompute the backward distance before testing a shared byte.
+                shorter = bits(stream(key, g, back - 1), codes) if sibling else raw
+                if shorter.startswith(tail):
+                    records[previous] = records[previous][:-1]
+                    if previous[0] == key:
+                        start -= 1
+                    raw = shorter
+            minimum = 1
+            if b >= 0 and not sibling:
+                offsets[b] = start
+                # A sibling decodes the common prefix up to its own starting byte.
+                common = bits(glyph(rows[b], parts, ranks, 128), codes)
+                minimum = (len(common) + 7) // 8
+            previous = key, g
+            records[previous] = binary(raw)
+            tail = raw[-(1 + (len(raw) - 1) % 8) :]
+            start += len(records[previous])
     pages, payload, mapping = pack(records, routes)
     data, offsets = shape_bank(shapes, order, codes)
     drawings = []

@@ -4,8 +4,7 @@ from common import Source, array, bounds, header, inktype, pieces, structs
 STYLES = ("Regular", "Bold", "Italic", "BoldItalic")
 
 
-def pack(faces, pool):
-    """faces is {C++ name: Source}. Returns the pool and, for each face, its tables and bank."""
+def compile_banks(faces):
     compiled, spans = {}, []
     for name, source in faces.items():
         glyphs = [(w, 0, bounds(c), pieces(c)) for w, c in zip(source.advances, source.outlines)]
@@ -13,7 +12,12 @@ def pack(faces, pool):
         banks = inktype.split_banks(glyphs)
         assert len(banks) == 1, f"{name} needs more than one bank"
         spans.append((name, *banks[0]))
-    geometry, packed = inktype.pack_banks(compiled, spans)
+    return inktype.pack_banks(compiled, spans)
+
+
+def pack(faces, pool):
+    """faces is {C++ name: Source}. Returns the pool and, for each face, its tables and bank."""
+    geometry, packed = compile_banks(faces)
     result = {}
     for name, base, length, shapes, refs in packed:
         result[name] = (structs("inktype::Shape", name + "Shapes", shapes, "u") + array("uint8_t", name + "Refs", refs) +

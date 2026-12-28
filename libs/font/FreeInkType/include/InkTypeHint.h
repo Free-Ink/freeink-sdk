@@ -256,23 +256,23 @@ class Hinter {
     bool found = false;
     for (unsigned i = 0; i < 5; ++i) {
       const auto& z = options.style->zones[i];
-      const int flat = z.flat * em / 1000, round = z.round * em / 1000;
-      const int bold = i == 0 || z.round < z.flat ? -options.boldY : options.boldY;  // Thicker strokes reach further
-      const int shift = bold * em / 2000;
-      // x-height rounds up a little early, which keeps small letters open.
-      const int f = scale(flat), target = i == 1 ? (f + UNIT * 6 / 10) & ~(UNIT - 1) : roundPixel(f);
-      const int over = scale(round - flat);
-      const int beyond = magnitude(over) < UNIT * 3 / 4 ? 0 : roundPixel(over);
-      if (magnitude(units - flat - shift) < best) {
-        best = magnitude(units - flat - shift);
-        pixels = target;
-        found = true;
+      const int flat = em == 1000 ? z.flat : z.flat * em / 1000;
+      const int round = em == 1000 ? z.round : z.round * em / 1000;
+      const int bold = i == 0 || z.round < z.flat ? -options.boldY : options.boldY;
+      const int shift = em == 1000 ? bold / 2 : bold * em / 2000;
+      const int df = magnitude(units - flat - shift), dr = magnitude(units - round - shift);
+      if (df >= best && dr >= best) continue;
+
+      // Prefer the flat edge on a tie. Only scale a zone that improves the fit.
+      best = df <= dr ? df : dr;
+      const int f = scale(flat);
+      pixels = i == 1 ? (f + UNIT * 6 / 10) & ~(UNIT - 1) : roundPixel(f);
+      if (dr < df) {
+        const int over = scale(round - flat);
+        if (magnitude(over) >= UNIT * 3 / 4) pixels += roundPixel(over);
       }
-      if (magnitude(units - round - shift) < best) {
-        best = magnitude(units - round - shift);
-        pixels = target + beyond;
-        found = true;
-      }
+      found = true;
+      if (best == 0) break;
     }
     return found;
   }
@@ -330,10 +330,10 @@ class Hinter {
     bool placed[MAX_STEMS]{};
     for (unsigned i = 0; i < count; ++i) {
       auto s = stems[i];
-      const int w = stemWidth(s.to - s.from, options.style->stemY + options.boldY);
       int a, b;
       const bool low = snap(s.from, a), high = snap(s.to, b);
       if (!low && !high) continue;
+      const int w = stemWidth(s.to - s.from, options.style->stemY + options.boldY);
       // A stroke between two zones keeps the baseline side.
       const bool fromLow = low && (!high || s.from <= 5 * em / 1000);
       s.a = fromLow ? a : b - w;
@@ -344,11 +344,10 @@ class Hinter {
     for (unsigned i = 0; i < edgeCount && m.count < MAX_STEMS; ++i) {
       int a;
       const int at = edges[i].at;
-      if (!snap(at, a)) continue;
       bool known = false;
       for (unsigned k = 0; k < m.count && !known; ++k) known = at >= m.stems[k].from - 4 && at <= m.stems[k].to + 4;
       for (unsigned k = 0; k < count && !known; ++k) known = !placed[k] && at >= stems[k].from && at <= stems[k].to;
-      if (!known) insert(m.stems, m.count, {int16_t(at), int16_t(at), a, a});
+      if (!known && snap(at, a)) insert(m.stems, m.count, {int16_t(at), int16_t(at), a, a});
     }
     order(m);
     for (unsigned i = 0; i < count; ++i) {

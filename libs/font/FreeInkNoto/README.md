@@ -16,17 +16,36 @@ For optional files, see [building and reading regional .inkfont families](CARD-F
 
 Everything together takes about 1.8 MB of flash. Drawing uses no heap.
 
-Three sizes, chosen with a build flag:
+Choose the same build flags in every translation unit.
 
 | Build | Flag | Fonts |
 |---|---|---|
 | Full | none | all of the above |
 | Partial | `-DFREEINK_NOTO_PARTIAL=1` | no Serif, no Indic scripts |
-| Slim | `-DFREEINK_NOTO_SLIM=1` | also no Chinese, Japanese or Korean |
+| Compact Sans | `-DFREEINK_NOTO_PARTIAL=1 -DFREEINK_NOTO_COMPACT=1` | the same characters as Partial with smaller letter records |
+| Latin Serif | `-DFREEINK_NOTO_PARTIAL=1 -DFREEINK_NOTO_LATIN_SERIF=1` | Compact Sans plus four styles of Latin Serif |
+| Slim | `-DFREEINK_NOTO_SLIM=1` | Partial without Chinese, Japanese or Korean |
 
-All three have the phonetic letters. [Config.h](include/noto/Config.h) also has a switch for each group. Text in a font that was left out needs another font.
+All builds include phonetic letters by default. [Config.h](include/noto/Config.h) also has a switch for each group. Text in a font that was left out needs another font.
 
 To compile your own font instead, use the compiler in [FreeInkType](../FreeInkType/README.md).
+
+### Latin Serif
+
+Use `noto::hasSerif` to check whether a build offers a Serif choice. The
+Latin option uses the same Serif outlines as Full for 571 glyphs in each
+style. They include printable ASCII, Latin-1, Latin Extended-A, Ə and ə,
+the remaining accented Latin letters in the four source fonts, common
+punctuation and ligatures. For example, **Café**, **București** and
+**Hà Nội** keep their accents in bold italic as well as in regular.
+Other letters use the corresponding Sans style. The two families share
+advances and kerning. All existing regional forms and Hangul are unchanged.
+
+Both compact choices store bounds and contour references separately from
+the outlines. Measuring a letter only reads its metrics. Drawing expands
+at most 24 references into a 120-byte local buffer, then uses the usual
+rasterizer. The letter bank works across sizes. The optional `ready`
+argument is ignored for partial Serif because those masks use Full Serif.
 
 ## Draw a glyph
 
@@ -78,8 +97,12 @@ Change a source, then run this from this folder:
 uv run --with fonttools --with uharfbuzz --with numpy --with scipy tools/build_data.py
 ```
 
-It takes about a minute. Name some of `latin`, `marks`, `rules`, `scripts`, `layout`, `hangul`, `han` and `text` to write only those. Then run the test below.
+It takes about a minute. Name some of `latin`, `marks`, `compact`, `rules`, `scripts`, `layout`, `hangul`, `han` and `text` to write only those. Then run the test below.
 
+- Running `latin` or `marks` also regenerates `CompactData.h`. The compact
+  generator reuses the Sans, extension and mark outlines and collects only
+  the needed Serif contours. It preserves contour order because grid fitting
+  can depend on that order.
 - The order of the glyphs in a source is the glyph numbering. Callers store those numbers, so keep the order and add new glyphs at the end of a range only.
 - The outlines are the ones in the firmware. They were changed from Noto, so a new version of Noto does not replace them directly. Chinese, Japanese and Korean do come straight from Noto: `tools/make_han_source.py` and `tools/fit_hangul.py` write their sources from the public fonts.
 - Sans and Serif share their advances and their kerning. The kerning is in the Sans fonts, as one table of classes.
@@ -113,10 +136,14 @@ the directory against the source map.
 This is a lossy fit. Review both dense characters and regional forms after
 changing the source or the tolerances in `tools/han_components/run.h`.
 
+The packer overlaps the end of a record with the start of another when
+their bits match. It keeps each record independently addressable and
+checks that unpacking it gives the same data.
+
 The decoder reads one group of up to 32 characters from flash. It expands
 one drawing into shared scratch, then uses the caller's band workspace.
 The firmware does no fitting and needs no card data. The current tables take
-390,201 bytes, including the index. The outline uses 1,164 bytes of static RAM.
+386,789 bytes, including the index. The outline uses 1,164 bytes of static RAM.
 Serialize drawing calls that share it. Each decode is bounded to a single
 drawing and its referenced components in mapped flash.
 

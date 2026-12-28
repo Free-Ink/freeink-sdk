@@ -74,6 +74,10 @@ def palettes(columns, capacity):
 
 def metrics(rows, cut):
     """Metrics in blocks of 128 glyphs. Scripts.h reads them. rows are (box, advance, span)."""
+    if cut:
+        # An omitted block must not contribute values to the palettes of the remaining blocks.
+        return ("#if FREEINK_NOTO_INDIC\n" + metrics(rows, 0) + "#else\n" +
+                metrics(rows[cut:], 0) + "#endif\n")
     fields = []
     for (left, bottom, right, top), width, span in rows:
         # The right side bearing repeats more often than the right edge.
@@ -93,12 +97,10 @@ def metrics(rows, cut):
                 keys[128 * i + j] |= index[v] << shift
         shift += bits
     assert all(0 <= v < 65536 for v in values) and all(w < 4096 for _, w, _ in rows)
-    block = cut // 128
-    indic = lambda end: [(0, end, "FREEINK_NOTO_INDIC")]
-    return (array("uint16_t", "metricValues", values) + array("uint16_t", "metricBases", bases, indic(5 * block)) +
-            array("uint32_t", "metricKeys", keys, indic(cut)) +
-            array("uint8_t", "advanceBytes", [w & 255 for _, w, _ in rows], indic(cut)) +
-            array("uint16_t", "offsetBytes", [s & 65535 for *_, s in rows], indic(cut)))
+    return (array("uint16_t", "metricValues", values) + array("uint16_t", "metricBases", bases) +
+            array("uint32_t", "metricKeys", keys) +
+            array("uint8_t", "advanceBytes", [w & 255 for _, w, _ in rows]) +
+            array("uint16_t", "offsetBytes", [s & 65535 for *_, s in rows]))
 
 
 def script_data():

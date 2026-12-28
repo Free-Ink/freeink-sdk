@@ -8,5 +8,5 @@
   "platforms": "*",
   "frameworks": "*",
   "license": "MIT AND OFL-1.1",
-  "export": {"exclude": ["test"]}
+  "export": {"exclude": ["test", "source"]}
 }

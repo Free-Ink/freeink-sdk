@@ -54,9 +54,38 @@ int bytes = noto::draw(font, glyph, box, noto::han::region("ja"), work, pixels, 
 
 CrossPoint Reader's `BuiltinFonts` library maps text to glyphs, applies kerning and caches drawings. Use it as an example.
 
+## Change the font data
+
+Everything in `include/noto/*Data.h` and `MarkRules.h` is written by the tools here. Never edit it by hand. The fonts it comes from are in [source](source), as ordinary font files that any font editor opens:
+
+| Source | Holds | Header |
+|---|---|---|
+| `FreeInkSans-*.ttf`, `FreeInkSerif-*.ttf`, `FreeInkExtension-*.ttf` | Latin, Greek, Cyrillic, then Arabic, Hebrew, Ethiopic and more | `LatinData.h` |
+| `FreeInkMarks.ttf` | Thai, Lao, Thaana and other letters with marks | `MarkData.h` |
+| `Thai.ttf`, `Lao.ttf` | the rules that place the marks | `MarkRules.h` |
+| `FreeInkDevanagari.ttf` to `FreeInkTelugu.ttf` | ten Indic scripts with their shaping tables | `ScriptData.h`, `LayoutData.h` |
+| `FreeInkWorld.ttf` | the other scripts | `ScriptData.h` |
+| `FreeInkHan.ttf`, `han.tsv` | Chinese and Japanese drawings, and which region uses which | `HanData.h` |
+| `hangul.json` | Korean letter shapes and the choice for each syllable | `HangulData.h` |
+
+Change a source, then run this from this folder:
+
+```sh
+uv run --with fonttools --with uharfbuzz --with numpy --with scipy tools/build_data.py
+```
+
+It takes about a minute. Name some of `latin`, `marks`, `rules`, `scripts`, `layout`, `hangul` and `han` to write only those. Then run the test below.
+
+- The order of the glyphs in a source is the glyph numbering. Callers store those numbers, so keep the order and add glyphs only where the tables of the callers allow it.
+- The outlines are the ones in the firmware. They were changed from Noto, so a new version of Noto does not replace them directly. Chinese, Japanese and Korean do come straight from Noto: `tools/make_han_source.py` and `tools/fit_hangul.py` write their sources from the public fonts.
+- Sans and Serif share their advances.
+- The Indic fonts are plain fonts. `tools/shaping.py` works out the prepared metrics and shaping plans that CrossPoint Reader's shaper expects. If that shaper changes, change it too.
+- The Han packer uses floating-point math and the shaping tables use zlib. Other versions of numpy, scipy or zlib can give slightly different bytes. Every Han drawing is checked against the reader's own decoder in any case.
+- `ReadyData.h`, `IpaData.h` and `SymbolData.h` have tools of their own: `make_ready.py`, `make_ipa.py` and `make_symbols.py`.
+
 ## Licences
 
-The code is MIT. The font data comes from Noto and Andika under the SIL Open Font License 1.1, and is a modified version of those fonts. The notices are in [licenses](licenses). Ship them with your firmware.
+The code is MIT. The font data, with the fonts in `source`, comes from Noto and Andika under the SIL Open Font License 1.1, and is a modified version of those fonts. The notices are in [licenses](licenses). Ship them with your firmware.
 
 ## Test
 

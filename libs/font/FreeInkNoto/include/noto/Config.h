@@ -46,7 +46,7 @@ inline constexpr bool hasSerif = FREEINK_NOTO_SERIF || FREEINK_NOTO_LATIN_SERIF;
 #define FREEINK_NOTO_INDIC !FREEINK_NOTO_PARTIAL
 #endif
 
-// Han, kana, Hangul, full-width forms and the signs of Japanese print.
+// Han, kana, Hangul, full-width forms and Chinese and Japanese signs.
 #ifndef FREEINK_NOTO_CJK
 #define FREEINK_NOTO_CJK !FREEINK_NOTO_SLIM
 #endif

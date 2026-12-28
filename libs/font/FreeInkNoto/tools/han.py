@@ -7,11 +7,13 @@ from pathlib import Path
 from common import OUTPUT, ROOT, SOURCE
 
 FIRST = 4096
+# Fit each source independently so adding a group cannot change older drawings.
+SOURCES = (("FreeInkHan", "han.tsv"), ("FreeInkHanSupplement", "han-supplement.tsv"))
 
 
-def rows():
-    """(glyph number, characters, drawing for each region or None) from han.tsv."""
-    for line in (SOURCE / "han.tsv").read_text().splitlines():
+def rows(table):
+    """(glyph number, characters, drawing for each region or None) from one source map."""
+    for line in (SOURCE / table).read_text().splitlines():
         if line and not line.startswith("#"):
             glyph, characters, *drawings = line.split("\t")
             yield (
@@ -53,11 +55,11 @@ def check_data(text, expected_bytes):
 
 
 def han_data():
-    from han_pack import compile_model, encode
+    from han_pack import compile_models, encode
 
     with tempfile.TemporaryDirectory() as temp:
-        model, routes = compile_model(Path(temp))
-        (name, text), expected_bytes, _, sizes = encode(model, routes)
+        models, routes = compile_models(Path(temp))
+        (name, text), expected_bytes, _, sizes = encode(models[0], routes, models[1:])
         report = check_data(text, expected_bytes)
         print("  " + report.strip().replace("\n", "\n  "))
         print("  " + ", ".join(f"{k} {v}" for k, v in sizes.items()))

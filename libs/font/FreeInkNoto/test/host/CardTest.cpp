@@ -75,7 +75,7 @@ int main(int argc, char** argv) {
       ++checked;
     }
   }
-  assert(checked == 10847 * 3);
+  assert(checked == 10891 * 3);
   assert(mapped.lookup(0, 'A') < 0 && mapped.lookup(0, U'骨') == int(card::Family::regional + card::keyFor(U'骨')));
   assert(card::collectionMetrics(card::keyCount, 29).width == 28);
   assert(card::collectionMetrics(card::keyCount + 11172, 29).width == 0);

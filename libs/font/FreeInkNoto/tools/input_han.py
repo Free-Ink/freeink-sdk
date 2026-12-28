@@ -5,13 +5,13 @@ import sys
 from pathlib import Path
 
 from common import Source
-from han import FIRST, rows
+from han import FIRST, SOURCES, rows
 
 
-def sources():
-    drawings = Source("FreeInkHan").outlines
+def source(font, table):
+    drawings = Source(font).outlines
     routes = {}
-    for glyph, codes, values in rows():
+    for glyph, codes, values in rows(table):
         key = glyph - FIRST
         if not 0 <= key < 21531 or key in routes:
             raise ValueError(f"Bad glyph {glyph}")
@@ -25,8 +25,22 @@ def sources():
     return drawings, routes
 
 
-def export(path):
-    drawings, routes = sources()
+def extend_routes(routes, mapping, offset):
+    if routes.keys() & mapping.keys():
+        raise ValueError("Duplicate Han key across source groups")
+    routes.update({k: tuple(i + offset for i in row) for k, row in mapping.items()})
+
+
+def sources():
+    drawings, routes = [], {}
+    for font, table in SOURCES:
+        group, mapping = source(font, table)
+        extend_routes(routes, mapping, len(drawings))
+        drawings.extend(group)
+    return drawings, routes
+
+
+def export(path, drawings, routes):
     keys = {}
     with path.open("wb") as out:
         out.write(struct.pack("<II", len(drawings), len(routes)))
@@ -46,5 +60,5 @@ def export(path):
 
 
 if __name__ == "__main__":
-    table = export(Path(sys.argv[1]))
+    table = export(Path(sys.argv[1]), *sources())
     print(len(table), "keys,", 3 * len(table), "resolved routes")

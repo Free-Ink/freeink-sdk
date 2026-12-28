@@ -8,7 +8,8 @@ from collections import Counter
 from pathlib import Path
 
 from common import ROOT, array, header
-from input_han import export
+from han import SOURCES
+import input_han
 
 COUNT, SIZE, LITERALS, LEAF, POSITION = range(5)
 MOVE = POSITION + 3 * 4
@@ -88,7 +89,27 @@ def read(path):
     parts = [tuple(series("<5i") for _ in range(n())) for _ in range(n())]
     glyphs = [series(f"<{n()}i") for _ in range(n())]
     assert off == len(data)
-    return grid, shapes, parts, glyphs
+    links = list(struct.iter_unpack("<ii", Path(str(path) + ".link").read_bytes()))
+    return grid, shapes, parts, glyphs, links
+
+
+def join_models(model, supplements):
+    """Share the packed dictionaries without refitting earlier contours."""
+    grid, shapes, parts, glyphs, links = read(model)
+    for path in supplements:
+        step, curves, blocks, programs, references = read(path)
+        if step != grid or len(parts) + len(blocks) > ID + 1:
+            raise ValueError(f"Incompatible Han model {path}")
+        # Shapes 0..3 are built-in strokes. A program packs its part ID in the low 18 bits.
+        shape_base = len(shapes) - 4
+        part_base = len(parts)
+        program_base = len(glyphs)
+        shapes.extend(curves[4:])
+        for block in blocks:
+            parts.append(tuple((i if i < 4 else i + shape_base, *box) for i, *box in block))
+        glyphs.extend(tuple(ref + part_base for ref in row) for row in programs)
+        links.extend((a + program_base, b + program_base if b >= 0 else b) for a, b in references)
+    return grid, shapes, parts, glyphs, links
 
 
 def ranked(counter):
@@ -413,9 +434,8 @@ def expected(drawings, routes, mapping):
     return data
 
 
-def encode(model, routes):
-    grid, shapes, parts, glyphs = read(model)
-    links = list(struct.iter_unpack("<ii", Path(str(model) + ".link").read_bytes()))
+def encode(model, routes, supplements=()):
+    grid, shapes, parts, glyphs, links = join_models(model, supplements)
     owners = {}
     for key, row in sorted(routes.items()):
         for g in row:
@@ -517,12 +537,9 @@ inline constexpr int grid={grid};
     return header("HanData.h", body, space="han"), ref, mapping, sizes
 
 
-def compile_model(folder):
+def compile_models(folder):
     tools = Path(__file__).resolve().parent
-    source, model, compiler = (
-        folder / name for name in ("source.bin", "model", "compiler")
-    )
-    routes = export(source)
+    source, compiler = folder / "source.bin", folder / "compiler"
     subprocess.run(
         [
             "c++",
@@ -538,5 +555,14 @@ def compile_model(folder):
         ],
         check=True,
     )
-    subprocess.run([compiler, source, model], check=True)
-    return model, routes
+    models, routes = [], {}
+    offset = 0
+    for name, table in SOURCES:
+        model = folder / name
+        drawings, mapping = input_han.source(name, table)
+        input_han.export(source, drawings, mapping)
+        input_han.extend_routes(routes, mapping, offset)
+        offset += len(drawings)
+        subprocess.run([compiler, source, model], check=True)
+        models.append(model)
+    return models, routes

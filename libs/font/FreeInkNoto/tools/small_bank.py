@@ -9,12 +9,14 @@ sys.path.insert(0, str(ROOT.parent / "FreeInkType/tools"))
 import inktype_font
 
 
-def write(output, space, source, tool, font, characters):
+def write(output, space, source, tool, font, characters, slots=None):
+    codes = characters if slots is None else list(slots)
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / f"{space}.ttf"
         font.save(path)
-        text, _ = inktype_font.build(space, {"face": str(path)}, sorted(characters), False, tool)
-    if len(re.findall(r"shapes\d+\[\]", text)) != 1 or sorted(characters) != characters:
+        text, _ = inktype_font.build(space, {"face": str(path)}, codes, False, tool)
+    ordered = sorted(codes) == codes and len(codes) == len(characters)
+    if not ordered or len(re.findall(r"shapes\d+\[\]", text)) != 1:
         sys.exit("The letters must be one bank, in order")
 
     def table(name):
@@ -24,7 +26,7 @@ def write(output, space, source, tool, font, characters):
     geometry = re.search(r"inline constexpr uint8_t geometry\[\] ?= ?\{.*?\};\n", text, re.S).group()
     bank = re.search(r"faceBanks\[\] = \{\{shapes0,refs0,geometry\+0,(\d+),(\d+)\}\}", text)
     rows, line = [], "   "
-    for item in inktype_font.ranges(characters):
+    for item in sorted(inktype_font.ranges(characters)):
         cell = f" {{0x{item[0]:X},0x{item[1]:X},{item[2]}}},"
         if len(line + cell) > 118:
             rows.append(line)

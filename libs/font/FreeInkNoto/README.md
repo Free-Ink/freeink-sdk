@@ -8,10 +8,10 @@ For optional files, see [building and reading regional .inkfont families](CARD-F
 |---|---|
 | Latin, Greek and Cyrillic | Sans and Serif, each in regular, bold, italic and bold italic |
 | Arabic, Hebrew, Ethiopic and further Latin | regular and bold |
-| Chinese and Japanese | 10,847 Han, kana and related characters, with regional forms, one weight. Korean text gets the Japanese forms |
+| Chinese and Japanese | 10,891 Han, kana and related characters, with regional forms, one weight. Korean text gets the Japanese forms |
 | Korean | all 11,172 syllables, one weight |
 | Phonetic letters (IPA), for pronunciations in dictionaries | regular, made heavier for bold |
-| Signs of Japanese print: ☆ ① Ⅱ ℃ ㈱ and the like, 118 in all | regular |
+| Chinese and Japanese signs and extra characters such as ☆ ① ㈱ ⑴ ㈠ 㗎, 157 drawings | regular |
 | Thai, Lao, Thaana, the main Indic scripts and others | one weight |
 
 Everything together takes about 1.8 MB of flash. Drawing uses no heap.
@@ -39,7 +39,8 @@ the remaining accented Latin letters in the four source fonts, common
 punctuation and ligatures. For example, **Café**, **București** and
 **Hà Nội** keep their accents in bold italic as well as in regular.
 Other letters use the corresponding Sans style. The two families share
-advances and kerning. All existing regional forms and Hangul are unchanged.
+advances and book kerning. Black and white menus have separate kerning
+for the two families.
 
 Both compact choices store bounds and contour references separately from
 the outlines. Measuring a letter only reads its metrics. Drawing expands
@@ -67,11 +68,11 @@ int bytes = noto::draw(font, glyph, box, noto::han::region("ja"), work, pixels, 
 `glyph` is a number from the table in [FreeInkNoto.h](include/FreeInkNoto.h), not a codepoint. `noto::glyphFor` in [Text.h](include/noto/Text.h) gives it for a character. `draw` returns the bytes written or a negative error. Pixels are packed as FreeInkType describes.
 
 - Han characters without a drawing still have metrics. `noto::han::find` tells whether one exists.
-- Latin, Greek and Cyrillic are hinted. Pass `noto::Use::Menu` to `noto::font` for black and white menu text: heavier letters with whole-pixel strokes.
+- Latin, Greek and Cyrillic are hinted. For menus with whole-pixel strokes, use [the monochrome menu face and its spacing](#black-and-white-menu-text).
 - Han, Hangul and hinted letters share static scratch memory, so draw from one task at a time.
 - `noto/Text.h` has the glyph of every character (`noto::glyphFor`), the ligatures, and kerning for Latin, Greek and Cyrillic. `noto::kerning::scale` gives the kerning of any size when your code is compiled.
 - The codepoints of the phonetic letters are in `noto::ipa::ranges`. `tools/make_ipa.py` writes them. Some, such as `ə` and `ʒ`, are with the Latin letters instead.
-- The codepoints of the Japanese signs are in `noto::symbols::ranges`. `tools/make_symbols.py` writes them. Four of them, `—`, `―`, `‥` and `…`, are full-width drawings for Chinese and Japanese text. The Latin letters have their own.
+- `noto::symbols::ranges` includes full-width `—`, `―`, `‥` and `…` for Chinese and Japanese text, plus `“` and `”` for Chinese. Select them by language. The default map keeps the Latin drawings.
 - Complex scripts need shaping. `noto/LayoutData.h` holds their OpenType tables in compressed 4 KB blocks, and `noto/MarkRules.h` places marks for Thai, Lao and others.
 
 CrossPoint Reader's `BuiltinFonts` library shapes text and caches drawings. Use it as an example.
@@ -87,7 +88,8 @@ Everything in `include/noto/*Data.h` and `MarkRules.h` is written by the tools h
 | `Thai.ttf`, `Lao.ttf` | the rules that place the marks | `MarkRules.h` |
 | `FreeInkDevanagari.ttf` to `FreeInkTelugu.ttf` | ten Indic scripts with their shaping tables | `ScriptData.h`, `LayoutData.h` |
 | `FreeInkWorld.ttf` | the other scripts | `ScriptData.h` |
-| `FreeInkHan.ttf`, `han.tsv` | Chinese and Japanese drawings, and which region uses which | `HanData.h` |
+| `FreeInkHan.ttf`, `han.tsv`, `FreeInkHanSupplement.ttf`, `han-supplement.tsv` | Chinese and Japanese drawings by region | `HanData.h` |
+| Rendered Latin letters and figures from the Sans and Serif faces | Monochrome menu spacing | `MenuData.h` |
 | `hangul.json` | Korean letter shapes and the choice for each syllable | `HangulData.h` |
 | the character maps of all of them, and the kerning of `FreeInkSans-*.ttf` | characters, ligatures and kerning | `TextData.h` |
 
@@ -97,7 +99,7 @@ Change a source, then run this from this folder:
 uv run --with fonttools --with uharfbuzz --with numpy --with scipy tools/build_data.py
 ```
 
-It takes about a minute. Name some of `latin`, `marks`, `compact`, `rules`, `scripts`, `layout`, `hangul`, `han` and `text` to write only those. Then run the test below.
+It takes about a minute. Name some of `latin`, `marks`, `compact`, `rules`, `scripts`, `layout`, `hangul`, `han`, `text` and `menu` to write only those. Then run the test below.
 
 - Running `latin` or `marks` also regenerates `CompactData.h`. The compact
   generator reuses the Sans, extension and mark outlines and collects only
@@ -105,28 +107,50 @@ It takes about a minute. Name some of `latin`, `marks`, `compact`, `rules`, `scr
   can depend on that order.
 - The order of the glyphs in a source is the glyph numbering. Callers store those numbers, so keep the order and add new glyphs at the end of a range only.
 - The outlines are the ones in the firmware. They were changed from Noto, so a new version of Noto does not replace them directly. Chinese, Japanese and Korean do come straight from Noto: `tools/make_han_source.py` and `tools/fit_hangul.py` write their sources from the public fonts.
-- Sans and Serif share their advances and their kerning. The kerning is in the Sans fonts, as one table of classes.
+- Sans and Serif share advances and book kerning. The Sans fonts provide the book kerning classes.
 - A font file cannot map a character to its first glyph. `tools/text.py` lists those four, and the ranges of Chinese, Japanese and Korean.
 - The Indic fonts are plain fonts. `tools/shaping.py` works out the prepared metrics and shaping plans that CrossPoint Reader's shaper expects. If that shaper changes, change it too.
 - The Han packer needs a C++20 host compiler with 128-bit integers. It fits shared components and compares the results with the original outlines. The shaping tables use zlib. Other versions of numpy, scipy or zlib can give slightly different bytes. Every Han drawing is checked against the reader's own decoder in any case.
 - `ReadyData.h`, `IpaData.h` and `SymbolData.h` have tools of their own: `make_ready.py`, `make_ipa.py` and `make_symbols.py`.
 
+## Black and white menu text
+
+Use `noto::menu::font` for Regular at 17, 21 and 25 px and Bold at 21 and
+25 px. Include `noto/Menu.h` to use `noto::menu::kerning`. Add its result
+to the left advance before rounding to pixels. An empty result means to
+use normal kerning. Zero is an explicit adjustment.
+
+Run `tools/build_data.py menu` after changing the letters, menu weights
+or hinting. The host compiler renders both faces and measures the gap
+between strokes on each row. It groups similar edges and fits one set
+of distances per family across the five menu styles. The firmware stores
+classes and distances in 1/64 em. It stores no menu bitmaps. The host
+test checks every fitted pair after rounding.
+
 ## Han and kana
 
-The 10,847 entries include 10,292 Han characters and 555 other entries,
-including kana, Bopomofo, Korean jamo and punctuation.
+The 10,891 entries include 10,336 Han characters and 555 other entries,
+including kana, Bopomofo, Korean jamo and punctuation. The separate symbol
+bank covers further characters such as 㗎 and 𨋢, plus ⑴–⒇ and ㈠–㈩.
 The input covers the original set and the Han in GB2312, JIS X 0208 and Big5
 level 1. For a missing regional form, the compiler uses the lowest drawing
-number assigned to that character in `han.tsv`. The Japanese symbol bank still handles U+5861 and U+9830 in text lookup.
+number assigned to that character in its source map. The symbol bank
+handles U+5861 and U+9830 in text lookup.
 
-Run `tools/build_data.py han` with the dependencies above. The checked-in
-`FreeInkHan.ttf` and `han.tsv` suffice. The compiler groups repeated contours,
+Run `tools/build_data.py han` with the dependencies above. The two source
+fonts and their maps are in this SDK. The compiler fits the 44 additions
+in `han-supplement.tsv` independently so the original drawings stay the
+same. Both groups share a single index and decoder. To keep a reviewed
+group stable, add a new map and font to `SOURCES` in `tools/han.py`.
+
+The compiler groups repeated contours,
 fits their positions and repairs ambiguous strokes. It first places components
 on an eight-unit grid. The second pass moves their edges in four-unit steps,
 weighing errors along exposed edges more heavily. Both passes check joins
 and gaps on a separate eight-unit grid. The final checks compare each drawing
 with its source across 17, 23, 29 and 47 px combined. The absolute difference
-in two-bit coverage sums to 11.92% of the source ink across all drawings.
+in two-bit coverage sums to 11.92% of the original group’s source ink
+and 9.64% for the supplement.
 The limit per drawing across those four sizes is 19.9% for Han and 13.5% for signs.
 The compiler also compares regional forms separately at each size from 17
 to 47 px. If a visible difference disappears it fits both forms with their
@@ -143,7 +167,7 @@ checks that unpacking it gives the same data.
 The decoder reads one group of up to 32 characters from flash. It expands
 one drawing into shared scratch, then uses the caller's band workspace.
 The firmware does no fitting and needs no card data. The current tables take
-386,789 bytes, including the index. The outline uses 1,164 bytes of static RAM.
+391,945 bytes, including the index. The outline uses 1,164 bytes of static RAM.
 Serialize drawing calls that share it. Each decode is bounded to a single
 drawing and its referenced components in mapped flash.
 

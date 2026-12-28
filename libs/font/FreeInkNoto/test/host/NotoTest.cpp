@@ -1,5 +1,6 @@
 // Draws every glyph and checks its size, its limits and that both workspaces agree.
 #include <FreeInkNoto.h>
+#include <noto/SymbolData.h>
 #include <noto/Text.h>
 
 #include <cstdio>
@@ -22,7 +23,7 @@ namespace inktype = freeink::inktype;
 
 // Changes only when a drawing or an advance does.
 static constexpr uint64_t EXPECTED_DIGEST =
-    FREEINK_NOTO_SLIM ? 0x0669bd388524dc0eull : FREEINK_NOTO_PARTIAL ? 0x72eceab461ca3de7ull : 0x2013cc370c10d5abull;
+    FREEINK_NOTO_SLIM ? 0x0669bd388524dc0eull : FREEINK_NOTO_PARTIAL ? 0xa18e6759612bad2aull : 0xe3485aa133b5456cull;
 static uint64_t digest = 1469598103934665603ull;
 static void add(const void* data, size_t bytes) {
   const auto* p = static_cast<const uint8_t*>(data);
@@ -84,7 +85,9 @@ void checkText() {
     next = range.last + 1;
     for (const uint32_t c : {range.first, range.last}) CHECK(noto::glyphFor(c) == int(range.index + c - range.first), "character %x", unsigned(c));
     const unsigned glyph = range.index + range.last - range.first;
-    CHECK(glyph < (glyph < noto::symbols::first ? noto::ipa::first + noto::ipa::bank.glyphs : 46618), "glyph %u", glyph);
+    const unsigned end = glyph < noto::symbols::first ? noto::ipa::first + noto::ipa::bank.glyphs
+                                                      : noto::symbols::first + noto::symbols::bank.glyphs;
+    CHECK(glyph < end, "glyph %u", glyph);
   }
   CHECK(noto::glyphFor('A') == 36 && noto::glyphFor(0x110000) == -1, "characters");
   constexpr auto sixteenths = noto::kerning::scale(12 * 150, 72);
@@ -152,7 +155,7 @@ int main() {
   if (FREEINK_NOTO_CJK) {
     for (const auto form : {region, noto::HanRegion::Traditional, noto::HanRegion::Japanese}) {
       const unsigned count = drawAll(regular, noto::han::first, noto::hangul::first, form);
-      CHECK(count == 10847, "Han and kana in region %u: %u drawings", unsigned(form), count);
+      CHECK(count == 10891, "Han and kana in region %u: %u drawings", unsigned(form), count);
       CHECK(!noto::han::find(noto::han::first - 1, form) && !noto::han::find(noto::hangul::first, form), "Han limits");
       drawn += count;
     }
@@ -178,12 +181,20 @@ int main() {
 
 #if FREEINK_NOTO_CJK
   next = 0;
-  unsigned dash = 0;
+  unsigned dash = 0, previous = 0;
+  bool seen[noto::symbols::bank.glyphs]{};
   for (const auto& range : noto::symbols::ranges) {
-    CHECK(range.index == next && range.last >= range.first, "symbol range %x", unsigned(range.first));
-    if (range.first == 0x2014) dash = noto::symbols::first + next;
-    next += range.last - range.first + 1;
+    CHECK(range.first > previous && range.last >= range.first, "symbol range %x", unsigned(range.first));
+    previous = range.last;
+    if (range.first == 0x2014) dash = noto::symbols::first + range.index;
+    for (auto c = range.first; c <= range.last; ++c) {
+      const unsigned index = range.index + c - range.first;
+      CHECK(index < noto::symbols::bank.glyphs && !seen[index], "symbol index %u", index);
+      seen[index] = true;
+      ++next;
+    }
   }
+  CHECK(noto::glyphFor(0x20B9F) == 46617, "Japanese symbol numbers");
   CHECK(next == noto::symbols::bank.glyphs, "symbol ranges");
   for (const uint16_t size : {17, 29, 46}) {
     const auto font = noto::font(false, noto::Style::Regular, size);

@@ -38,7 +38,8 @@ def characters():
 
     def add(found, condition=None):
         for c, glyph in found.items():
-            inside = condition or ("FREEINK_NOTO_CJK" if glyph >= 46500 and 0x3000 <= c < 0xA000 else None)
+            cjk_symbol = glyph >= 46500 and (0x2474 <= c <= 0x2487 or 0x3000 <= c < 0xA000 or c >= 0x20000)
+            inside = condition or ("FREEINK_NOTO_CJK" if cjk_symbol else None)
             result.setdefault(c, (glyph, inside))
 
     def ranges(rows, condition):

@@ -40,9 +40,9 @@ which tables the application maps.
 
 | File | Bytes | Contents |
 | --- | ---: | --- |
-| `FreeInkHan.inkfont` | 393,080 | 10,847 keys with regional forms |
-| `FreeInkSans.inkfont` | 1,133,632 | Same bank plus ordinary Sans faces |
-| `FreeInkSerif.inkfont` | 7,410,688 | Larger regional bank, all 11,172 modern Hangul syllables, ten Indic scripts and other companion faces |
+| `FreeInkHan.inkfont` | 394,830 | 10,891 keys with regional forms |
+| `FreeInkSans.inkfont` | 1,135,382 | Same bank plus ordinary Sans faces |
+| `FreeInkSerif.inkfont` | 7,375,808 | Larger regional bank, all 11,172 modern Hangul syllables, ten Indic scripts and other companion faces |
 
 ## Read a file
 
@@ -55,7 +55,7 @@ at 140 gives the default form in its low byte and flags companions in bit 8.
 
 1. Pass the header bytes and actual file length to `card::Header::open`.
    On a small device limit the index to `card::maxIndex` (128 KiB). Reject
-   unsupported companions before allocating. The compact bank needs 119,648
+   unsupported companions before allocating. The compact bank needs 120,490
    index bytes. The Sans primary faces share another 61,664 bytes.
    For a primary family, validate its face and layout spans with
    `card::PrimaryDirectory::valid`. Before replacing an installed file, check

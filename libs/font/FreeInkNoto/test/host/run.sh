@@ -25,6 +25,8 @@ compile -Dfreeink=reference -c "$SCRIPT_DIR/CompactTest.cpp" -o "$BUILD_DIR/orig
 compile -DFREEINK_NOTO_PARTIAL=1 -DFREEINK_NOTO_LATIN_SERIF=1 "$SCRIPT_DIR/CompactTest.cpp" \
   "$BUILD_DIR/original.o" -o "$BUILD_DIR/compact-test"
 "$BUILD_DIR/compact-test"
+compile -DFREEINK_NOTO_PARTIAL=1 -DFREEINK_NOTO_LATIN_SERIF=1 "$SCRIPT_DIR/MenuTest.cpp" -o "$BUILD_DIR/menu-test"
+"$BUILD_DIR/menu-test"
 compile -DFREEINK_NOTO_PARTIAL=1 -DFREEINK_NOTO_COMPACT=1 "$SCRIPT_DIR/NotoTest.cpp" -o "$BUILD_DIR/compact-sans"
 "$BUILD_DIR/compact-sans"
 

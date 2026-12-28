@@ -14,7 +14,7 @@
 //   25627 - 36798  Hangul syllables
 //   37000 - 45194  Indic (layout tables in LayoutData.h) and further scripts
 //   46000 - 46161  phonetic letters and marks (ipa::ranges), one drawing, made heavier for bold
-//   46500 - 46617  signs of Japanese print (symbols::ranges), one drawing for all styles, as for Han
+//   46500 - 46656  CJK signs and extra Han characters (symbols::ranges), one drawing for all styles, as for Han
 //
 // noto/Text.h has the glyph of every character, ligatures and kerning. Shaping is left to the caller.
 // Include this from one .cpp file. The data is large and only what is used is linked.
@@ -60,7 +60,7 @@ static_assert(first >= scripts::end);
 }  // namespace ipa
 
 // Stars, circled numbers, units and so on. Also dashes and dots at the middle of the line, which
-// Chinese and Japanese books want in place of the Latin ones of the same codepoints.
+// Chinese and Japanese books use in place of the Latin ones at the same codepoints.
 namespace symbols {
 constexpr unsigned first = 46500;
 #if FREEINK_NOTO_IPA
@@ -171,6 +171,18 @@ constexpr Font font(bool serif, Style style, uint16_t size, const ready::Set* re
           {&hintStyles[serif][unsigned(style)], uint8_t(!menu ? 0 : bold ? 18 : small ? 51 : 35), uint8_t(!menu ? 0 : bold ? 14 : small ? 38 : 26),
            menu}};
 }
+
+// Black and white menus. Whole-pixel stems need less extra weight than gray text.
+// Keep these weights and the optical kerning together when fitting another face.
+namespace menu {
+constexpr Font font(bool serif, Style style, uint16_t pixels) {
+  auto face = noto::font(serif, style, pixels, nullptr, Use::Menu);
+  const bool bold = style == Style::Bold || style == Style::BoldItalic;
+  face.hint.boldX = bold ? 9 : pixels < 24 ? 18 : 10;
+  face.hint.boldY = bold ? 11 : 22;
+  return face;
+}
+}  // namespace menu
 
 #if FREEINK_NOTO_IPA
 namespace ipa {

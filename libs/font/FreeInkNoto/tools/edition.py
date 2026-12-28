@@ -107,7 +107,7 @@ def edition(dest, header, catalog):
 
     dest.mkdir(exist_ok=True, parents=True)
     tables, regional = bank_chars(header)
-    assert len(regional) == 10847
+    assert len(regional) == 10891
     main = family("NotoSerifExtended")
     forms = [serif.extract(face(family(name))) for name in serif.REGIONS]
     korean = serif.extract(face(family("RIDIBatang")))

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Writes source/FreeInkHan.ttf and the drawing numbers in source/han.tsv, from Noto Sans SC, TC and JP.
+"""Write the Han source fonts and regional maps from Noto Sans SC, TC and JP.
 
     uv run --with fonttools tools/make_han_source.py FOLDER
 
 FOLDER holds the variable NotoSansSC.ttf, NotoSansTC.ttf and NotoSansJP.ttf from github.com/google/fonts. Those
-keep overlapping strokes apart, which the packer needs. A region with - in han.tsv stays without a drawing. To add
+keep overlapping strokes apart, which the packer needs. A region marked - in a source map stays without a drawing. To add
 one, put any number there. Glyph numbers are fixed: 4096 and up, in the order of the callers' character tables.
 Run build_data.py han afterwards.
 """
@@ -57,13 +57,11 @@ def glyph(contours):
     return pen.glyph()
 
 
-def main():
-    if len(sys.argv) != 2:
-        sys.exit(__doc__)
-    folder, rows = Path(sys.argv[1]), list(han.rows())
+def generate(folder, name, table):
+    rows = list(han.rows(table))
     characters = {c[0] for _, c, _ in rows}
     with Pool(3) as pool:
-        fonts = pool.map(outlines, [(folder / name, digest, characters) for name, digest in FONTS])
+        fonts = pool.map(outlines, [(folder / file, digest, characters) for file, digest in FONTS])
     before = [d for _, _, drawings in rows for d in drawings]
     chosen = []
     for number, (c, *_), wanted in rows:
@@ -74,13 +72,13 @@ def main():
     drawings = sorted({d for row in chosen for d in row if d}, key=lambda d: (len(d), sum(map(len, d)), d))
     index = {d: i for i, d in enumerate(drawings)}
     names = [f"d{i:04d}" for i in range(len(drawings))]
-    lines = [line for line in (SOURCE / "han.tsv").read_text().splitlines() if line.startswith("#")]
+    lines = [line for line in (SOURCE / table).read_text().splitlines() if line.startswith("#")]
     cmap = {}
     for (number, codes, _), row in zip(rows, chosen):
         numbers = [None if d is None else index[d] for d in row]
         lines.append(f"{number}\t{'+'.join(f'{c:X}' for c in codes)}\t" + "\t".join("-" if n is None else str(n) for n in numbers))
         cmap[codes[0]] = names[next(n for n in numbers if n is not None)]
-    (SOURCE / "han.tsv").write_text("\n".join(lines) + "\n")
+    (SOURCE / table).write_text("\n".join(lines) + "\n")
     build = FontBuilder(font=TTFont(SOURCE / "FreeInkHan.ttf", recalcTimestamp=False))
     for tag in ("glyf", "loca", "hmtx", "cmap", "post"):
         del build.font[tag]
@@ -89,10 +87,13 @@ def main():
     build.setupGlyf({n: glyph(d) for n, d in zip(names, drawings)})
     build.setupHorizontalMetrics({n: (1000, build.font["glyf"][n].xMin) for n in names})
     build.setupPost()
-    build.font.save(SOURCE / "FreeInkHan.ttf")
+    build.font.save(SOURCE / (name + ".ttf"))
     after = [d and index[d] for row in chosen for d in row]
     print(f"{len(rows)} characters, {len(drawings)} drawings; {sum(a != b for a, b in zip(before, after))} of the table's numbers changed")
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    for font, table in han.SOURCES:
+        generate(Path(sys.argv[1]), font, table)

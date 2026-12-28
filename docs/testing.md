@@ -49,7 +49,7 @@ pick:
 
 - **alone**: each header as the only include of a file, for the X4. A header that uses a class from a header
   it does not include fails here.
-- **device**: all headers together, once per `FREEINK_DEVICE_*` flag `BoardConfig.h` knows.
+- **device**: all headers together, once per `FREEINK_DEVICE_*` flag the board headers define.
 - **env**: the configuration-dependent headers with the `-D` flags of each env in `platformio.sample.ini`.
 - **cap**: the configuration-dependent headers for the X4 and the X4 Pro, with each `FREEINK_CAP_*` forced
   away from that device's default.

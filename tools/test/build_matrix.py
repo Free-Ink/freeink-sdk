@@ -5,7 +5,7 @@ Checks, each a `-fsyntax-only -Werror` compile against the declaration stubs in 
 
   alone     every public header (libs/*/*/include/** and BoardConfig's boards/*/*/include/**) as the only
             include of a file, for the X4: it includes what it uses.
-  device    all public headers together, once per FREEINK_DEVICE_* flag BoardConfig.h knows.
+  device    all public headers together, once per FREEINK_DEVICE_* flag the board headers define.
   env       the configuration-dependent public headers together, with the -D flags of each env in
             platformio.sample.ini.
   cap       the configuration-dependent public headers together for the X4 and for the X4 Pro, with each
@@ -17,7 +17,7 @@ defines, or any FREEINK_, CONFIG_ or SOC_ macro. The others preprocess the same 
 device check compiles them for every device.
 
 Every compile gets what an Arduino-ESP32 build of its device passes: ESP_PLATFORM, ARDUINO_ARCH_ESP32, the
-CONFIG_IDF_TARGET_* of the device's MCU family (read from BoardConfig.h's FREEINK_MCU_* lines) and the -D flags of
+CONFIG_IDF_TARGET_* of the device's MCU family (read from the board headers' FREEINK_MCU_* lines) and the -D flags of
 platformio.sample.ini's [base]. A compile identical to an earlier one is skipped. A build with no device is not
 checked: BoardConfig.h stops it with an #error by design.
 
@@ -49,6 +49,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 STUBS = Path(__file__).resolve().with_name("stubs")
 BOARD_CONFIG = ROOT / "libs/hardware/BoardConfig/include/BoardConfig.h"
+# Every board's header: its FREEINK_DEVICE_* flag and FREEINK_MCU_* family (see BoardConfig/boards/README.md).
+BOARD_HEADERS = sorted(ROOT.glob("libs/hardware/BoardConfig/boards/*/*/include/*Profile.h"))
 INCLUDE_GLOBS = ("libs/*/*/include", "libs/hardware/BoardConfig/boards/*/*/include")
 SAMPLE_INI = ROOT / "platformio.sample.ini"
 
@@ -116,21 +118,26 @@ def include_dirs() -> list[str]:
 
 
 def device_flags() -> list[str]:
-    text = BOARD_CONFIG.read_text(encoding="utf-8")
+    text = "".join(p.read_text(encoding="utf-8") for p in [BOARD_CONFIG, *BOARD_HEADERS])
     return sorted(set(re.findall(r"\bFREEINK_DEVICE_([A-Z0-9_]+)\b", text)))
 
 
 @functools.cache
 def device_families() -> dict[str, str]:
-    """Device name -> IDF target, from the `#define FREEINK_MCU_<family> (FREEINK_DEVICE_A || ...)` lines."""
-    text = BOARD_CONFIG.read_text(encoding="utf-8").replace("\\\n", " ")
+    """Device name -> IDF target, from the `#define FREEINK_MCU_<family> 1` line that each board header has under
+    `#if FREEINK_DEVICE_<name>`."""
     families = {}
-    for family, body in re.findall(r"#define FREEINK_MCU_([A-Z0-9]+)\s+(\(.*)", text):
-        if family not in IDF_TARGETS:
-            sys.exit(f"build_matrix.py: BoardConfig.h has MCU family {family}; add its IDF target to IDF_TARGETS")
-        for device in re.findall(r"\bFREEINK_DEVICE_([A-Z0-9_]+)\b", body):
-            families[device] = IDF_TARGETS[family]
-    # DELINK is an alias BoardConfig.h turns into SILKSCREEN before the family lines.
+    for header in BOARD_HEADERS:
+        text = header.read_text(encoding="utf-8")
+        for device, body in re.findall(r"^#if FREEINK_DEVICE_([A-Z0-9_]+)\n(.*?)^#endif", text,
+                                       re.MULTILINE | re.DOTALL):
+            for family in re.findall(r"^#define FREEINK_MCU_([A-Z0-9]+) 1$", body, re.MULTILINE):
+                if family not in IDF_TARGETS:
+                    sys.exit(f"build_matrix.py: {header.name} has MCU family {family}; add its IDF target to "
+                             "IDF_TARGETS")
+                families[device] = IDF_TARGETS[family]
+    # DELINK is an alias the Silkscreen header turns into SILKSCREEN.
+    text = "".join(p.read_text(encoding="utf-8") for p in BOARD_HEADERS)
     alias = re.search(r"defined\(FREEINK_DEVICE_DELINK\).*\n#define FREEINK_DEVICE_([A-Z0-9_]+) 1", text)
     if alias and alias.group(1) in families:
         families["DELINK"] = families[alias.group(1)]
@@ -140,7 +147,7 @@ def device_families() -> dict[str, str]:
 def target_defines(devices: list[str]) -> list[str]:
     targets = {device_families()[d] for d in devices if d in device_families()}
     if len(targets) != 1:
-        sys.exit(f"build_matrix.py: cannot tell the MCU family of {devices or 'no device'} from BoardConfig.h")
+        sys.exit(f"build_matrix.py: cannot tell the MCU family of {devices or 'no device'} from the board headers")
     return [f"-DCONFIG_IDF_TARGET_{targets.pop()}=1"]
 
 

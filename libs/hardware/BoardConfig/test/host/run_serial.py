@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix="freeink-serial-test-") as tmp:
         ("simulator", 1, 1, 0, 1, 1, 0),
     ]:
         flags = [f"-DARDUINO_USB_MODE={mode}", f"-DARDUINO_USB_CDC_ON_BOOT={cdc}",
-                 f"-DFREEINK_DEVICE_STICKY={sticky}", f"-DSOC_USB_SERIAL_JTAG_SUPPORTED={soc}",
+                 f"-DFREEINK_BOARD_SERIAL_UART0={sticky}", f"-DSOC_USB_SERIAL_JTAG_SUPPORTED={soc}",
                  f"-DEXPECTED={expected}"]
         if simulator:
             flags.append("-DSIMULATOR")

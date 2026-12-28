@@ -1,5 +1,6 @@
 // Draws every glyph and checks its size, its limits and that both workspaces agree.
 #include <FreeInkNoto.h>
+#include <noto/Text.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -75,7 +76,42 @@ static void checkReady(const noto::Font& font, const noto::ready::Set& set) {
   }
 }
 
+// Every character has a glyph of this build, and kerning is within its tables.
+void checkText() {
+  uint32_t next = 0;
+  for (const auto& range : noto::characters) {
+    CHECK(range.first >= next && range.last >= range.first, "characters at %x", unsigned(range.first));
+    next = range.last + 1;
+    for (const uint32_t c : {range.first, range.last}) CHECK(noto::glyphFor(c) == int(range.index + c - range.first), "character %x", unsigned(c));
+    const unsigned glyph = range.index + range.last - range.first;
+    CHECK(glyph < (glyph < noto::symbols::first ? noto::ipa::first + noto::ipa::bank.glyphs : 46618), "glyph %u", glyph);
+  }
+  CHECK(noto::glyphFor('A') == 36 && noto::glyphFor(0x110000) == -1, "characters");
+  constexpr auto sixteenths = noto::kerning::scale(12 * 150, 72);
+  static_assert(sixteenths[0] < 0 && sixteenths[noto::kerning::unitCount - 1] > 0);
+  for (const auto& face : noto::kerning::faces) {
+    auto find = [](const uint16_t* codepoints, const uint8_t* classes, unsigned count, unsigned limit, uint16_t c) {
+      unsigned found = 0;
+      for (unsigned i = 0; i < count; ++i) {
+        CHECK((!i || codepoints[i] > codepoints[i - 1]) && classes[i] && classes[i] <= limit, "kerning of %x", codepoints[i]);
+        if (codepoints[i] == c) found = classes[i];
+      }
+      return found;
+    };
+    const unsigned row = find(face.left, face.leftClasses, face.leftCount, face.leftClassCount, 'A');
+    const unsigned column = find(face.right, face.rightClasses, face.rightCount, face.rightClassCount, 'V');
+    CHECK(row && column, "A and V have kerning");
+    int value = 0;
+    for (unsigned i = 0; i < face.rows[face.leftClassCount]; ++i) {
+      CHECK(face.columns[i] < face.rightClassCount && unsigned(face.values[i]) < noto::kerning::unitCount, "kerning entry %u", i);
+      if (i >= face.rows[row - 1] && i < face.rows[row] && face.columns[i] + 1u == column) value = sixteenths[face.values[i]];
+    }
+    CHECK(value < 0, "A and V are closer: %d", value);
+  }
+}
+
 int main() {
+  checkText();
   const auto region = noto::HanRegion::Simplified;
   unsigned drawn = 0;
 #if FREEINK_NOTO_SERIF

@@ -43,16 +43,17 @@ noto::metrics(font, glyph, box);
 int bytes = noto::draw(font, glyph, box, noto::han::region("ja"), work, pixels, sizeof pixels);
 ```
 
-`glyph` is a number from the table in [FreeInkNoto.h](include/FreeInkNoto.h), not a codepoint. `draw` returns the bytes written or a negative error. Pixels are packed as FreeInkType describes.
+`glyph` is a number from the table in [FreeInkNoto.h](include/FreeInkNoto.h), not a codepoint. `noto::glyphFor` in [Text.h](include/noto/Text.h) gives it for a character. `draw` returns the bytes written or a negative error. Pixels are packed as FreeInkType describes.
 
 - Han characters without a drawing still have metrics. `noto::han::find` tells whether one exists.
 - Latin, Greek and Cyrillic are hinted. Pass `noto::Use::Menu` to `noto::font` for black and white menu text: heavier letters with whole-pixel strokes.
 - Han, Hangul and hinted letters share static scratch memory, so draw from one task at a time.
+- `noto/Text.h` has the glyph of every character (`noto::glyphFor`), the ligatures, and kerning for Latin, Greek and Cyrillic. `noto::kerning::scale` gives the kerning of any size when your code is compiled.
 - The codepoints of the phonetic letters are in `noto::ipa::ranges`. `tools/make_ipa.py` writes them. Some, such as `ə` and `ʒ`, are with the Latin letters instead.
 - The codepoints of the Japanese signs are in `noto::symbols::ranges`. `tools/make_symbols.py` writes them. Four of them, `—`, `―`, `‥` and `…`, are full-width drawings for Chinese and Japanese text. The Latin letters have their own.
 - Complex scripts need shaping. `noto/LayoutData.h` holds their OpenType tables in compressed 4 KB blocks, and `noto/MarkRules.h` places marks for Thai, Lao and others.
 
-CrossPoint Reader's `BuiltinFonts` library maps text to glyphs, applies kerning and caches drawings. Use it as an example.
+CrossPoint Reader's `BuiltinFonts` library shapes text and caches drawings. Use it as an example.
 
 ## Change the font data
 
@@ -67,6 +68,7 @@ Everything in `include/noto/*Data.h` and `MarkRules.h` is written by the tools h
 | `FreeInkWorld.ttf` | the other scripts | `ScriptData.h` |
 | `FreeInkHan.ttf`, `han.tsv` | Chinese and Japanese drawings, and which region uses which | `HanData.h` |
 | `hangul.json` | Korean letter shapes and the choice for each syllable | `HangulData.h` |
+| the character maps of all of them, and the kerning of `FreeInkSans-*.ttf` | characters, ligatures and kerning | `TextData.h` |
 
 Change a source, then run this from this folder:
 
@@ -74,11 +76,12 @@ Change a source, then run this from this folder:
 uv run --with fonttools --with uharfbuzz --with numpy --with scipy tools/build_data.py
 ```
 
-It takes about a minute. Name some of `latin`, `marks`, `rules`, `scripts`, `layout`, `hangul` and `han` to write only those. Then run the test below.
+It takes about a minute. Name some of `latin`, `marks`, `rules`, `scripts`, `layout`, `hangul`, `han` and `text` to write only those. Then run the test below.
 
-- The order of the glyphs in a source is the glyph numbering. Callers store those numbers, so keep the order and add glyphs only where the tables of the callers allow it.
+- The order of the glyphs in a source is the glyph numbering. Callers store those numbers, so keep the order and add new glyphs at the end of a range only.
 - The outlines are the ones in the firmware. They were changed from Noto, so a new version of Noto does not replace them directly. Chinese, Japanese and Korean do come straight from Noto: `tools/make_han_source.py` and `tools/fit_hangul.py` write their sources from the public fonts.
-- Sans and Serif share their advances.
+- Sans and Serif share their advances and their kerning. The kerning is in the Sans fonts, as one table of classes.
+- A font file cannot map a character to its first glyph. `tools/text.py` lists those four, and the ranges of Chinese, Japanese and Korean.
 - The Indic fonts are plain fonts. `tools/shaping.py` works out the prepared metrics and shaping plans that CrossPoint Reader's shaper expects. If that shaper changes, change it too.
 - The Han packer uses floating-point math and the shaping tables use zlib. Other versions of numpy, scipy or zlib can give slightly different bytes. Every Han drawing is checked against the reader's own decoder in any case.
 - `ReadyData.h`, `IpaData.h` and `SymbolData.h` have tools of their own: `make_ready.py`, `make_ipa.py` and `make_symbols.py`.

@@ -3,7 +3,7 @@
 
     uv run --with fonttools --with uharfbuzz --with numpy --with scipy tools/build_data.py [NAME...]
 
-NAME is one or more of latin, marks, rules, scripts, layout, hangul and han. The default is all of them, which
+NAME is one or more of latin, marks, rules, scripts, layout, hangul, han and text. The default is all of them, which
 takes about a minute. Han also needs a C++ compiler. ReadyData.h, IpaData.h and SymbolData.h have tools of their
 own: make_ready.py, make_ipa.py and make_symbols.py.
 """
@@ -15,7 +15,7 @@ from common import OUTPUT, flash
 # Name: module, function. The modules load only when used, so that latin needs fontTools alone.
 TABLES = {"latin": ("banks", "latin"), "marks": ("banks", "marks"), "rules": ("mark_rules", "mark_rules"),
           "scripts": ("scripts", "script_data"), "layout": ("scripts", "layout_data"),
-          "hangul": ("hangul", "hangul_data"), "han": ("han", "han_data")}
+          "hangul": ("hangul", "hangul_data"), "han": ("han", "han_data"), "text": ("text", "text_data")}
 
 
 def main():

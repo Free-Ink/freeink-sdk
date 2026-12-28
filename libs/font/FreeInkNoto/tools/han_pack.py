@@ -71,7 +71,7 @@ def place(shape, start, size):
 
 
 def fits(shape, target):
-    low, width = shape.min(1), np.ptp(shape, axis=1)
+    width = np.ptp(shape, axis=1)
     a, b = shape - shape.mean(1, keepdims=True), target - target.mean(1, keepdims=True)
     best = np.where(width == 0, 0, np.clip((a * b).sum(1) / np.maximum((a * a).sum(1), 1), .25, 4) * width)
     for size in (width + np.round((best - width) / grid).astype(int) * grid, width):
@@ -345,7 +345,7 @@ def encode(source, plans, parts, keys, users, library, tolerance):
         streams.append(s)
         built.append(points)
     shelf = [library[q] for q in order]
-    counts, raw = defaultdict(Counter), 0
+    counts = defaultdict(Counter)
     for s in streams + shelf:
         for f, v in s.items:
             if isinstance(f, str):

@@ -16,7 +16,7 @@
 //   46000 - 46161  phonetic letters and marks (ipa::ranges), one drawing, made heavier for bold
 //   46500 - 46617  signs of Japanese print (symbols::ranges), one drawing for all styles, as for Han
 //
-// Mapping text to glyphs is left to the caller: it needs shaping for most scripts.
+// noto/Text.h has the glyph of every character, ligatures and kerning. Shaping is left to the caller.
 // Include this from one .cpp file. The data is large and only what is used is linked.
 // To leave out Serif, the Indic scripts or Han, kana and Hangul, see noto/Config.h.
 // The code is MIT. The font data is under the SIL Open Font License 1.1.

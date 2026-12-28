@@ -209,19 +209,9 @@ inline void metrics(const Font& font, unsigned glyph, Glyph& out) {
     return;
   }
   if (glyph >= han::first) {
-    unsigned units = 1000;
-    if (glyph >= 25113 && glyph <= 25114) units = 250;
-    if (glyph >= 25359 && glyph <= 25451) units = 920;
-    if (glyph >= 25564 && glyph <= 25626) units = 500;
-    if (glyph >= hangul::first) units = 920;
-    unsigned w = (1010 * px + 999) / 1000, top = (865 * px + 999) / 1000, h = top + (px + 9) / 10;
-    if (glyph >= 25072) {
-      w = (units * px + 999) / 1000;
-      top = (940 * px + 999) / 1000;
-      h = top + (px + 3) / 4;
-    }
-    out = {uint8_t(w), uint8_t(h), uint16_t((units * px * 16 + 500) / 1000), 0, int16_t(top), uint16_t((w * h + 3) / 4),
-           glyph};
+    const auto m = han::box(glyph, px, glyph >= hangul::first);
+    out = {uint8_t(m.width), uint8_t(m.height), uint16_t(m.advance16), 0, int16_t(m.top),
+           uint16_t((m.width * m.height + 3) / 4), glyph};
     return;
   }
   if (font.isReady(glyph)) {

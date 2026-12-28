@@ -1,6 +1,6 @@
 // han.py runs this on new Han data. It decodes every drawing and compares it with the expected points, then
 // draws it at 17 to 47 pixels with han::draw and as a plain outline, which must agree.
-// Usage: check EXPECTED HINTS. HINTS gets a byte per drawing: the edges of its busiest row.
+// EXPECTED ends with the source routes in glyph and region order.
 #undef NDEBUG
 #include <algorithm>
 #include <cassert>
@@ -29,12 +29,12 @@ static T read(FILE* f) {
 }
 
 int main(int argc, char** argv) {
-  assert(argc == 3);
+  assert(argc == 2);
   FILE* f = fopen(argv[1], "rb");
   assert(f);
   static inktype::BandWorkspace<12> work;
   static han::Outline outline;
-  Bytes edges;
+  unsigned maxEdges = 0;
   unsigned bitmaps = 0, failed = 0, different = 0;
   const auto total = read<uint32_t>(f);
   for (unsigned g = 0; g < total; ++g) {
@@ -74,10 +74,11 @@ int main(int argc, char** argv) {
 
     unsigned busiest = 0;
     for (int px = 17; px <= 47; ++px) {
-      const int width = px + 2, top = (940 * px + 999) / 1000, height = top + (px + 3) / 4, bytes = (width * height + 3) / 4;
+      const int width = px + 2, top = (940 * px + 999) / 1000, height = top + (px + 3) / 4,
+                bytes = (width * height + 3) / 4;
       uint8_t plain[900], drawn[900];
-      const int a = inktype::render<12>(&work, refs.data(), strokes, data.data(), data.size(), 2000, 2 * px, 0, top, width,
-                                        height, plain, sizeof plain);
+      const int a = inktype::render<12>(&work, refs.data(), strokes, data.data(), data.size(), 2000, 2 * px, 0, top,
+                                        width, height, plain, sizeof plain);
       const int b = han::draw(drawing, px, top, width, height, work, drawn, sizeof drawn);
       ++bitmaps;
       if (a != bytes || b != bytes) {
@@ -91,9 +92,19 @@ int main(int argc, char** argv) {
       static uint16_t hits[64 * 4 * 255];
       static uint8_t count[4 * 255];
       memset(count, 0, sizeof count);
-      inktype::ScanRaster<false, false> scan{hits, count, line.ink, height,
-                                             int((int64_t(px) * inktype::UNIT * 65536 + 500) / 1000), width, height, 0,
-                                             {0, top * inktype::UNIT}, false, 64, false, false};
+      inktype::ScanRaster<false, false> scan{hits,
+                                             count,
+                                             line.ink,
+                                             height,
+                                             int((int64_t(px) * inktype::UNIT * 65536 + 500) / 1000),
+                                             width,
+                                             height,
+                                             0,
+                                             {0, top * inktype::UNIT},
+                                             false,
+                                             64,
+                                             false,
+                                             false};
       for (unsigned i = 0; i < strokes; ++i) {
         const uint8_t* r = refs.data() + 5 * i;
         assert(scan.contour(inktype::Cursor{data.data() + r[3] + 256 * r[4], data.data() + data.size(), false, false},
@@ -101,13 +112,22 @@ int main(int argc, char** argv) {
       }
       busiest = std::max<unsigned>(busiest, *std::max_element(count, count + 4 * height));
     }
-    edges.push_back(busiest);
+    maxEdges = std::max(maxEdges, busiest);
+  }
+  for (unsigned key = 0; key < han::count; ++key) {
+    for (auto region : {HanRegion::Simplified, HanRegion::Traditional, HanRegion::Japanese}) {
+      const auto address = read<uint32_t>(f);
+      assert(address == UINT32_MAX || address < sizeof(han::payload));
+      const auto* expected = address == UINT32_MAX ? nullptr : han::payload + address;
+      if (han::find(han::first + key, region) != expected) {
+        fprintf(stderr, "Incorrect Han lookup for glyph %u, region %u\n", han::first + key, unsigned(region));
+        return 1;
+      }
+    }
   }
   assert(fgetc(f) == EOF);
   fclose(f);
-  f = fopen(argv[2], "wb");
-  assert(f && fwrite(edges.data(), 1, edges.size(), f) == edges.size() && !fclose(f));
   printf("%u drawings, %u bitmaps: %u fail, %u differ from the plain outline. Busiest row: %u edges\n", total, bitmaps,
-         failed, different, *std::max_element(edges.begin(), edges.end()));
-  return failed != 0;
+         failed, different, maxEdges);
+  return failed != 0 || different != 0;
 }

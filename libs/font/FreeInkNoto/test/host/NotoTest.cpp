@@ -22,7 +22,7 @@ namespace inktype = freeink::inktype;
 
 // Changes only when a drawing or an advance does.
 static constexpr uint64_t EXPECTED_DIGEST =
-    FREEINK_NOTO_SLIM ? 0x0669bd388524dc0eull : FREEINK_NOTO_PARTIAL ? 0xcef63fe5a3d10ff1ull : 0xa5ff1177ad58f2adull;
+    FREEINK_NOTO_SLIM ? 0x0669bd388524dc0eull : FREEINK_NOTO_PARTIAL ? 0x72eceab461ca3de7ull : 0x2013cc370c10d5abull;
 static uint64_t digest = 1469598103934665603ull;
 static void add(const void* data, size_t bytes) {
   const auto* p = static_cast<const uint8_t*>(data);
@@ -149,7 +149,15 @@ int main() {
   }
 
   const auto regular = noto::font(false, noto::Style::Regular, 29);
-  if (FREEINK_NOTO_CJK) drawn += drawAll(regular, noto::han::first, noto::hangul::limit, region);
+  if (FREEINK_NOTO_CJK) {
+    for (const auto form : {region, noto::HanRegion::Traditional, noto::HanRegion::Japanese}) {
+      const unsigned count = drawAll(regular, noto::han::first, noto::hangul::first, form);
+      CHECK(count == 10847, "Han and kana in region %u: %u drawings", unsigned(form), count);
+      CHECK(!noto::han::find(noto::han::first - 1, form) && !noto::han::find(noto::hangul::first, form), "Han limits");
+      drawn += count;
+    }
+    drawn += drawAll(regular, noto::hangul::first, noto::hangul::limit, region);
+  }
   if (FREEINK_NOTO_INDIC) drawn += drawAll(regular, noto::scripts::first, noto::scripts::worldFirst, region);
   drawn += drawAll(regular, noto::scripts::worldFirst, noto::scripts::end, region);
 

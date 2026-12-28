@@ -5,6 +5,7 @@
   "keywords": "font, noto, outline, glyph, eink, epaper, cjk",
   "authors": [{"name": "FreeInk SDK Contributors"}],
   "dependencies": {"FreeInkType": "*"},
+  "build": {"srcDir": "include"},
   "platforms": "*",
   "frameworks": "*",
   "license": "MIT AND OFL-1.1",

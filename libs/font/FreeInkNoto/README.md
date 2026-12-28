@@ -6,7 +6,7 @@ The Noto fonts, compiled for [FreeInkType](../FreeInkType). Firmware can draw bo
 |---|---|
 | Latin, Greek and Cyrillic | Sans and Serif, each in regular, bold, italic and bold italic |
 | Arabic, Hebrew, Ethiopic and further Latin | regular and bold |
-| Chinese and Japanese | about 4,500 common characters, with regional forms, one weight. Korean text gets the Japanese forms |
+| Chinese and Japanese | 10,847 Han, kana and related characters, with regional forms, one weight. Korean text gets the Japanese forms |
 | Korean | all 11,172 syllables, one weight |
 | Phonetic letters (IPA), for pronunciations in dictionaries | regular, made heavier for bold |
 | Signs of Japanese print: ☆ ① Ⅱ ℃ ㈱ and the like, 118 in all | regular |
@@ -83,8 +83,40 @@ It takes about a minute. Name some of `latin`, `marks`, `rules`, `scripts`, `lay
 - Sans and Serif share their advances and their kerning. The kerning is in the Sans fonts, as one table of classes.
 - A font file cannot map a character to its first glyph. `tools/text.py` lists those four, and the ranges of Chinese, Japanese and Korean.
 - The Indic fonts are plain fonts. `tools/shaping.py` works out the prepared metrics and shaping plans that CrossPoint Reader's shaper expects. If that shaper changes, change it too.
-- The Han packer uses floating-point math and the shaping tables use zlib. Other versions of numpy, scipy or zlib can give slightly different bytes. Every Han drawing is checked against the reader's own decoder in any case.
+- The Han packer needs a C++20 host compiler with 128-bit integers. It fits shared components and compares the results with the original outlines. The shaping tables use zlib. Other versions of numpy, scipy or zlib can give slightly different bytes. Every Han drawing is checked against the reader's own decoder in any case.
 - `ReadyData.h`, `IpaData.h` and `SymbolData.h` have tools of their own: `make_ready.py`, `make_ipa.py` and `make_symbols.py`.
+
+## Han and kana
+
+The 10,847 entries include 10,292 Han characters and 555 other entries,
+including kana, Bopomofo, Korean jamo and punctuation.
+The input covers the original set and the Han in GB2312, JIS X 0208 and Big5
+level 1. For a missing regional form, the compiler uses the lowest drawing
+number assigned to that character in `han.tsv`. The Japanese symbol bank still handles U+5861 and U+9830 in text lookup.
+
+Run `tools/build_data.py han` with the dependencies above. The checked-in
+`FreeInkHan.ttf` and `han.tsv` suffice. The compiler groups repeated contours,
+fits their positions and repairs ambiguous strokes. It first places components
+on an eight-unit grid. The second pass moves their edges in four-unit steps,
+weighing errors along exposed edges more heavily. Both passes check joins
+and gaps on a separate eight-unit grid. The final checks compare each drawing
+with its source across 17, 23, 29 and 47 px combined. The absolute difference
+in two-bit coverage sums to 11.92% of the source ink across all drawings.
+The limit per drawing across those four sizes is 19.9% for Han and 13.5% for signs.
+The compiler also compares regional forms separately at each size from 17
+to 47 px. If a visible difference disappears it fits both forms with their
+own contours. The generator checks every regional lookup and every gap in
+the directory against the source map.
+
+This is a lossy fit. Review both dense characters and regional forms after
+changing the source or the tolerances in `tools/han_components/run.h`.
+
+The decoder reads one group of up to 32 characters from flash. It expands
+one drawing into shared scratch, then uses the caller's band workspace.
+The firmware does no fitting and needs no card data. The current tables take
+390,201 bytes, including the index. The outline uses 1,164 bytes of static RAM.
+Serialize drawing calls that share it. Each decode is bounded to a single
+drawing and its referenced components in mapped flash.
 
 ## Licences
 

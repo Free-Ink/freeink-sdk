@@ -1,134 +1,25 @@
-"""Packs Chinese and Japanese drawings as stretched parts from one shared library.
+"""Compile SDK Han outlines into independent, randomly addressable regional drawings."""
 
-The library holds runs of one to eight strokes. They are averages, not copies of any one character. A drawing
-lists parts, each with a box and corrections, and strokes of its own. Nothing refers to another drawing, so
-the decoder never goes more than one level down. Every coordinate ends within the tolerance.
-"""
-from collections import Counter, defaultdict
 import heapq
-from multiprocessing import get_context
-import time
+import math
+import struct
+import subprocess
+from collections import Counter
+from pathlib import Path
 
-import numpy as np
-from scipy.spatial import cKDTree
+from common import ROOT, array, header
+from input_han import export
 
-from common import Source
-
-grid, longest, neighbors, most = 4, 8, 12, 7
-END, CLEAN, FIXED, BAR, GAP = range(5)  # Item symbols. Larger ones are 5 + the points of an own curve.
-
-
-def strokes(contours):
-    result = []
-    for c in contours:
-        if len(c) == 4 and all(p[2] for p in c) and len({p[0] for p in c}) == 2 == len({p[1] for p in c}):
-            xs, ys = [p[0] for p in c], [p[1] for p in c]
-            area = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(c, c[1:] + c[:1]))
-            result.append(("bar" if area < 0 else "gap", np.array([min(xs), max(xs)]), np.array([min(ys), max(ys)])))
-        else:
-            on = "".join(str(p[2]) for p in c)
-            k = min((i for i in range(len(c)) if c[i][2]), key=lambda i: on[i:] + on[:i])
-            c = c[k:] + c[:k]
-            result.append((on[k:] + on[:k], np.array([p[0] for p in c]), np.array([p[1] for p in c])))
-    return result
-
-
-def load():
-    drawings = Source("FreeInkHan").outlines
-    source = [strokes(d) for d in drawings]
-    places = defaultdict(list)
-    for g, s in enumerate(source):
-        for i in range(len(s)):
-            for n in range(1, min(longest, len(s) - i) + 1):
-                places[tuple(k for k, _, _ in s[i:i+n])].append((g, i))
-    keys = [k for k, v in places.items() if len(v) >= 3 and k not in (("bar",), ("gap",))]
-    return source, places, keys
-
-
-def size_class(v):
-    return int(abs(v)).bit_length()
-
-
-def number(v):
-    """Symbol for a signed number. size_class - 1 raw bits follow it."""
-    return size_class(v) * 2 + (v < 0)
-
-
-def span(k):
-    return 2 if k in ("bar", "gap") else len(k)
-
-
-def normal(a):
-    return (a - a.mean(1, keepdims=True)) / np.maximum(a.std(1, keepdims=True), 25)
-
-
-def place(shape, start, size):
-    """The decoder does exactly this: one division for each axis of a run, then a multiply for each point."""
-    low = shape.min(1, keepdims=True)
-    width = np.maximum(np.ptp(shape, axis=1), 1)
-    scale = ((size << 16) + width // 2) // width
-    return start[:, None] + (((shape - low) * scale[:, None] + 32768) >> 16)
-
-
-def fits(shape, target):
-    width = np.ptp(shape, axis=1)
-    a, b = shape - shape.mean(1, keepdims=True), target - target.mean(1, keepdims=True)
-    best = np.where(width == 0, 0, np.clip((a * b).sum(1) / np.maximum((a * a).sum(1), 1), .25, 4) * width)
-    for size in (width + np.round((best - width) / grid).astype(int) * grid, width):
-        size = np.maximum(size, 0)
-        rest = target - place(shape, np.zeros(len(shape), int), size)
-        start = np.round((rest.max(1) + rest.min(1)) / 2 / grid).astype(int) * grid
-        yield start, size, (size - width) // grid, place(shape, start, size)
-
-
-def setup(tolerance):
-    global data, T
-    T = tolerance
-    source, places, keys = load()
-    data = {}
-    for j, key in enumerate(keys):
-        spots, n = places[key], len(key)
-        data[j] = (key, np.array([np.concatenate([source[g][i+q][1] for q in range(n)]) for g, i in spots]),
-                   np.array([np.concatenate([source[g][i+q][2] for q in range(n)]) for g, i in spots]),
-                   np.array([(source[g][i-1][1].min(), source[g][i-1][2].min()) if i else (0, 0) for g, i in spots]))
-
-
-def assign(job):
-    """The two cheapest parts for every place where this run of strokes occurs."""
-    j, px, py, index, prices = job
-    key, tx, ty, before = data[j]
-    many = len(tx)
-    k = min(neighbors, len(px))
-    near = cKDTree(np.concatenate([normal(px), normal(py)], 1)).query(np.concatenate([normal(tx), normal(ty)], 1), k=k)[1].reshape(many, k)
-    ends = np.cumsum([0] + [span(s) for s in key])
-    top = lambda t, v: t[np.clip(v, -len(t) // 2 + 1, len(t) // 2 - 1)]
-    result = np.full((many, 2, 6), 1e9)
-    for c in range(k):
-        which = near[:, c]
-        sides = [list(fits(p[which], t)) for p, t in ((px, tx), (py, ty))]
-        for x in sides[0]:
-            fx = tx - x[3]
-            fx = np.where(np.abs(fx) <= T, 0, np.round(fx / (2 * T))).astype(int)
-            for y in sides[1]:
-                fy = ty - y[3]
-                fy = np.where(np.abs(fy) <= T, 0, np.round(fy / (2 * T))).astype(int)
-                cost = index[which] + top(prices["move x"], (x[0] - before[:, 0]) // grid) + top(prices["move y"], (y[0] - before[:, 1]) // grid) \
-                    + top(prices["grow x"], x[2]) + top(prices["grow y"], y[2])
-                price = prices["fix"][np.clip(fx, -most, most) + most, np.clip(fy, -most, most) + most]
-                dirty = (fx != 0) | (fy != 0)
-                hard = (np.maximum(np.abs(fx), np.abs(fy)) > most).any(1)
-                cost = cost + np.where(dirty.any(1), prices["fixed"] + (len(key) if len(key) > 1 else 0), prices["clean"]) + 1e8 * hard
-                for a, b in zip(ends, ends[1:]):
-                    cost = cost + np.where(dirty[:, a:b].any(1), price[:, a:b].sum(1), 0)
-                row = np.stack([cost, which, x[0], x[1], y[0], y[1]], 1)
-                same = result[:, 0, 1] == which
-                better = cost < result[:, 0, 0]
-                move = better & ~same
-                result[move, 1] = result[move, 0]
-                result[better, 0] = row[better]
-                second = ~better & ~same & (cost < result[:, 1, 0])
-                result[second, 1] = row[second]
-    return j, result
+COUNT, SIZE, LITERALS, LEAF, POSITION = range(5)
+MOVE = POSITION + 3 * 4
+GAP = MOVE + 2
+KNOT = GAP + 3
+DELTA = KNOT + 1
+FIELDS = range(DELTA + 1)
+FAST = 96
+KEY_COUNT = 21531
+BLOCK = 32
+ID = (1 << 18) - 1
 
 
 def huffman(counts, limit=14):
@@ -151,261 +42,432 @@ def huffman(counts, limit=14):
         counts = {s: n // 2 + 1 for s, n in counts.items()}
 
 
-class Stream:
-    """Collects (field, symbol) and raw bits, so that codes can be made before writing."""
-    def __init__(self):
-        self.items = []
-
-    def symbol(self, field, value):
-        self.items.append((field, int(value)))
-
-    def raw(self, value, bits):
-        if bits:
-            self.items.append((bits, int(value)))
-
-    def number(self, field, value):
-        value = int(value)
-        self.symbol(field, number(value))
-        self.raw(abs(value) & ((1 << max(0, size_class(value) - 1)) - 1), size_class(value) - 1 if value else 0)
-
-    def points(self, on, x, y):
-        """Deltas on the grid. The context is whether the last point was on the curve and how far it moved."""
-        near = 0
-        for a in range(len(x) - 1):
-            u, v = int(x[a+1] - x[a]) // grid, int(y[a+1] - y[a]) // grid
-            p, q = size_class(u), size_class(v)
-            assert p < 9 and q < 9, (u, v)
-            self.symbol(f"point {near}", p | q << 4 | (on[a+1] == "1") << 8 | (u < 0) << 9 | (v < 0) << 10)
-            self.raw(abs(u) & ((1 << max(0, p - 1)) - 1), max(0, p - 1))
-            self.raw(abs(v) & ((1 << max(0, q - 1)) - 1), max(0, q - 1))
-            near = 1 + (on[a+1] == "1") * 9 + min(p // 2, 2) * 3 + min(q // 2, 2)
-
-    def bar(self, x, y):
-        w, h = int(x[1] - x[0]) // grid, int(y[1] - y[0]) // grid
-        self.raw(w > h, 1)
-        self.number("bar length", max(w, h))
-        self.symbol("bar width", min(w, h))
-
-
-def snap(a):
-    return np.round(np.asarray(a) / grid).astype(int) * grid
-
-
-def write_part(key, x, y):
-    s, px, py, at = Stream(), 0, 0, 0
-    for q, k in enumerate(key):
-        a, at = at, at + span(k)
-        s.symbol("stroke", 0 if k == "bar" else 1 if k == "gap" else 1 + len(k))
-        if q:
-            s.number("step x", (x[a] - px) // grid)
-            s.number("step y", (y[a] - py) // grid)
-        px, py = x[a], y[a]
-        s.bar(x[a:at], y[a:at]) if k in ("bar", "gap") else s.points(k, x[a:at], y[a:at])
-    return s
-
-
-def index_symbol(r):
-    return size_class(r + 1)
-
-
-def pack(tolerance=5, passes=16, drop=.3):
-    """The packed streams and tables, and the expected points of every drawing for the decoder check."""
-    began, rng = time.time(), np.random.default_rng(4)
-    source, places, keys = load()
-    setup(tolerance)
-    ordinal = {k: j for j, k in enumerate(keys)}
-    spot = [{p: q for q, p in enumerate(places[k])} for k in keys]
-    guess = np.concatenate([[2.], 3 + 2 * np.log2(np.arange(1, 256)), 3 + 2 * np.log2(np.arange(256, 0, -1))])
-    f = np.abs(np.arange(-most, most + 1))
-    prices = {**{k: guess for k in ("move x", "move y", "grow x", "grow y")}, "fixed": 1.5, "clean": 1.5,
-              "fix": 1 + 2.5 * (f[:, None] > 0) + 2.5 * (f[None] > 0) + f[:, None] + f[None], "bar": 34., "curve": 26., "point": 10.}
-    # Begin with a sample of what occurs.
-    parts = {}
-    for j, k in enumerate(keys):
-        x, y = data[j][1:3]
-        pick = rng.permutation(len(x))[:max(1, min(1500, len(x) // (4 if len(k) == 1 else 5)))]
-        parts[j] = [snap(x[pick]), snap(y[pick]), np.full(len(pick), 12.)]
-    with get_context("spawn").Pool(8, setup, (tolerance,)) as pool:
-        for turn in range(passes):
-            last = turn == passes - 1
-            jobs = [(j, *parts[j], prices) for j in parts]
-            jobs.sort(key=lambda q: -len(data[q[0]][1]) * len(q[1][0]))
-            options = dict(pool.imap_unordered(assign, jobs, chunksize=4))
-            plans, users, bits = [], defaultdict(list), 0
-            for g, s in enumerate(source):
-                n = len(s)
-                own = [prices["bar"] if k in ("bar", "gap") else prices["curve"] + prices["point"] * (len(k) - 1) for k, _, _ in s]
-                best, how = [0.] + [1e9] * n, [None] * (n + 1)
-                for i in range(n):
-                    if best[i] + own[i] < best[i+1]:
-                        best[i+1], how[i+1] = best[i] + own[i], (i, None)
-                    for m in range(1, min(longest, n - i) + 1):
-                        j = ordinal.get(tuple(k for k, _, _ in s[i:i+m]))
-                        if j in options:
-                            o = options[j][spot[j][g, i]]
-                            if best[i] + o[0, 0] < best[i+m]:
-                                best[i+m], how[i+m] = best[i] + o[0, 0], (i, (j, o, min(o[1, 0], sum(own[i:i+m]))))
-                items, i = [], n
-                while i:
-                    i, o = how[i]
-                    items.append((i, o))
-                    if o:
-                        users[o[0], int(o[1][0, 1])].append((g, i, o[1][0], o[2]))
-                plans.append(items[::-1])
-                bits += best[n]
-            library = {q: write_part(keys[q[0]], parts[q[0]][0][q[1]], parts[q[0]][1][q[1]]) for q in users}
-            if last:
-                break
-            coder = encode(source, plans, parts, keys, users, library, tolerance)
-            shelf = sum(coder["cost"](s) + 24 for s in library.values())
-            print(f"  pass {turn+1} of {passes}: {len(users)} parts {shelf/8000:.1f} KB, drawings {coder['drawings']/8000:.1f} KB, {time.time()-began:.0f} s", flush=True)
-            prices = coder["prices"]
-            # Move each part to the middle of its users. Drop parts that cost more than they save.
-            fresh = defaultdict(lambda: [[], [], []])
-            for (j, p), uses in users.items():
-                worth = sum(min(second - o[0], 400) for _, _, o, second in uses)
-                price = coder["cost"](library[j, p]) + 24
-                # Dropping one part makes its neighbors more useful, so only some go in each pass.
-                if len(uses) < 2 and turn > 1 or worth < price * min(1, .2 + turn / (passes - 4)) and rng.random() < drop:
-                    continue
-                old = parts[j][0][p], parts[j][1][p]
-                rows = [spot[j][g, i] for g, i, _, _ in uses]
-                for axis in (0, 1):
-                    shape, target = old[axis], data[j][1 + axis][rows].astype(float)
-                    start, size = np.array([o[2 + 2*axis] for _, _, o, _ in uses]), np.array([o[3 + 2*axis] for _, _, o, _ in uses])
-                    width = max(1, np.ptp(shape))
-                    good = size > width / 4
-                    if good.any() and np.ptp(shape):
-                        back = shape.min() + (target[good] - start[good, None]) * width / size[good, None]
-                        # The middle of the range needs the fewest corrections when there are few users.
-                        middle = np.median(back, 0) if good.sum() > 4 else (back.min(0) + back.max(0)) / 2
-                        shape = snap(middle)
-                        for a, b in zip(np.cumsum([0] + [span(k) for k in keys[j]]), np.cumsum([span(k) for k in keys[j]])):
-                            if b - a == 2 and keys[j][0] in ("bar", "gap") and shape[b-1] <= shape[a]:
-                                shape[b-1] = shape[a] + grid
-                    fresh[j][axis].append(shape)
-                fresh[j][2].append(coder["index"][j, p])
-            parts = {j: [np.array(a), np.array(b), np.array(c)] for j, (a, b, c) in fresh.items()}
-    # Parts used once go back into their drawing.
-    for g, items in enumerate(plans):
-        plans[g] = [q for i, o in items for q in ([(i, o)] if o and len(users[o[0], int(o[1][0, 1])]) > 1 else
-                                                 [(i + e, None) for e in range(len(keys[o[0]]) if o else 1)])]
-    users = {q: u for q, u in users.items() if len(u) > 1}
-    final = encode(source, plans, parts, keys, users, {q: library[q] for q in users}, tolerance)
-    return finish(final, source, tolerance)
-
-
-def encode(source, plans, parts, keys, users, library, tolerance):
-    order = sorted(users, key=lambda q: (-len(users[q]), q))
-    rank = {q: r for r, q in enumerate(order)}
-    streams, built = [], []
-    for g, items in enumerate(plans):
-        s, px, py, points = Stream(), 0, 0, []
-        for i, o in items:
-            if o is None:
-                k, x, y = source[g][i]
-                x, y = snap(x), snap(y)
-                s.symbol("item", BAR if k == "bar" else GAP if k == "gap" else 5 + len(k))
-                s.number("move x", (x[0] - px) // grid)
-                s.number("move y", (y[0] - py) // grid)
-                s.bar(x, y) if k in ("bar", "gap") else s.points(k, x, y)
-                px, py = x[0], y[0]
-                points.append((k, x, y))
-                continue
-            j, rows, _ = o
-            _, p, sx, w, sy, h = (int(v) for v in rows[0])
-            key, shape = keys[j], (parts[j][0][p], parts[j][1][p])
-            drawn, fix = [], []
-            for axis, (start, size) in enumerate(((sx, w), (sy, h))):
-                at = place(shape[axis][None], np.array([start]), np.array([size]))[0]
-                away = np.concatenate([source[g][i+q][1 + axis] for q in range(len(key))]) - at
-                c = np.where(np.abs(away) <= tolerance, 0, np.round(away / (2 * tolerance))).astype(int)
-                drawn.append(at + 2 * tolerance * c)
-                fix.append(c)
-            dirty = bool(fix[0].any() or fix[1].any())
-            s.symbol("item", FIXED if dirty else CLEAN)
-            r = rank[j, p]
-            s.symbol("part", index_symbol(r))
-            s.raw(r + 1 - (1 << (size_class(r + 1) - 1)), size_class(r + 1) - 1)
-            s.number("move x", (sx - px) // grid)
-            s.number("move y", (sy - py) // grid)
-            s.number("grow x", (w - np.ptp(shape[0])) // grid)
-            s.number("grow y", (h - np.ptp(shape[1])) // grid)
-            px, py, b = sx, sy, 0
-            for k in key:
-                a, b = b, b + span(k)
-                any_fix = bool(fix[0][a:b].any() or fix[1][a:b].any())
-                if dirty and len(key) > 1:
-                    s.raw(any_fix, 1)
-                if any_fix:
-                    for u, v in zip(fix[0][a:b], fix[1][a:b]):
-                        s.symbol("fix", (u + most) * 16 + v + most)
-                points.append((k, drawn[0][a:b], drawn[1][a:b]))
-        s.symbol("item", END)
-        streams.append(s)
-        built.append(points)
-    shelf = [library[q] for q in order]
-    counts = defaultdict(Counter)
-    for s in streams + shelf:
-        for f, v in s.items:
-            if isinstance(f, str):
-                counts[f][v] += 1
-    lengths = {f: huffman(c) for f, c in counts.items()}
-    cost = lambda s: sum(lengths[f][v] if isinstance(f, str) else f for f, v in s.items)
-    spent = Counter()
-    for s in streams:
-        name = None
-        for f, v in s.items:
-            name = f if isinstance(f, str) else name
-            spent[name] += lengths[f][v] if isinstance(f, str) else f
-    def table(field):
-        known, rare = lengths[field], max(lengths[field].values()) + 2
-        values = [v if v < 256 else v - 511 for v in range(511)]
-        return np.array([known.get(number(v), rare) + max(0, size_class(v) - 1) for v in values], float)
-    fix = np.array([[lengths["fix"].get((u + most) * 16 + v + most, 16) for v in range(-most, most+1)] for u in range(-most, most+1)], float)
-    total = [0, 0]
-    for s in streams + shelf:
-        inside = False
-        for f, v in s.items:
-            inside = f.startswith("point") if isinstance(f, str) else inside
-            if inside:
-                total[0] += lengths[f][v] if isinstance(f, str) else f
-                total[1] += isinstance(f, str)
-    place_cost = (spent["move x"] + spent["move y"]) / sum(counts["move x"].values())
-    index = {q: lengths["part"][index_symbol(r)] + size_class(r + 1) - 1. for q, r in rank.items()}
-    return dict(prices={**{f: table(f) for f in ("move x", "move y", "grow x", "grow y")}, "fix": fix, "fixed": lengths["item"].get(FIXED, 9),
-                        "clean": lengths["item"].get(CLEAN, 9), "bar": place_cost + 14, "curve": place_cost + 6, "point": total[0] / max(1, total[1])},
-                cost=cost, index=index, drawings=sum(map(cost, streams)), streams=streams, shelf=shelf, lengths=lengths, built=built,
-                order=order, keys=keys, spent=spent)
-
-
-def finish(final, source, tolerance):
-    lengths = final["lengths"]
-    codes = {}
-    for f, table in lengths.items():
-        code, last = 0, 0
-        for v, n in sorted(table.items(), key=lambda q: (q[1], q[0])):
+def code_tables(lengths, fields):
+    """Canonical codes. A 64-entry table finishes codes of up to six bits. The rest scan lengths 7 to 14."""
+    prefix, limits, offsets, symbols = [], [], [], []
+    for field in fields:
+        table = sorted(lengths.get(field, []), key=lambda q: (q[1], q[0]))
+        code, last, first = 0, 0, {}
+        quick, ends = [0] * 64, {}
+        for value, n in table:
             code <<= n - last
             last = n
-            codes[f, v] = code, n
+            if n <= 6:
+                for q in range(1 << (6 - n)):
+                    quick[(code << (6 - n)) + q] = value << 4 | n
+            first.setdefault(n, (len(symbols), code))
+            if n > 6:
+                symbols.append(value)
             code += 1
+            ends[n] = code << (14 - n)
+        prefix += quick
+        end = 0
+        for n in range(1, 15):
+            end = ends.get(n, end)
+            if n >= 7:
+                limits.append(end)
+                offsets.append((first[n][0] - first[n][1]) & 65535 if n in first else 0)
+    return {"prefix": prefix, "limits": limits, "offsets": offsets, "symbols": symbols}
 
-    def join(streams):
-        bits, starts, at = [], [], 0
-        for s in streams:
-            starts.append(at)
-            for f, v in s.items:
-                code, n = codes[f, v] if isinstance(f, str) else (v, f)
-                bits.append(format(code, f"0{n}b"))
-                at += n
-        text = "".join(bits)
-        assert len(text) == at
-        text += "0" * (-len(text) % 8)
-        return int(text, 2).to_bytes(len(text) // 8, "big"), starts
-    shelf, part_at = join(final["shelf"])
-    body, drawing_at = join(final["streams"])
-    worst = max(max(np.abs(a[1] - b[1]).max(), np.abs(a[2] - b[2]).max()) for s, d in zip(source, final["built"]) for a, b in zip(s, d))
-    assert worst <= tolerance, worst
-    runs = [len(final["keys"][j]) for j, _ in final["order"]]
-    return dict(built=final["built"], lengths=lengths, shelf=shelf, part_at=part_at, runs=runs, body=body,
-                drawing_at=drawing_at, tolerance=tolerance)
+
+def read(path):
+    data = path.read_bytes()
+    off = 0
+
+    def series(k):
+        nonlocal off
+        val = struct.unpack_from(k, data, off)
+        off += struct.calcsize(k)
+        return val
+
+    def n():
+        return series("<i")[0]
+
+    grid = n()
+    shapes = [tuple(series("<BBB") for _ in range(n())) for _ in range(n())]
+    parts = [tuple(series("<5i") for _ in range(n())) for _ in range(n())]
+    glyphs = [series(f"<{n()}i") for _ in range(n())]
+    assert off == len(data)
+    return grid, shapes, parts, glyphs
+
+
+def ranked(counter):
+    return sorted(counter, key=lambda x: (-counter[x], x))
+
+
+def by_rank(field, offset, rank):
+    k = (rank + 1).bit_length() - 1
+    assert k <= 15
+    yield field, offset + k
+    if k:
+        yield -k, rank + 1 - (1 << k)
+
+
+def literal(field, term, ranks):
+    tag, x, y, w, h = term
+    if tag < 4:
+        yield field, tag
+    else:
+        yield from by_rank(field, 4, ranks[tag])
+    assert min(x, y + 64, w, h) >= 0 and min(w, h) > 0
+    for j, v in enumerate((x, y + 64, w, h)):
+        # Descenders and high marks together span slightly more than 256 grid steps.
+        field = POSITION + min(2, tag) * 4 + j
+        if j == 1 and v >= 255:
+            if v > 286:
+                raise ValueError("Vertical position outside the contour grid")
+            yield field, 255
+            yield -5, v - 255
+        else:
+            yield field, v
+
+
+def part(items, ranks):
+    yield SIZE, len(items)
+    for term in items:
+        yield from literal(LEAF, term, ranks)
+
+
+def displacement(code):
+    return ((code >> 18) + 64) % 128 - 64, ((code >> 25) + 64) % 128 - 64
+
+
+def recenter(parts, glyphs):
+    """Choose each definition's origin to favor short or implicit moves.
+
+    Compensate by the opposite shift at every use, preserving exact coordinates.
+    """
+    sites = [Counter() for _ in parts]
+    for row in glyphs:
+        for code in row:
+            sites[code & ID][displacement(code)] += 1
+    offsets = []
+    for i, freq in enumerate(sites):
+
+        def cost(move, i=i, freq=freq):
+            x, y = move
+            if min(t[1] + x for t in parts[i]) < 0:
+                return math.inf
+            total = 0
+            for (u, v), n in freq.items():
+                a, b = abs(u - x), abs(v - y)
+                if max(a, b) > 63:
+                    return math.inf
+                if a or b:
+                    total += n * (
+                        2
+                        + (2 + math.log2(a) if a else 0)
+                        + (2 + math.log2(b) if b else 0)
+                    )
+            return total
+
+        x, y = min([(0, 0), *freq], key=cost)
+        offsets.append((x, y))
+        parts[i] = tuple((t, u + x, v + y, w, h) for t, u, v, w, h in parts[i])
+
+    def adjust(code):
+        i = code & ID
+        u, v = displacement(code)
+        x, y = offsets[i]
+        return i | (((u - x) & 127) << 18) | (((v - y) & 127) << 25)
+
+    return [tuple(map(adjust, row)) for row in glyphs]
+
+
+def sorted_items(items, references):
+    # Stroke order has no effect on the nonzero winding fill. Store references
+    # in increasing order, then the contours used only by this drawing.
+    ids = sorted((references[v & ID], v) for v in items if (v & ID) in references)
+    single = [v for v in items if (v & ID) not in references]
+    return ids, single
+
+
+def glyph(row, parts, ranks, mode=0, back=0):
+    ids, single = row
+    assert len(ids) < 64 and len(single) < 64
+    yield COUNT, mode + len(ids)
+    if mode == 64:
+        assert 0 < back < 160
+        yield -5, min(31, back - 1)
+        if back > 31:
+            yield -7, back - 32
+    yield LITERALS, len(single)
+    previous = 0
+    for i, (rank, v) in enumerate(ids):
+        field = GAP + min(2, len(ids) - 1 - i)
+        dx, dy = displacement(v)
+        yield from by_rank(field, 16 * bool(dx) + 32 * bool(dy), rank - previous)
+        if dx:
+            yield MOVE, dx & 127
+        if dy:
+            yield MOVE + 1, dy & 127
+        previous = rank
+    for v in single:
+        (term,) = parts[v & ID]
+        tag, x, y, w, h = term
+        dx, dy = displacement(v)
+        yield from literal(LEAF, (tag, x + dx, y + dy, w, h), ranks)
+
+
+def coding(streams):
+    freq = [Counter() for _ in FIELDS]
+    for stream in streams:
+        for f, v in stream:
+            if f >= 0:
+                freq[f][v] += 1
+    lengths = {i: list(huffman(freq[i] or {0: 1}).items()) for i in FIELDS}
+    codes = {}
+    for f, table in lengths.items():
+        value, prev = 0, 0
+        for symbol, bits in sorted(table, key=lambda v: (v[1], v[0])):
+            value <<= bits - prev
+            codes[f, symbol] = f"{value:0{bits}b}"
+            prev = bits
+            value += 1
+    return codes, code_tables(lengths, FIELDS)
+
+
+def bits(items, code):
+    return "".join(code[f, v] if f >= 0 else f"{v:0{-f}b}" for f, v in items)
+
+
+def binary(s):
+    s += "0" * (-len(s) % 8)
+    return int(s, 2).to_bytes(len(s) // 8, "big")
+
+
+def dictionary(entries, refs, codes):
+    """Ranks in one length class cost the same. Sort them by bit length inside
+    the class. Then eight adjacent records can share a stride and an offset."""
+    data = {i: bits(entries[i], codes) for i in refs}
+    order = []
+    while len(order) < len(refs):
+        group = refs[len(order) : 2 * len(order) + 1]
+        order.extend(sorted(group, key=lambda i: len(data[i])))
+    chunks, spans, pos = [], [], 0
+    for a in range(0, len(order), 8):
+        group = [data[i] for i in order[a : a + 8]]
+        stride = max(map(len, group))
+        assert stride < 2048 and pos < (1 << 21)
+        spans.append(pos | stride << 21)
+        chunks.extend(s.ljust(stride, "0") for s in group)
+        pos += len(group) * stride
+    return order, (binary("".join(chunks)) if chunks else bytes(1)), spans or [0]
+
+
+def curve(points):
+    x = y = 0
+    for u, v, on in points:
+        yield KNOT, (u != x) + 2 * (v != y) + 4 * on
+        if u != x:
+            yield DELTA, (u - x) & 255
+        if v != y:
+            yield DELTA, (v - y) & 255
+        x, y = u, v
+
+
+def shape_bank(shapes, order, codes):
+    # Keep frequent templates in direct form. Curves in the tail have
+    # smaller coordinate changes than their absolute values.
+    data, offsets = bytearray(), []
+    for rank, idx in enumerate(order):
+        item = shapes[idx]
+        assert 3 <= len(item) <= 254 and item[0][2]
+        offsets.append(len(data))
+        data.append(len(item))
+        if rank >= FAST:
+            data.extend(binary(bits(curve(item), codes)))
+        else:
+            for i in range(0, len(item), 8):
+                data.append(sum(q[2] << j for j, q in enumerate(item[i : i + 8])))
+            data.extend(v for x, y, _ in item for v in (x, y))
+    return data, offsets
+
+
+def outline(term, grid, shapes, shift):
+    k, x, y, w, h = term
+    x += ((shift >> 18) + 64) % 128 - 64
+    y += ((shift >> 25) + 64) % 128 - 64
+    x, y = x * grid, y * grid
+    w, h = w * grid, h * grid
+    if k == 0:
+        y -= h // 2
+    if k == 1:
+        x -= w // 2
+    if k < 4:
+        return int(k == 3), ((x, y, 1), (x + w, y + h, 1))
+    points = [
+        (x + ((w * 257 * u + 32768) >> 16), y + ((h * 257 * v + 32768) >> 16), on)
+        for u, v, on in shapes[k]
+    ]
+    return len(points) + 1, points
+
+
+def pack(records, routes):
+    """32 consecutive keys share an offset, a presence mask and a length table."""
+    pages, data, addresses = bytearray(), bytearray(), {}
+    for base in range(0, KEY_COUNT, BLOCK):
+        pages.extend(len(data).to_bytes(3, "little"))
+        mask = bits = table = 0
+        local = []
+        body = bytearray()
+        for key in range(base, base + BLOCK):
+            if key not in routes:
+                continue
+            mask |= 1 << (key - base)
+            row = routes[key]
+            order = list(dict.fromkeys(row))
+            variant = (
+                (row[1] != row[0]) + 2 * (row[2] != row[0]) if len(order) == 2 else 0
+            )
+            for i, g in enumerate(order):
+                value = records[key, g]
+                length = len(value)
+                assert 0 < length <= 255
+                mode = (len(order) > 1, variant, 0)[i]
+                table |= (mode * 32 + (length if length < 32 else 0)) << bits
+                bits += (6, 7, 5)[i]
+                if length >= 32:
+                    table |= length << bits
+                    bits += 8
+                local.append((key, g, len(body)))
+                body.extend(value)
+        n = (bits + 7) // 8
+        data.extend(struct.pack("<IB", mask, n))
+        data.extend(table.to_bytes(n, "little"))
+        for key, g, at in local:
+            addresses[key, g] = len(data) + at
+        data.extend(body)
+    data.extend(bytes(4))
+    return pages, data, addresses
+
+
+def expected(drawings, routes, mapping):
+    address = {i: addr for (_, i), addr in mapping.items()}
+    data = bytearray(struct.pack("<I", len(drawings)))
+    for i, drawing in enumerate(drawings):
+        data.extend(struct.pack("<IB", address[i], len(drawing)))
+        for kind, points in drawing:
+            data.append(kind)
+            for p in points:
+                data.extend(struct.pack("<hhB", *p))
+    # Compare every lookup to the input routes, including holes and fallback forms.
+    for key in range(KEY_COUNT):
+        if key not in routes:
+            data.extend(b"\xff" * 12)
+            continue
+        for drawing in routes[key]:
+            data.extend(struct.pack("<I", mapping[key, drawing]))
+    return data
+
+
+def encode(model, routes):
+    grid, shapes, parts, glyphs = read(model)
+    links = list(struct.iter_unpack("<ii", Path(str(model) + ".link").read_bytes()))
+    owners = {}
+    for key, row in sorted(routes.items()):
+        for g in row:
+            _, b = links[g]
+            if b >= 0:
+                owners.setdefault((key, b), g)
+
+    def stream(key, g, offset=1):
+        a, b = links[g]
+        if b < 0:
+            yield from glyph(rows[a], parts, ranks)
+        elif g == owners[key, b]:
+            yield from glyph(rows[b], parts, ranks, 128)
+            yield from glyph(rows[a], parts, ranks)
+        else:
+            yield from glyph(rows[a], parts, ranks, 64, offset)
+
+    glyphs = recenter(parts, glyphs)
+    uses = Counter(v & ID for row in glyphs for v in row)
+    refs = [i for i in ranked(uses) if uses[i] > 1 + (len(parts[i]) == 1)]
+    order = ranked(Counter(term[0] for p in parts for term in p if term[0] >= 4))
+    ranks = {k: i for i, k in enumerate(order)}
+    cold = [list(curve(shapes[i])) for i in order[FAST:]]
+    entries = {i: list(part(parts[i], ranks)) for i in refs}
+    # Only the gap fields change after dictionary entries are ordered by size.
+    keys = [(key, g) for key, row in sorted(routes.items()) for g in dict.fromkeys(row)]
+    for phase in range(2):
+        refids = {v: i for i, v in enumerate(refs)}
+        rows = [sorted_items(row, refids) for row in glyphs]
+        streams = [list(stream(key, g)) for key, g in keys]
+        codes, tables = coding([*entries.values(), *streams, *cold])
+        if not phase:
+            refs, bank, spans = dictionary(entries, refs, codes)
+    records = {}
+    for key, row in sorted(routes.items()):
+        offsets = {}
+        start = 0
+        for g in dict.fromkeys(row):
+            b = links[g][1]
+            if b >= 0:
+                offsets.setdefault(b, start)
+            records[key, g] = binary(
+                bits(stream(key, g, start - offsets.get(b, 0)), codes)
+            )
+            start += len(records[key, g])
+    pages, payload, mapping = pack(records, routes)
+    data, offsets = shape_bank(shapes, order, codes)
+    drawings = []
+    for ids, single in rows:
+        items = [v for _, v in ids] + single
+        drawings.append(
+            [outline(term, grid, shapes, v) for v in items for term in parts[v & ID]]
+        )
+    drawings = [(drawings[b] if b >= 0 else []) + drawings[a] for a, b in links]
+    points = max(sum(len(p) for k, p in d) for d in drawings)
+    strokes = max(map(len, drawings))
+    arrays = {f: ("uint16_t", v) for f, v in tables.items()}
+    if max(tables["symbols"]) > 255:
+        raise ValueError("Huffman symbol exceeds eight bits")
+    arrays["symbols"] = ("uint8_t", tables["symbols"])
+    arrays.update(
+        pages=("uint8_t", pages),
+        payload=("uint8_t", payload),
+        components=("uint8_t", bank),
+        spans=("uint32_t", spans),
+        shapes=("uint8_t", data),
+        shapeOffsets=("uint16_t" if len(data) < 65536 else "uint32_t", offsets),
+    )
+    body = "".join(array(kind, name, values) for name, (kind, values) in arrays.items())
+    body += f"""inline constexpr unsigned maxPoints={points}, maxStrokes={strokes}, symbolCount={len(tables["symbols"])};
+inline constexpr unsigned componentCount={len(refs)}, shapeCount={len(order)}, directShapes={FAST};
+inline constexpr int grid={grid};
+"""
+    sizes = {
+        name: len(a) * {"uint8_t": 1, "uint16_t": 2, "uint32_t": 4}[t]
+        for name, (t, a) in arrays.items()
+    }
+    sizes["drawings"] = sum(map(len, records.values()))
+    sizes["directory"] = sizes.pop("pages") + sizes.pop("payload") - sizes["drawings"]
+    sizes["total"] = sum(sizes.values())
+    ref = expected(drawings, routes, mapping)
+    return header("HanData.h", body, space="han"), ref, mapping, sizes
+
+
+def compile_model(folder):
+    tools = Path(__file__).resolve().parent
+    source, model, compiler = (
+        folder / name for name in ("source.bin", "model", "compiler")
+    )
+    routes = export(source)
+    subprocess.run(
+        [
+            "c++",
+            "-std=c++20",
+            "-pthread",
+            "-O3",
+            "-ffp-contract=off",
+            f"-I{ROOT / 'include'}",
+            f"-I{ROOT.parent / 'FreeInkType/include'}",
+            str(tools / "han_components" / "compile.cpp"),
+            "-o",
+            str(compiler),
+        ],
+        check=True,
+    )
+    subprocess.run([compiler, source, model], check=True)
+    return model, routes

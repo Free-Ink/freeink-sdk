@@ -596,9 +596,18 @@ inline bool keyboardSingleCharacter(const char* label) {
   return label[i] == '\0';
 }
 
-template <size_t MaxInteractions, bool BlackFlash = false>
+// Supply a callable as the fifth argument to use display-specific masks for
+// both the resting key and its flash. The default needs no per-key storage.
+struct DefaultKeyboardIcon {
+  BitmapRef operator()(KeyKind kind) const {
+    if (kind == KeyKind::Delete) return lucideDeleteIcon28();
+    return kind == KeyKind::Lang ? lucideGlobeIcon24() : lucideArrowBigUpIcon24();
+  }
+};
+
+template <size_t MaxInteractions, bool BlackFlash = false, typename IconForKey = DefaultKeyboardIcon>
 void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& props,
-              std::integral_constant<bool, BlackFlash> = {}) {
+              std::integral_constant<bool, BlackFlash> = {}, IconForKey iconForKey = {}) {
   if (!props.layout || !props.layout->rows || props.layout->rowCount == 0) return;
   StyleSet styles = props.keyStyles.unset() ? defaultKeyStyles() : props.keyStyles;
   if (props.keyRadius > 0) setStyleRadius(styles, props.keyRadius);
@@ -723,9 +732,7 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
     // Shift keys keep their explicit "#+=" / "123" labels. Hoisted above the
     // flash block so a BlackFill flash can draw the same glyph inverted.
     const bool iconShift = key.kind == KeyKind::Shift && !key.label && !props.shiftLabel;
-    const BitmapRef kindIcon = key.kind == KeyKind::Delete
-                                   ? lucideDeleteIcon28()
-                                   : (key.kind == KeyKind::Lang ? lucideGlobeIcon24() : lucideArrowBigUpIcon24());
+    const bool iconKey = key.kind == KeyKind::Delete || key.kind == KeyKind::Lang || iconShift;
     // BlackFill flash: the key draws at rest with a solid black square inset
     // past the border and the corner anti-aliasing on top, and its content
     // (label or icon) drawn white over the square. The focused style must not
@@ -740,7 +747,7 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
       // its core pixels stay pure black/white, so the flash cycle keeps that
       // property. Alt-hint keys lose their tiny corner hint for the flash.
       flashLabel = bp.label && bp.label[0] ? bp.label : (hasAltHint || wideCharacter ? label : nullptr);
-      if (key.kind == KeyKind::Delete || key.kind == KeyKind::Lang || iconShift) flashIcon = kindIcon;
+      if (iconKey) flashIcon = iconForKey(key.kind);
       bp.label = nullptr;
       bp.icon = {};
       bp.iconAsset = {};
@@ -792,7 +799,8 @@ void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& pro
       return;
     }
 
-    if (key.kind == KeyKind::Delete || key.kind == KeyKind::Lang || iconShift) {
+    if (iconKey) {
+      const BitmapRef kindIcon = iconForKey(key.kind);
       const Paint ink = styles.resolve(frame.stateFor(action, key.value, state)).foreground;
       const int16_t maxSize = keyRect.height < keyRect.width ? keyRect.height : keyRect.width;
       const int16_t nativeSize = static_cast<int16_t>(kindIcon.width < kindIcon.height ? kindIcon.width : kindIcon.height);

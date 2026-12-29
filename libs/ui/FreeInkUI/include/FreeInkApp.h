@@ -509,9 +509,10 @@ public:
 
   // Rows default to the theme's row cadence; pass a height for larger rows
   // (a roomy settings list) — the gap grows with the row.
+  template <int ChevronScalePercent = 100>
   void settingRow(const SettingRowProps &props, int16_t height = 0,
                   LayoutAnchor anchor = LayoutAnchor::Top) {
-    ui::settingRow(frame_, takeRow(anchor, height), props);
+    ui::settingRow<MaxInteractions, ChevronScalePercent>(frame_, takeRow(anchor, height), props);
   }
 
   void toggleRow(const ToggleRowProps &props, int16_t height = 0,

@@ -29,7 +29,7 @@ struct SettingRowProps {
   bool drawChevron = false;
 };
 
-template <size_t MaxInteractions>
+template <size_t MaxInteractions, int ChevronScalePercent = 100>
 void settingRow(Frame<MaxInteractions>& frame, Rect rect, const SettingRowProps& props) {
   State state = props.enabled ? props.state : static_cast<State>(props.state | StateDisabled);
   if (props.action != NO_ACTION && props.enabled) {
@@ -77,13 +77,17 @@ void settingRow(Frame<MaxInteractions>& frame, Rect rect, const SettingRowProps&
 
   int16_t availW = band.width;   // label width; shrinks as accessories claim the right edge
   if (props.drawChevron) {
+    // Keep the trailing reserve and stroke proportional to the glyph.
+    constexpr int16_t arm = (5 * ChevronScalePercent + 50) / 100;
+    constexpr int16_t stroke = (2 * ChevronScalePercent + 50) / 100;
+    constexpr int16_t reserve = (16 * ChevronScalePercent + 50) / 100;
     const int16_t cy = static_cast<int16_t>(band.y + band.height / 2);
-    const int16_t x = static_cast<int16_t>(content.right() - 10);
-    frame.target().line(Point{x, static_cast<int16_t>(cy - 5)}, Point{static_cast<int16_t>(x + 5), cy}, 2,
+    const int16_t x = static_cast<int16_t>(content.right() - 2 * arm);
+    frame.target().line(Point{x, static_cast<int16_t>(cy - arm)}, Point{static_cast<int16_t>(x + arm), cy}, stroke,
                         style.foreground);
-    frame.target().line(Point{static_cast<int16_t>(x + 5), cy}, Point{x, static_cast<int16_t>(cy + 5)}, 2,
+    frame.target().line(Point{static_cast<int16_t>(x + arm), cy}, Point{x, static_cast<int16_t>(cy + arm)}, stroke,
                         style.foreground);
-    availW = static_cast<int16_t>(availW - 16);
+    availW = static_cast<int16_t>(availW - reserve);
   }
 
   if (props.value) {

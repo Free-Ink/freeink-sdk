@@ -3909,6 +3909,31 @@ void testDefaultStyles() {
   }
 }
 
+void testScaledSettingChevron() {
+  FakeDrawTarget draw;
+  DeviceContext device = makeDevice();
+  InputSnapshot input;
+  InteractionBuffer<4> interactions;
+  Frame<4> frame(draw, device, input, interactions);
+  SettingRowProps row;
+  row.drawChevron = true;
+  row.label = "Font";
+  settingRow<4, 150>(frame, Rect{0, 0, 240, 60}, row);
+  int lines = 0;
+  bool labelFits = false;
+  for (size_t i = 0; i < draw.opCount; ++i) {
+    const auto& op = draw.ops[i];
+    if (op.kind == FakeDrawTarget::Op::Line) {
+      ++lines;
+      CHECK_EQ(op.rect.height, 8);
+      CHECK_EQ(op.radius, 3);
+    }
+    if (op.kind == FakeDrawTarget::Op::Text) labelFits = op.rect.right() == 240 - row.sidePadding - 24;
+  }
+  CHECK_EQ(lines, 2);
+  CHECK(labelFits);
+}
+
 void testEReaderSettingsComponents() {
   FakeDrawTarget draw;
   DeviceContext device = makeDevice();
@@ -4228,6 +4253,26 @@ void testKeyboardBlackKeyFlash() {
   }
   CHECK(deleteGlyphOverSquare);
   CHECK_EQ(blackSquares, 1u);
+
+  // A custom Delete mask replaces the default 28px glyph in both states.
+  const auto icons = [](KeyKind kind) {
+    return kind == KeyKind::Delete ? lucideArrowBigUpIcon32() : DefaultKeyboardIcon{}(kind);
+  };
+  for (bool flash : {true, false}) {
+    if (!flash) interactions.clearFlash();
+    draw.opCount = 0;
+    interactions.clear();
+    keyboard(frame, Rect{0, 0, 720, 400}, props, std::true_type{}, icons);
+    bool found = false;
+    for (size_t i = 0; i < draw.opCount; ++i) {
+      const auto& op = draw.ops[i];
+      if (op.kind == FakeDrawTarget::Op::Bitmap && op.rect.width == 32 && op.rect.height == 32) {
+        CHECK_EQ(op.color, flash ? Color::White : Color::Black);
+        found = true;
+      }
+    }
+    CHECK(found);
+  }
 }
 
 void testLocalizedKeyboardLayout() {
@@ -6846,6 +6891,7 @@ int main() {
   testInvertedDrawTarget();
   testStyleSetUnset();
   testDefaultStyles();
+  testScaledSettingChevron();
   testEReaderSettingsComponents();
   testLvglParityControls();
   testQwertyKeyboardComponent();

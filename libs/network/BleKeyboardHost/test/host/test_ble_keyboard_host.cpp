@@ -181,19 +181,19 @@ void testDisconnectIsNotUndoneByAutoReconnect() {
   // An explicit connect works and re-arms auto-reconnect.
   CHECK(fakeble::connectTo(kRemote));
   fakeble::peerDisconnect();
+  CHECK(!host().isConnected());
   fakeble::advanceMillis(5000);
   host().poll();
-  CHECK(host().isConnecting());
-  CHECK(waitConnected());
+  CHECK(waitConnected());  // not isConnecting() first: the attempt may be over already
 
   // Bluetooth off and on again also re-arms it.
   host().disconnect();
   host().end();
   CHECK(fakeble::beginHost());
+  CHECK(!host().isConnected());
   fakeble::advanceMillis(5000);
   host().poll();
-  CHECK(host().isConnecting());
-  CHECK(waitConnected());
+  CHECK(waitConnected());  // not isConnecting() first: the attempt may be over already
 }
 
 // Remotes that stream a held key send the same keyboard report again while the
@@ -220,6 +220,86 @@ void testStreamedHeldKeyIsOnePress() {
   uint8_t code = 0;
   CHECK(drainKeys(&code) == 1);
   CHECK(code == 0x05);
+}
+
+// The Keychron K2 HE keeps 0x39 in the reserved byte of every keyboard report,
+// released ones included (Free-Ink/freeink-sdk PR #92). The generic path read
+// that byte as a code, so each release came out as a second key.
+void testConstantReportByteIsNoKey() {
+  fakeble::resetWorld();
+  serveRemote(kKeyboardConsumerMap, sizeof kKeyboardConsumerMap);
+  CHECK(fakeble::beginHost());
+  CHECK(fakeble::connectTo(kRemote));
+
+  const uint8_t pressA[8] = {0, 0x39, 0x04, 0, 0, 0, 0, 0};
+  const uint8_t idle[8] = {0, 0x39, 0, 0, 0, 0, 0, 0};
+  const uint8_t shift[8] = {0x02, 0x39, 0, 0, 0, 0, 0, 0};
+  uint8_t code = 0;
+  fakeble::notify(g_inputReport, pressA, sizeof pressA);
+  fakeble::notify(g_inputReport, idle, sizeof idle);
+  CHECK(drainKeys(&code) == 1);
+  CHECK(code == 0x04);
+
+  // Held past the 150 ms release timeout, then released.
+  fakeble::notify(g_inputReport, pressA, sizeof pressA);
+  fakeble::advanceMillis(400);
+  host().poll();
+  fakeble::notify(g_inputReport, idle, sizeof idle);
+  CHECK(drainKeys(&code) == 1);
+  CHECK(code == 0x04);
+
+  // Shift alone, down and up.
+  fakeble::notify(g_inputReport, shift, sizeof shift);
+  fakeble::notify(g_inputReport, idle, sizeof idle);
+  CHECK(drainKeys() == 0);
+}
+
+// A remote that puts its code outside the key slots of a keyboard-shaped report
+// and never sends a release: every press is the same report again. The silence
+// between two of them ends the press, as it does on the other paths.
+void testPressOnlyShapedReportsAreEachAPress() {
+  fakeble::resetWorld();
+  serveRemote(kKeyboardConsumerMap, sizeof kKeyboardConsumerMap);
+  CHECK(fakeble::beginHost());
+  CHECK(fakeble::connectTo(kRemote));
+
+  const uint8_t vendor[8] = {0, 0x05, 0, 0, 0, 0, 0, 0};
+  for (int i = 0; i < 3; ++i) {
+    // Streamed while held: the repeats belong to the press.
+    for (int j = 0; j < 3; ++j) {
+      fakeble::notify(g_inputReport, vendor, sizeof vendor);
+      fakeble::advanceMillis(20);
+      host().poll();
+    }
+    uint8_t code = 0;
+    CHECK(drainKeys(&code) == 1);
+    CHECK(code == 0x05);
+    fakeble::advanceMillis(400);
+    host().poll();
+  }
+}
+
+// The Keychron again, with silence before a report that holds no key: a device
+// that has sent a key or a modifier is a keyboard, and its constant byte stays
+// no key however long it was quiet.
+void testConstantReportByteIsNoKeyAfterSilence() {
+  const uint8_t pressA[8] = {0, 0x39, 0x04, 0, 0, 0, 0, 0};
+  const uint8_t idle[8] = {0, 0x39, 0, 0, 0, 0, 0, 0};
+  const uint8_t shift[8] = {0x02, 0x39, 0, 0, 0, 0, 0, 0};
+  for (const uint8_t* first : {pressA, shift}) {
+    fakeble::resetWorld();
+    serveRemote(kKeyboardConsumerMap, sizeof kKeyboardConsumerMap);
+    CHECK(fakeble::beginHost());
+    CHECK(fakeble::connectTo(kRemote));
+    fakeble::notify(g_inputReport, first, 8);
+    drainKeys();
+    for (int i = 0; i < 3; ++i) {
+      fakeble::advanceMillis(400);
+      host().poll();
+      fakeble::notify(g_inputReport, idle, sizeof idle);
+      CHECK(drainKeys() == 0);
+    }
+  }
 }
 
 // A link that drops while a key is down (remote asleep, out of range) never
@@ -403,11 +483,12 @@ void testSecondEndDuringTeardownReportsStillStopping() {
 // Whichever sees true must see the stack fully down; the teardown never overlaps.
 void testTwoTasksRetryingEndNeverOverlap() {
   constexpr int kRounds = 25;
-  constexpr int kMaxTries = 20000;
+  // By the clock: a number of tries can be over before this thread gets to finishDisconnect().
+  constexpr auto kGiveUpAfter = std::chrono::seconds(10);
   int tornStops = 0;
   int stuck = 0;
   size_t overlap = 0;
-  for (int round = 0; round < kRounds; ++round) {
+  for (int round = 0; round < kRounds && stuck == 0; ++round) {
     fakeble::resetWorld();
     serveRemote(kKeyboardMap, sizeof kKeyboardMap);
     CHECK(fakeble::beginHost());
@@ -418,7 +499,8 @@ void testTwoTasksRetryingEndNeverOverlap() {
     std::atomic<int> torn{0};
     std::atomic<int> gaveUp{0};
     auto retry = [&] {
-      for (int tries = 0; tries < kMaxTries; ++tries) {
+      const auto giveUpAt = std::chrono::steady_clock::now() + kGiveUpAfter;
+      while (std::chrono::steady_clock::now() < giveUpAt) {
         if (host().end(0)) {
           if (NimBLEDevice::isInitialized() || fakeble::clientExists() || host().isStopping()) ++torn;
           return;
@@ -1243,6 +1325,9 @@ int main() {
   testScanCancelsReconnectThatIsPairing();
   testDisconnectIsNotUndoneByAutoReconnect();
   testStreamedHeldKeyIsOnePress();
+  testConstantReportByteIsNoKey();
+  testPressOnlyShapedReportsAreEachAPress();
+  testConstantReportByteIsNoKeyAfterSilence();
   testScanKeepsNoAdvertiserInNimble();
   testScanStopsOnTheHostTaskAndGivesItsEventBack();
   testKeyHeldAcrossLinkDropIsPressedAgain();

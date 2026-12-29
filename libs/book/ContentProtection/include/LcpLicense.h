@@ -61,8 +61,8 @@ bool lcpContentKey(Crypto& crypto, const LcpLicense& license, const uint8_t user
 bool lcpUnwrapContentKey(Crypto& crypto, const uint8_t devicePriv[32], const uint8_t epk[32], const uint8_t iv[12],
                          const uint8_t ct[32], const uint8_t tag[16], uint8_t out[32]);
 
-// "2026-03-01T10:00:00Z" (optional fractional seconds, Z or ±hh:mm offset)
-// to epoch seconds; 0 on parse failure.
+// "2026-03-01T10:00:00Z" (optional fractional seconds, then nothing, Z,
+// ±hh or ±hh:mm) to epoch seconds; 0 on parse failure.
 int64_t lcpParseIso8601(const char* s);
 
 }  // namespace content

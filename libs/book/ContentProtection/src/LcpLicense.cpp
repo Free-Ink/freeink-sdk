@@ -1,7 +1,6 @@
 #include "LcpLicense.h"
 
 #include <StreamingJsonParser.h>
-#include <stdio.h>
 #include <string.h>
 
 #include "Crypto.h"
@@ -26,6 +25,17 @@ struct ParseCtx {
 
 void assignCapped(std::string& target, const char* value, size_t len, const size_t cap) {
   target.assign(value, len < cap ? len : cap);
+}
+
+// Reads exactly `count` digits and moves `p` past them. Stops at the first
+// other character, so it never runs past the end of a short string.
+bool readDigits(const char*& p, int count, int& out) {
+  out = 0;
+  for (; count > 0; count--, p++) {
+    if (*p < '0' || *p > '9') return false;
+    out = out * 10 + (*p - '0');
+  }
+  return true;
 }
 
 void onKey(void* ud, const char* key, const size_t len) {
@@ -158,8 +168,14 @@ bool lcpUnwrapContentKey(Crypto& crypto, const uint8_t devicePriv[32], const uin
 int64_t lcpParseIso8601(const char* s) {
   if (!s) return 0;
   int y, mo, d, h, mi, sec;
-  int fields = sscanf(s, "%4d-%2d-%2dT%2d:%2d:%2d", &y, &mo, &d, &h, &mi, &sec);
-  if (fields != 6 || y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31) return 0;
+  const char* p = s;
+  if (!(readDigits(p, 4, y) && *p++ == '-' && readDigits(p, 2, mo) && *p++ == '-' && readDigits(p, 2, d) &&
+        *p++ == 'T' && readDigits(p, 2, h) && *p++ == ':' && readDigits(p, 2, mi) && *p++ == ':' &&
+        readDigits(p, 2, sec))) {
+    return 0;
+  }
+  // Second 60 is a leap second.
+  if (y < 1970 || mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59 || sec > 60) return 0;
 
   // Days from civil date (Howard Hinnant's algorithm), then clock + offset.
   const int yAdj = y - (mo <= 2);
@@ -170,20 +186,20 @@ int64_t lcpParseIso8601(const char* s) {
   const int64_t days = static_cast<int64_t>(era) * 146097 + static_cast<int64_t>(doe) - 719468;
   int64_t epoch = days * 86400 + h * 3600 + mi * 60 + sec;
 
-  // ISO 8601 fields are fixed-width, so the clock ends at offset 19
-  // ("YYYY-MM-DDThh:mm:ss"). Skip fractional seconds, then apply a Z /
-  // ±hh:mm offset.
-  if (strlen(s) < 19) return 0;
-  const char* p = s + 19;
+  // Skip fractional seconds, then apply a Z, ±hh or ±hh:mm offset.
   if (*p == '.') {
     p++;
     while (*p >= '0' && *p <= '9') p++;
   }
-  if (*p == '+' || *p == '-') {
+  if (*p == 'Z') {
+    p++;
+  } else if (*p == '+' || *p == '-') {
     int oh = 0, om = 0;
-    const int sign = *p == '+' ? 1 : -1;
-    if (sscanf(p + 1, "%2d:%2d", &oh, &om) >= 1) epoch -= sign * (oh * 3600 + om * 60);
+    const int sign = *p++ == '+' ? 1 : -1;
+    if (!readDigits(p, 2, oh) || (*p == ':' && !readDigits(++p, 2, om)) || oh > 23 || om > 59) return 0;
+    epoch -= sign * (oh * 3600 + om * 60);
   }
+  if (*p != '\0') return 0;
   return epoch > 0 ? epoch : 0;
 }
 

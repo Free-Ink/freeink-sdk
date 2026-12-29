@@ -1,11 +1,13 @@
 // Draws every glyph and checks its size, its limits and that both workspaces agree.
 #include <FreeInkNoto.h>
+#include <noto/MarkAnchors.h>
 #include <noto/SymbolData.h>
 #include <noto/Text.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <vector>
 
 namespace noto = freeink::noto;
@@ -113,8 +115,27 @@ void checkText() {
   }
 }
 
+void checkAnchors() {
+  namespace anchors = noto::anchors;
+  unsigned last = 0, index = 0;
+  for (const auto& letters : anchors::letters) {
+    CHECK(letters.first > last && letters.last >= letters.first && letters.index == index, "letters at %x", letters.first);
+    for (unsigned c = letters.first; c <= letters.last; ++c) CHECK(noto::glyphFor(c) >= 0, "letter %x", c);
+    last = letters.last;
+    index += (letters.last - letters.first + 1u) * letters.slots;
+  }
+  CHECK(index == std::size(anchors::regular) && index == std::size(anchors::bold), "%u points", index);
+  last = 0;
+  for (const auto& mark : anchors::marks) {
+    CHECK(mark.codepoint > last && noto::glyphFor(mark.codepoint) >= 0, "mark %x", mark.codepoint);
+    CHECK(mark.slot < (mark.codepoint < 0x600 ? 5 : 2), "slot of %x", mark.codepoint);
+    last = mark.codepoint;
+  }
+}
+
 int main() {
   checkText();
+  checkAnchors();
   const auto region = noto::HanRegion::Simplified;
   unsigned drawn = 0;
 #if FREEINK_NOTO_SERIF

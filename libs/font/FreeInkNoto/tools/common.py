@@ -81,7 +81,8 @@ def header(name, body, includes=(), space=None):
 
 def flash(text):
     """Bytes of data in a header, for the size report."""
-    sizes, total = {"uint8_t": 1, "int8_t": 1, "uint32_t": 4, "uint16_t": 2, "int16_t": 2, "inktype::Shape": 8, "inktype::Range": 12}, 0
+    sizes, total = {"uint8_t": 1, "int8_t": 1, "uint32_t": 4, "uint16_t": 2, "int16_t": 2, "inktype::Shape": 8, "inktype::Range": 12,
+                    "Letters": 8, "Point": 2, "Mark": 12 // 4}, 0  # A mark has four braces
     for kind, body in re.findall(r"constexpr ([\w:]+) \w+\[\]=\{(.*?)\};", text, re.S):
         body = re.sub(r"^#.*$", "", body, flags=re.M)
         total += sizes.get(kind, 0) * (body.count("{") if "{" in body else len(re.findall(r"\d+", body)))

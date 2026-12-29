@@ -73,19 +73,20 @@ int bytes = noto::draw(font, glyph, box, noto::han::region("ja"), work, pixels, 
 - `noto/Text.h` has the glyph of every character (`noto::glyphFor`), the ligatures, and kerning for Latin, Greek and Cyrillic. `noto::kerning::scale` gives the kerning of any size when your code is compiled.
 - The codepoints of the phonetic letters are in `noto::ipa::ranges`. `tools/make_ipa.py` writes them. Some, such as `ə` and `ʒ`, are with the Latin letters instead.
 - `noto::symbols::ranges` includes full-width `—`, `―`, `‥` and `…` for Chinese and Japanese text, plus `“` and `”` for Chinese. Select them by language. The default map keeps the Latin drawings.
-- Complex scripts need shaping. `noto/LayoutData.h` holds their OpenType tables in compressed 4 KB blocks, and `noto/MarkRules.h` places marks for Thai, Lao and others.
+- Complex scripts need shaping. `noto/LayoutData.h` holds their OpenType tables in compressed 4 KB blocks, and `noto/MarkRules.h` places marks for Thai, Lao and others. `noto/MarkAnchors.h` has the places of Hebrew and Arabic marks, by codepoint.
 
 CrossPoint Reader's `BuiltinFonts` library shapes text and caches drawings. Use it as an example.
 
 ## Change the font data
 
-Everything in `include/noto/*Data.h` and `MarkRules.h` is written by the tools here. Never edit it by hand. The fonts it comes from are in [source](source), as ordinary font files that any font editor opens:
+Everything in `include/noto/*Data.h`, `MarkRules.h` and `MarkAnchors.h` is written by the tools here. Never edit it by hand. The fonts it comes from are in [source](source), as ordinary font files that any font editor opens:
 
 | Source | Holds | Header |
 |---|---|---|
 | `FreeInkSans-*.ttf`, `FreeInkSerif-*.ttf`, `FreeInkExtension-*.ttf` | Latin, Greek, Cyrillic, then Arabic, Hebrew, Ethiopic and more | `LatinData.h` |
 | `FreeInkMarks.ttf` | Thai, Lao, Thaana and other letters with marks | `MarkData.h` |
 | `Thai.ttf`, `Lao.ttf` | the rules that place the marks | `MarkRules.h` |
+| `Hebrew-*.ttf`, `Arabic-*.ttf` | the anchors of the Hebrew and Arabic marks | `MarkAnchors.h` |
 | `FreeInkDevanagari.ttf` to `FreeInkTelugu.ttf` | ten Indic scripts with their shaping tables | `ScriptData.h`, `LayoutData.h` |
 | `FreeInkWorld.ttf` | the other scripts | `ScriptData.h` |
 | `FreeInkHan.ttf`, `han.tsv`, `FreeInkHanSupplement.ttf`, `han-supplement.tsv` | Chinese and Japanese drawings by region | `HanData.h` |
@@ -103,7 +104,7 @@ Change a source, then run this from this folder:
 uv run --with fonttools --with uharfbuzz --with numpy --with scipy tools/build_data.py
 ```
 
-It takes about a minute. Name some of `latin`, `marks`, `compact`, `rules`, `scripts`, `layout`, `hangul`, `han`, `text` and `menu` to write only those. Then run the test below.
+It takes about a minute. Name some of `latin`, `marks`, `compact`, `rules`, `anchors`, `scripts`, `layout`, `hangul`, `han`, `text` and `menu` to write only those. Then run the test below.
 
 - Running `latin` or `marks` also regenerates `CompactData.h`. The compact
   generator reuses the Sans, extension and mark outlines and collects only
@@ -111,6 +112,7 @@ It takes about a minute. Name some of `latin`, `marks`, `compact`, `rules`, `scr
   can depend on that order.
 - The order of the glyphs in a source is the glyph numbering. Callers store those numbers, so keep the order and add new glyphs at the end of a range only.
 - The outlines are the ones in the firmware. They were changed from Noto, so a new version of Noto does not replace them directly. Chinese, Japanese and Korean do come straight from Noto: `tools/make_han_source.py` and `tools/fit_hangul.py` write their sources from the public fonts.
+- `Hebrew-*.ttf` and `Arabic-*.ttf` are Noto Sans Hebrew and Noto Sans Arabic. Their outlines must equal those of `FreeInkExtension-*.ttf`, which `tools/mark_anchors.py` checks. Change a letter or mark in both.
 - Sans and Serif share advances and book kerning. The Sans fonts provide the book kerning classes.
 - A font file cannot map a character to its first glyph. `tools/text.py` lists those four, and the ranges of Chinese, Japanese and Korean.
 - The Indic fonts are plain fonts. `tools/shaping.py` works out the prepared metrics and shaping plans that CrossPoint Reader's shaper expects. If that shaper changes, change it too.

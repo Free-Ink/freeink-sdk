@@ -183,8 +183,8 @@ void testDisconnectIsNotUndoneByAutoReconnect() {
   fakeble::peerDisconnect();
   fakeble::advanceMillis(5000);
   host().poll();
-  CHECK(host().isConnecting());
   CHECK(waitConnected());
+  CHECK(fakeble::connectCalls() == 3);
 
   // Bluetooth off and on again also re-arms it.
   host().disconnect();
@@ -192,8 +192,8 @@ void testDisconnectIsNotUndoneByAutoReconnect() {
   CHECK(fakeble::beginHost());
   fakeble::advanceMillis(5000);
   host().poll();
-  CHECK(host().isConnecting());
   CHECK(waitConnected());
+  CHECK(fakeble::connectCalls() == 4);
 }
 
 // Remotes that stream a held key send the same keyboard report again while the

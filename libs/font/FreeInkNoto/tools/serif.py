@@ -165,9 +165,9 @@ def generate(out, noto, forms, hangul):
         result_code = subprocess.run([compiler, raw, model], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if result_code.returncode:
             raise RuntimeError(f"{name} compiler failed\n{result_code.stdout}")
-        (_, text), _, _, sizes = han_pack.encode(model, routes)
+        (_, text), _, _, sizes = han_pack.encode(model, routes, paged=True)
         path = out / (name + ".h")
         path.write_text(text)
         print(name, sizes, flush=True)
-        result.append((han_file.bank(path, mapped=True), {start + k for k in routes}))
+        result.append((han_file.bank(path, paged=True), {start + k for k in routes}))
     return result

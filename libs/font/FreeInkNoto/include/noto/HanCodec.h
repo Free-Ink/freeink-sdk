@@ -93,9 +93,6 @@ struct Decoder : TableView {
   using TableView::offsets;
   using TableView::prefix;
   using TableView::shapeCount;
-  using TableView::shapeOffsets;
-  using TableView::shapes;
-  using TableView::shapesSize;
   using TableView::spans;
   using TableView::symbolCount;
   using TableView::symbols;
@@ -151,17 +148,18 @@ struct Decoder : TableView {
       out.y[out.points++] = y + h;
       return true;
     }
-    const unsigned at = shapeOffsets[id];
-    if (at >= shapesSize) return false;
-    const unsigned n = shapes[at], flags = (n + 7) / 8;
+    unsigned available;
+    const uint8_t* curve = this->curve(id, available);
+    if (!curve || !available) return false;
+    const unsigned n = curve[0], flags = (n + 7) / 8;
     if (n < 3 || n > 254 || out.points + n > maxPoints) return false;
     out.kind[out.strokes++] = n + 1;
-    const uint8_t* on = shapes + at + 1;
+    const uint8_t* on = curve + 1;
 
     // 257/65536 is close to 1/255. Both endpoints still round exactly.
     const int sx = w * 257, sy = h * 257;
     if (id >= directShapes) {
-      Bits stream{on, shapes + shapesSize};
+      Bits stream{on, curve + available};
       uint8_t u = 0, v = 0;
       for (unsigned i = 0; i < n; ++i) {
         const unsigned mark = symbol(stream, Knot);
@@ -172,7 +170,7 @@ struct Decoder : TableView {
       }
       return stream.padding <= stream.left;
     }
-    if (at + 1 + flags + n * 2 > shapesSize) return false;
+    if (1 + flags + n * 2 > available) return false;
     const uint8_t* p = on + flags;
     for (unsigned i = 0; i < n; ++i) {
       out.x[out.points] = (x + ((sx * *p++ + 32768) >> 16)) * 2 + ((on[i / 8] >> (i & 7)) & 1);

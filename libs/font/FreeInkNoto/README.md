@@ -93,6 +93,10 @@ Everything in `include/noto/*Data.h` and `MarkRules.h` is written by the tools h
 | `hangul.json` | Korean letter shapes and the choice for each syllable | `HangulData.h` |
 | the character maps of all of them, and the kerning of `FreeInkSans-*.ttf` | characters, ligatures and kerning | `TextData.h` |
 
+The card compiler also uses `FreeInkCantonese.ttf` for seven characters
+outside the basic Han block. `tools/make_symbols.py` generates this subset
+and the built-in `SymbolData.h` from the same drawings.
+
 Change a source, then run this from this folder:
 
 ```sh

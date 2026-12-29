@@ -80,7 +80,13 @@ struct LinkedTables {
   static constexpr auto& symbolCount = han::symbolCount;
   static constexpr auto& directShapes = han::directShapes;
   static constexpr auto& grid = han::grid;
-  static constexpr unsigned shapesSize = sizeof(shapes), componentsSize = sizeof(components);
+  static constexpr unsigned componentsSize = sizeof(components);
+  static const uint8_t* curve(unsigned id, unsigned& bytes) {
+    const unsigned at = shapeOffsets[id];
+    if (at >= sizeof(shapes)) return nullptr;
+    bytes = sizeof(shapes) - at;
+    return shapes + at;
+  }
 };
 
 inline const uint8_t* find(unsigned glyph, HanRegion region) {

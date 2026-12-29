@@ -65,15 +65,30 @@ struct Companions {
   static_assert(sizeof(Row) == 40);
 
   // Check the complete directory before loading an index or replacing an installed file.
-  static bool validDirectory(const Header& h, unsigned bytes, const uint8_t* directory, unsigned n) {
-    unsigned end;
-    if (!locate(h, bytes, end) || !directory || n < 16) return false;
+  static bool validDirectory(const Header& h, unsigned bytes, const uint8_t* directory, unsigned n,
+                             Entry* indexes = nullptr) {
+    unsigned at;
+    if (!locate(h, bytes, at) || !directory || n < 16) return false;
     const unsigned entries = readU32(directory + 8);
-    if (memcmp(directory, "IKX1", 4) || !entries || entries > limit || readU32(directory + 4) != 40 * entries ||
-        40 * entries > n - 16 || 40 * entries > bytes - end - 16 ||
-        check(directory + 16, 40 * entries) != readU32(directory + 12))
+    if (memcmp(directory, "IKX2", 4) || !entries || entries > limit || !readU32(directory + 12) ||
+        40 * entries > n - 16 || 40 * entries > bytes - at - 16 ||
+        check(directory + 8, 8 + 40 * entries) != readU32(directory + 4))
       return false;
-    end += 16 + 40 * entries;
+    // Ordinary indexes come first, in one aligned span. Bodies and layouts follow in row order.
+    const unsigned first = at + 16 + 40 * entries;
+    unsigned end = first;
+    for (unsigned i = 0; i < entries; ++i) {
+      Row row;
+      memcpy(&row, directory + 16 + 40 * i, sizeof row);
+      const auto& index = row.parts[0];
+      if (!index.fits(bytes) || index.size > maxIndex) return false;
+      if (row.kind == 1) continue;
+      const unsigned length = (index.size + 7) & ~7u;
+      if (index.offset != end || bytes - end < length) return false;
+      end += length;
+    }
+    if (end - first > maxIndex) return false;
+    const Entry shared{first, end - first, readU32(directory + 12)};
     unsigned nextRegion = 0;
     bool hasHangul = false, hasVariants = false;
     for (unsigned i = 0; i < entries; ++i) {
@@ -81,7 +96,8 @@ struct Companions {
       memcpy(&row, directory + 16 + 40 * i, sizeof row);
       const unsigned kind = row.kind;
       if (kind > 4 || ((kind >= 3 || nextRegion) && kind != nextRegion)) return false;
-      for (const auto& block : row.parts) {
+      for (unsigned j = kind == 1 ? 0 : 1; j < 3; ++j) {
+        const auto& block = row.parts[j];
         if (!block.size) {
           if (block.offset || block.hash) return false;
           continue;
@@ -89,8 +105,6 @@ struct Companions {
         if (!block.fits(bytes) || block.offset < end || block.offset - end != (8 - end % 8) % 8) return false;
         end = block.offset + block.size;
       }
-      const auto& index = row.parts[0];
-      if (!index.size || index.size > (kind == 1 ? mappedLimit : maxIndex)) return false;
       if (kind == 1) {
         if (hasHangul || !row.parts[1].size || row.parts[2].size) return false;
         hasHangul = true;
@@ -100,17 +114,24 @@ struct Companions {
       }
       nextRegion = kind == 2 || kind == 3 ? kind + 1 : 0;
     }
-    return !nextRegion && end == bytes;
+    if (nextRegion || end != bytes) return false;
+    if (indexes) *indexes = shared;
+    return true;
   }
 
   // A mapped file supplies data. A streaming caller supplies an index loader
   // whose aligned result stays alive at the same address as long as this view.
-  using Load = const uint8_t* (*)(void* context, const Entry& index);
   bool open(const Header& h, unsigned bytes, const uint8_t* directory, unsigned n,
             const uint8_t* data, Load load = nullptr, void* context = nullptr) {
     count = syllables = 0;
     alternate = limit;
-    if ((!data && !load) || !validDirectory(h, bytes, directory, n)) return false;
+    Entry shared;
+    if ((!data && !load) || !validDirectory(h, bytes, directory, n, &shared)) return false;
+    const uint8_t* indexes = nullptr;
+    if (shared.size) {
+      indexes = data ? data + shared.offset : load(context, shared);
+      if (!indexes || check(indexes, shared.size) != shared.hash) return false;
+    }
     const unsigned entries = readU32(directory + 8);
     for (unsigned i = 0; i < entries; ++i) {
       Row row;
@@ -125,16 +146,16 @@ struct Companions {
           if (block.size && check(data + block.offset, block.size) != block.hash) return false;
         }
       }
-      const auto* address = data ? data + index.offset : load(context, index);
-      if (!address) return false;
       if (kind == 1) {
+        const auto* address = data ? data + index.offset : load(context, index);
         Header kr;
         kr.index = index;
         kr.payload = body;
-        if (!korean.open(address, index.size, kr)) return false;
+        if (!korean.open(address, index.size, kr, data ? data + body.offset : nullptr, load, context)) return false;
         syllables = body.offset;
         continue;
       }
+      const auto* address = indexes + (index.offset - shared.offset);
       auto& f = faces[count];
       if (check(address, index.size) != index.hash || !f.card.open(address, index.size) ||
           !f.card.recordsFit(body.size)) return false;

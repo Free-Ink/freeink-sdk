@@ -339,7 +339,7 @@ def curve(points):
         x, y = u, v
 
 
-def shape_bank(shapes, order, codes):
+def shape_bank(shapes, order, codes, paged):
     # Keep hot outlines direct. Tail curves can share their final partial byte.
     records = []
     for rank, idx in enumerate(order):
@@ -353,6 +353,13 @@ def shape_bank(shapes, order, codes):
             body = "".join(f"{v:08b}" for v in flags)
             body += "".join(f"{v:08b}" for x, y, _ in item for v in (x, y))
         records.append(n + body)
+    if paged:
+        # A card reader can fetch a cold contour with one seek if consecutive IDs delimit it.
+        data, addresses = bytearray(), []
+        for item in records:
+            addresses.append(len(data))
+            data.extend(binary(item))
+        return data, addresses
     data, addresses = join_bits(records, 8)
     return data, [p // 8 for p in addresses]
 
@@ -434,7 +441,7 @@ def expected(drawings, routes, mapping):
     return data
 
 
-def encode(model, routes, supplements=()):
+def encode(model, routes, supplements=(), *, paged=False):
     grid, shapes, parts, glyphs, links = join_models(model, supplements)
     owners = {}
     for key, row in sorted(routes.items()):
@@ -499,7 +506,7 @@ def encode(model, routes, supplements=()):
             tail = raw[-(1 + (len(raw) - 1) % 8) :]
             start += len(records[previous])
     pages, payload, mapping = pack(records, routes)
-    data, offsets = shape_bank(shapes, order, codes)
+    data, offsets = shape_bank(shapes, order, codes, paged)
     drawings = []
     for ids, single in rows:
         items = [v for _, v in ids] + single

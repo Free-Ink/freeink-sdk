@@ -11,7 +11,7 @@ constexpr unsigned keyCount = 21531, blocks = (keyCount + 31) / 32;
 constexpr unsigned ideographicSpace = keyCount + 11172, hangulFiller = ideographicSpace + 1;
 constexpr bool blank(unsigned key) { return key == ideographicSpace || key == hangulFiller; }
 constexpr unsigned maxBlock = 2040, maxIndex = 128 * 1024;
-constexpr unsigned headerBytes = 144, mappedLimit = 8 * 1024 * 1024;
+constexpr unsigned headerBytes = 144, maxCurve = 512;
 constexpr uint8_t standalone = 4, shared = 0x84;
 constexpr unsigned referenceTag = 0x31464552;  // REF1
 
@@ -91,7 +91,7 @@ struct Header {
   Entry index, payload;
   unsigned region = 0;
   bool companions = false;
-  bool open(const uint8_t* data, unsigned n, unsigned fileSize, unsigned indexLimit = maxIndex) {
+  bool open(const uint8_t* data, unsigned n, unsigned fileSize) {
     if (!data || n < headerBytes || fileSize < headerBytes || memcmp(data, "INKFONT", 7)) return false;
     // Version 4 sets bit 7 for files with shared ordinary records. A standalone Han bank has none.
     if (data[7] != (readU32(data + 12) ? shared : standalone)) return false;
@@ -102,7 +102,7 @@ struct Header {
     region = readU32(data + 140) & 255;
     companions = readU32(data + 140) & 256;
     if (region >= 3 || readU32(data + 140) >= 512 || !index.read(data + 116, fileSize) ||
-        index.size > indexLimit || !payload.read(data + 128, fileSize) || payload.offset < index.offset + index.size ||
+        index.size > maxIndex || !payload.read(data + 128, fileSize) || payload.offset < index.offset + index.size ||
         payload.size > 1u << 24 || (!companions && payload.offset + payload.size != fileSize)) return false;
     if (data[7] == standalone) return true;
     Entry primary;
@@ -137,42 +137,88 @@ struct Drawing {
 using Outline = Drawing<256>;
 using DisplayOutline = Drawing<512>;
 
-struct Locations {
-  const uint8_t* data;
-  bool wide;
-  unsigned operator[](unsigned i) const {
-    if (wide) return readU32(data + 4 * i);
-    uint16_t value;
-    memcpy(&value, data + 2 * i, 2);
-    return value;
-  }
+inline unsigned readU24(const uint8_t* p) { return p[0] | (p[1] << 8) | (p[2] << 16); }
+
+// The index loader returns long-lived memory. A curve is needed only until the next read.
+using Load = const uint8_t* (*)(void* context, const Entry& index);
+struct CurveReader {
+  void* context;
+  const uint8_t* (*read)(void* context, unsigned fileOffset, unsigned bytes);
 };
 
 struct Tables {
   const uint16_t *prefix, *limits, *offsets;
-  Locations shapeOffsets;
-  const uint8_t *symbols, *components, *shapes;
+  const uint8_t *locations, *symbols, *components, *shapes;
   const uint32_t* spans;
   unsigned componentCount, shapeCount, symbolCount, directShapes, grid, componentsSize, shapesSize;
+  const uint8_t* cold = nullptr;
+  const CurveReader* reader = nullptr;
+  unsigned hotSize = 0, coldStart = 0;
+
+  // A group stores one 24-bit offset and up to eight nine-bit lengths minus one.
+  unsigned curveOffset(unsigned id, unsigned& bytes) const {
+    const uint8_t* group = locations + 12 * (id / 8);
+    unsigned at = readU24(group);
+    unsigned high = group[3];
+    for (unsigned i = 0; i < (id & 7); ++i) {
+      at += 1 + group[4 + i] + ((high & 1) << 8);
+      high >>= 1;
+    }
+    bytes = 1 + group[4 + (id & 7)] + ((high & 1) << 8);
+    return at;
+  }
+
+  bool validLocations() const {
+    unsigned next = 0;
+    for (unsigned i = 0; i < shapeCount; i += 8) {
+      if (readU24(locations + 12 * (i / 8)) != next) return false;
+      unsigned n;
+      const unsigned last = i + 7 < shapeCount ? i + 7 : shapeCount - 1;
+      const unsigned offset = curveOffset(last, n);
+      next = offset + n;
+    }
+    return next == shapesSize;
+  }
+
+  const uint8_t* curve(unsigned id, unsigned& bytes) const {
+    if (!coldStart) {
+      uint16_t at;
+      memcpy(&at, locations + 2 * id, 2);
+      if (at >= shapesSize) return nullptr;
+      bytes = shapesSize - at;
+      return shapes + at;
+    }
+    const unsigned at = curveOffset(id, bytes);
+    if (at + bytes > shapesSize) return nullptr;
+    if (at + bytes <= hotSize) return shapes + at;
+    if (at < hotSize) return nullptr;
+    const unsigned offset = at - hotSize;
+    if (cold) return cold + offset;
+    if (!reader || !reader->read) return nullptr;
+    return reader->read(reader->context, coldStart + offset, bytes);
+  }
 };
 
 template <class OutlineType>
 class ComponentIndex {
   components::Decoder<Tables, OutlineType> decoder{};
-  static constexpr bool mapped = sizeof(OutlineType::x) > sizeof(Outline::x);
+  static constexpr bool large = sizeof(OutlineType::x) > sizeof(Outline::x);
   const uint8_t *directory = nullptr, *masks = nullptr;
-  static unsigned location(const uint8_t* p) { return p[0] + 256u * p[1] + 65536u * p[2]; }
 
  public:
-  // The 4-byte aligned, little-endian index must outlive the view.
-  bool open(const uint8_t* data, unsigned n, const Header& file) {
+  // Keep the aligned index and any loaded location table alive for the lifetime of the view.
+  // Mapped hosts supply the payload. Streaming readers supply a loader and pass a reader to decode.
+  bool open(const uint8_t* data, unsigned n, const Header& file, const uint8_t* body = nullptr,
+            Load load = nullptr, void* context = nullptr) {
     masks = directory = nullptr;
-    if (!data || (uintptr_t(data) & 3) || n < 40 || file.index.size != n) return false;
-    const bool wide = mapped && !memcmp(data, "HNW1", 4);
-    if (n > (wide ? mappedLimit : maxIndex) || (!wide && memcmp(data, "HNC1", 4)) || readU32(data + 4) != n ||
+    if (!data || (uintptr_t(data) & 3) || n < 40 || n > maxIndex || file.index.size != n) return false;
+    const bool paged = large && !memcmp(data, "HNS2", 4);
+    const unsigned header = paged ? 44 : 40;
+    if (n < header || (!paged && memcmp(data, "HNC1", 4)) || readU32(data + 4) != n ||
         readU32(data + 36) != file.payload.size || file.payload.size < 4 || check(data, n) != file.index.hash)
       return false;
     auto& t = decoder;
+    t = {};
     t.grid = readU32(data + 8);
     t.symbolCount = readU32(data + 12);
     t.componentCount = readU32(data + 16);
@@ -181,31 +227,52 @@ class ComponentIndex {
     t.componentsSize = readU32(data + 28);
     t.shapesSize = readU32(data + 32);
     if (!t.grid || t.grid > 64 || !t.symbolCount || t.symbolCount > 65535 || t.componentCount > 65535 ||
-        t.shapeCount > 65535 || t.directShapes > t.shapeCount || t.componentsSize > n || t.shapesSize > n)
+        t.shapeCount > 65535 || t.directShapes > t.shapeCount || t.componentsSize > n || t.shapesSize >= 1u << 24)
       return false;
     const unsigned groups = (t.componentCount + 7) / 8;
     constexpr unsigned fields = components::Delta + 1;
-    if (40 + groups * 4 + fields * (64 + 8 + 8) * 2 + t.shapeCount * (wide ? 4 : 2) + t.symbolCount + t.componentsSize +
-            t.shapesSize + 3 * (blocks + 1) + 4 * blocks !=
-        n)
-      return false;
-    t.spans = reinterpret_cast<const uint32_t*>(data + 40);
+    const unsigned fixed = header + groups * 4 + fields * (64 + 8 + 8) * 2 + t.symbolCount + t.componentsSize +
+                           3 * (blocks + 1) + 4 * blocks;
+    const unsigned offsets = paged ? 12 * ((t.shapeCount + 7) / 8) : 2 * t.shapeCount;
+    const uint32_t separate = paged ? readU32(data + 40) : 0;
+    const unsigned base = fixed + (separate ? 0 : offsets);
+    if (base > n || offsets > maxIndex || (paged ? n - base > t.shapesSize : n - base != t.shapesSize)) return false;
+    t.spans = reinterpret_cast<const uint32_t*>(data + header);
     t.prefix = reinterpret_cast<const uint16_t*>(t.spans + groups);
     t.limits = t.prefix + fields * 64;
     t.offsets = t.limits + fields * 8;
-    t.shapeOffsets = {reinterpret_cast<const uint8_t*>(t.offsets + fields * 8), wide};
-    t.symbols = t.shapeOffsets.data + t.shapeCount * (wide ? 4 : 2);
+    t.locations = reinterpret_cast<const uint8_t*>(t.offsets + fields * 8);
+    t.symbols = t.locations + (paged ? 0 : offsets);
     t.components = t.symbols + t.symbolCount;
     t.shapes = t.components + t.componentsSize;
-    const uint8_t* pages = t.shapes + t.shapesSize;
+    const uint8_t* pages = t.shapes + (paged ? 0 : t.shapesSize);
     unsigned prev = 0;
-    if (location(pages) != 0) return false;
+    if (readU24(pages) != 0) return false;
     for (unsigned i = 1; i <= blocks; i++) {
-      unsigned next = location(pages + 3 * i);
+      const unsigned next = readU24(pages + 3 * i);
       if (next < prev + 5 || next - prev > maxBlock) return false;
       prev = next;
     }
-    if (prev != file.payload.size - 4) return false;
+    if (paged) {
+      const unsigned start = (prev + 4 + 7) & ~7u;
+      const unsigned tail = start + (separate ? offsets : 0);
+      t.hotSize = n - base;
+      if (file.payload.size != tail + t.shapesSize - t.hotSize) return false;
+      t.coldStart = file.payload.offset + tail;
+      t.cold = body ? body + tail : nullptr;
+      t.shapes = data + base;
+      t.locations = data + fixed;
+      if (separate) {
+        const Entry table{file.payload.offset + start, offsets, separate};
+        if (body) t.locations = body + start;
+        else if (load) t.locations = load(context, table);
+        else return false;
+        if (!t.locations || check(t.locations, offsets) != separate) return false;
+      }
+      if (!t.validLocations()) return false;
+    } else if (prev != file.payload.size - 4) {
+      return false;
+    }
     directory = pages;
     masks = pages + 3 * (blocks + 1);
     return true;
@@ -217,17 +284,22 @@ class ComponentIndex {
   bool place(unsigned key, uint32_t& at, unsigned& bytes) const {
     if (!has(key)) return false;
     const auto* p = directory + (key >> 5) * 3;
-    at = location(p);
-    bytes = location(p + 3) - at;
+    at = readU24(p);
+    bytes = readU24(p + 3) - at;
     return true;
   }
 
   bool decode(unsigned key, unsigned region, const uint8_t* data, unsigned bytes, OutlineType& out,
-              unsigned& hint) const {
+              unsigned& hint, const CurveReader* reader = nullptr) const {
     uint32_t at;
     unsigned size;
     if (!data || !place(key, at, size) || bytes != size || readU32(data) != readU32(masks + 4 * (key >> 5))) return false;
     auto* source = components::findInPage(data, bytes, key, region);
+    if (large && reader && decoder.coldStart) {
+      auto local = decoder;
+      local.reader = reader;
+      return local.decode(data, data + bytes, source, out, hint);
+    }
     return decoder.decode(data, data + bytes, source, out, hint);
   }
 };

@@ -35,6 +35,7 @@ EXTRA = [
     "Thai",
     "Lao",
     "FreeInkSans-Regular",
+    "FreeInkCantonese",
 ]
 
 

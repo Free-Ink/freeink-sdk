@@ -54,7 +54,7 @@ class Family {
     extra.count = 0;
     extra.alternate = maxExtras;
     Header h;
-    if (!h.open(data, bytes, bytes, mappedLimit) || !bank.open(data + h.index.offset, h.index.size, h) ||
+    if (!h.open(data, bytes, bytes) || !bank.open(data + h.index.offset, h.index.size, h, data + h.payload.offset) ||
         check(data + h.payload.offset, h.payload.size) != h.payload.hash || !openPrimary(data, h.index.offset))
       return false;
     if (h.companions) {

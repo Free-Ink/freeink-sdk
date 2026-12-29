@@ -26,7 +26,20 @@ def fnv(data):
     return h | 1
 
 
-def bank(header, *, mapped=False):
+def curve_locations(offsets):
+    """Every eight contours share a 24-bit start. Store their nine-bit lengths minus one."""
+    if not offsets or offsets[0] or any(not 0 < b - a <= 512 for a, b in pairwise(offsets)):
+        raise ValueError("Use consecutive, sector-sized contours in paged banks")
+    out = bytearray()
+    for i in range(0, len(offsets) - 1, 8):
+        sizes = [b - a - 1 for a, b in pairwise(offsets[i:i + 9])]
+        out += offsets[i].to_bytes(3, "little")
+        out.append(sum((n >> 8) << j for j, n in enumerate(sizes)))
+        out += bytes(n & 255 for n in sizes).ljust(8, b"\0")
+    return out
+
+
+def bank(header, *, paged=False):
     """Serialize the generated, integer-only tables in little endian order."""
     text = header.read_text()
 
@@ -41,7 +54,7 @@ def bank(header, *, mapped=False):
     parts = bytes(numbers("components"))
     payload = bytes(numbers("payload"))
     directory = bytes(numbers("pages"))
-    size = 40
+    size = 44 if paged else 40
     if len(directory) != 3 * BLOCKS or len(payload) >= 1 << 24:
         raise ValueError("Bad page directory")
     directory += (len(payload) - 4).to_bytes(3, "little")
@@ -57,19 +70,43 @@ def bank(header, *, mapped=False):
         ("prefix", "H"),
         ("limits", "H"),
         ("offsets", "H"),
-        ("shapeOffsets", "I" if len(shapes) >= 65536 else "H"),
     ):
         v = numbers(name)
         index += struct.pack(f"<{len(v)}{kind}", *v)
-    index += bytes(numbers("symbols")) + parts + shapes + directory
+    offsets = numbers("shapeOffsets")
+    if len(offsets) != constant("shapeCount"):
+        raise ValueError("Invalid contour count")
+    if not paged:
+        index += struct.pack(f"<{len(offsets)}H", *offsets)
+    index += bytes(numbers("symbols")) + parts
+    if not paged:
+        index += shapes
+    index += directory
     # Keep the presence mask in the index as well, so layout never needs a data read.
     for a in starts[:-1]:
         index += payload[a : a + 4]
+    if paged:
+        offsets.append(len(shapes))
+        locations = curve_locations(offsets)
+        if len(locations) > SLOT:
+            raise ValueError("Contour locations exceed one slot")
+        payload += bytes(-len(payload) % 8)
+        if len(index) + len(locations) <= SLOT:
+            index += locations
+        else:
+            struct.pack_into("<I", index, 40, fnv(locations))
+            payload += locations
+        if len(index) > SLOT:
+            raise ValueError("Page directory and component tables exceed one slot")
+        # The most common contours come first. Never split a contour across the boundary.
+        hot = max(at for at in offsets if at + len(index) <= SLOT)
+        index += shapes[:hot]
+        payload += shapes[hot:]
     struct.pack_into(
         "<4s9I",
         index,
         0,
-        b"HNW1" if mapped else b"HNC1",
+        b"HNS2" if paged else b"HNC1",
         len(index),
         constant("grid"),
         constant("symbolCount"),
@@ -80,13 +117,7 @@ def bank(header, *, mapped=False):
         len(shapes),
         len(payload),
     )
-    if (len(shapes) >= 65536) != mapped:
-        raise ValueError("Choose the index format matching the shape offset width")
-    if (
-        len(index) > (8 * 1024 * 1024 if mapped else SLOT)
-        or constant("maxPoints") > (512 if mapped else 256)
-        or constant("maxStrokes") > 36
-    ):
+    if len(index) > SLOT or len(payload) >= 1 << 24 or constant("maxPoints") > (512 if paged else 256) or constant("maxStrokes") > 36:
         raise ValueError("Unsupported dimensions for the component bank")
     return bytes(index), payload
 
@@ -186,7 +217,7 @@ def from_family(data, seen):
 
 
 def assemble(tables, family=None, region=0, companions=()):
-    """Write the bank and optional collection. A mapped bank requires a display host."""
+    """Write the bank, followed by optional aligned companion indexes and records."""
     if region not in range(3):
         raise ValueError("Unrecognized Han region")
     seen = {}
@@ -203,33 +234,36 @@ def assemble(tables, family=None, region=0, companions=()):
         out += bytes(-len(out) % 8)
         at = len(out)
         out += bytes(16 + 40 * len(companions))
+        # Group ordinary indexes into one flash mapping. Only the glyphs and layouts stay on the card.
+        start = len(out)
+        total = sum((len(index) + 7) & ~7 for kind, (index, _, _) in companions if kind != 1)
+        if total > SLOT:
+            raise ValueError("Companion indexes exceed one slot")
+        out += bytes(total)
+        cursor = start
         for i, (kind, (index, records, layout)) in enumerate(companions):
-            if (
-                not index
-                or kind not in range(5)
-                or len(index) > (8 * 1024 * 1024 if kind == 1 else SLOT)
-            ):
+            if not index or kind not in range(5) or len(index) > SLOT:
                 raise ValueError("Bad companion or index size")
             if kind != 1:
-                record_start = ((len(out) + 7) & ~7) + ((len(index) + 7) & ~7)
+                record_start = (len(out) + 7) & ~7
                 index, records = share_records(index, records, record_start, seen)
-            struct.pack_into("<I", out, at + 16 + 40 * i + 36, kind)
+            row = at + 16 + 40 * i
+            struct.pack_into("<I", out, row + 36, kind)
             for j, block in enumerate((index, records, layout)):
-                if block:
+                if not block:
+                    continue
+                if j == 0 and kind != 1:
+                    offset = cursor
+                    out[cursor:cursor + len(block)] = block
+                    cursor += (len(block) + 7) & ~7
+                else:
                     out += bytes(-len(out) % 8)
-                    struct.pack_into(
-                        "<3I",
-                        out,
-                        at + 16 + 40 * i + 12 * j,
-                        len(out),
-                        len(block),
-                        fnv(block),
-                    )
+                    offset = len(out)
                     out += block
-        entries = out[at + 16 : at + 16 + 40 * len(companions)]
-        struct.pack_into(
-            "<4sIII", out, at, b"IKX1", len(entries), len(companions), fnv(entries)
-        )
+                struct.pack_into("<3I", out, row + 12 * j, offset, len(block), fnv(block))
+        assert cursor == start + total
+        struct.pack_into("<4sIII", out, at, b"IKX2", 0, len(companions), fnv(out[start:cursor]))
+        struct.pack_into("<I", out, at + 4, fnv(out[at + 8 : start]))
     struct.pack_into("<I", out, 140, region)
     return bytes(out)
 

@@ -40,8 +40,45 @@ static void references() {
   assert(!card::resolveReference(record, pos, length));  // Would overlap the link.
 }
 
+static void curveWindows() {
+  const uint8_t hot[] = {1, 2, 3};
+  const uint8_t cold[] = {4, 5, 6, 7, 8};
+  uint8_t offsets[12] = {0, 0, 0, 0, 2, 1, 2};
+  card::Tables table{};
+  table.locations = offsets;
+  table.shapeCount = 3;
+  table.shapes = hot;
+  table.hotSize = sizeof hot;
+  table.coldStart = 100;
+  table.shapesSize = sizeof hot + sizeof cold;
+  unsigned n;
+  assert(table.curve(0, n) == hot && n == 3);
+  assert(!table.curve(1, n));
+  table.cold = cold;
+  assert(table.curve(2, n) == cold + 2 && n == 3);
+  table.cold = nullptr;
+  unsigned calls = 0;
+  card::CurveReader reader{&calls, [](void* ctx, unsigned at, unsigned size) -> const uint8_t* {
+    ++*static_cast<unsigned*>(ctx);
+    assert(at == 102 && size == 3);
+    return nullptr;
+  }};
+  table.reader = &reader;
+  assert(!table.curve(2, n) && calls == 1);
+  assert(table.validLocations());
+  table.hotSize = 4;
+  assert(!table.curve(1, n) && calls == 1);
+  offsets[3] = 4;
+  offsets[6] = 255;
+  assert(!table.validLocations() && !table.curve(2, n));
+  assert(table.curveOffset(2, n) == 5 && n == card::maxCurve);
+  table.shapesSize = 517;
+  assert(table.validLocations() && calls == 1);
+}
+
 int main(int argc, char** argv) {
   references();
+  curveWindows();
   assert(argc == 2);
   std::ifstream input(argv[1], std::ios::binary);
   assert(input);

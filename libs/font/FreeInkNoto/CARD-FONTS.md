@@ -3,8 +3,8 @@
 An SDK application can link the built-in fonts without a filesystem. For a
 removable card, version 4 packages a regional component bank in a file. It can
 also carry a family of up to four ordinary faces and optional companion faces.
-The compiler runs on the host. The device only needs the indexes and a buffer
-for the current block.
+The compiler runs on the host. The device can keep the indexes in memory and read
+individual blocks and contours from the card.
 
 ## Build from the SDK
 
@@ -42,9 +42,27 @@ which tables the application maps.
 | --- | ---: | --- |
 | `FreeInkHan.inkfont` | 394,830 | 10,891 keys with regional forms |
 | `FreeInkSans.inkfont` | 1,135,382 | Same bank plus ordinary Sans faces |
-| `FreeInkSerif.inkfont` | 7,375,808 | Larger regional bank, all 11,172 modern Hangul syllables, ten Indic scripts and other companion faces |
+| `FreeInkSerif.inkfont` | 7,319,712 | 42,072 visible characters, including all 11,172 modern Hangul syllables, ten Indic scripts and other companion faces |
+
+The generator counts 42,788 encoded values in Serif. The reader also handles
+the ideographic space (U+3000) and Hangul filler (U+3164), so 42,790 values
+resolve. Excluding 688 private or control codes and 30 glyphs with no ink
+at 29 px in the regular face leaves 42,072 visible characters.
 
 ## Read a file
+
+The full Serif example uses five independently addressable spans. Each one
+is at most 128 KiB. Keep the spans mapped while the family is open.
+The sizes are for the catalog above and can change when a font changes.
+
+| Span | Bytes |
+| --- | ---: |
+| Primary family | 62,032 |
+| Han components and frequent contours | 131,016 |
+| Han contour locations | 48,840 |
+| Ordinary companion indexes | 93,232 |
+| Hangul components, offsets and frequent contours | 130,987 |
+| **Total** | **466,107** |
 
 Include `noto/HanCard.h` and the FreeInkType headers. A file starts with
 `INKFONT` and one format byte. Version `0x04` has no primary faces and requires
@@ -78,9 +96,39 @@ at 140 gives the default form in its low byte and flags companions in bit 8.
    records. In a shared file an eight-byte `REF1` entry can point back to a
    complete earlier record. Resolve it once with `resolveReference`. A second
    reference is invalid.
-5. `noto/InkCompanions.h` reads the optional `IKX1` directory. It provides
+5. `noto/InkCompanions.h` reads the optional `IKX2` directory. It provides
    ordinary faces, layout table locations and a separate Korean bank. The
    application owns shaping, bidirectional layout and line breaking.
+
+### Stream a large collection
+
+`HNC1` stores every contour in the index. `HNS2` stores frequent contours
+there and keeps the rest on the card. Use `DisplayIndex::open` with a null
+payload and an index loader. Pass a `CurveReader` to `decode`. Both callbacks
+take **absolute file offsets**. A contour occupies at most 512 bytes and
+stays valid until the next read. Reserve a different buffer for the current
+character block. Checking coverage and measuring a character need no reads.
+
+The 44-byte `HNS2` header extends the compact header with a checksum at byte
+40. A zero checksum means that the contour locations follow the page
+masks in the index. Otherwise the checksum covers a separate span at the
+next eight-byte boundary after the character blocks and four padding bytes
+in the payload. The remaining index space holds whole contours. The payload
+holds the rest in offset order.
+
+Each group of eight contours has a 12-byte location record. The first three
+bytes give the starting offset in the combined contour stream. The next
+byte holds the high bit of each length minus one, starting at bit zero.
+The final eight bytes hold the corresponding low bytes. Unused fields
+in the last group are zero. Sum at most seven lengths to locate a contour.
+
+The 16-byte `IKX2` header starts at the next eight-byte boundary after the
+regional payload. Byte 4 holds the checksum over the count at byte 8, the
+index checksum at byte 12 and the 40-byte rows. The ordinary companion
+indexes follow the directory in row order as one checksummed span. Each is
+padded to eight bytes. Records, shaping data and regional banks follow in
+row order. Supply the same loader to `Companions::open`. Load a script's
+shaping data when text in that script needs it.
 
 Use a separate workspace for each concurrent operation or serialize access.
 An index checksum validates the index only. A mapped host can verify the

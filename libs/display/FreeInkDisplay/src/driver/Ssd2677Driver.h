@@ -49,6 +49,7 @@ class Ssd2677Driver : public PanelDriver {
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
   void imageGrayLevels(uint8_t levels[4]) const override;
+  void preparePowerOn(EpdBus& bus) override;
   void powerOffBetweenFrames(EpdBus& bus) override;
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
 
@@ -91,7 +92,7 @@ class Ssd2677Driver : public PanelDriver {
   // exclusive: clear the high bit wherever the low bit is set.
   void sendPacked(EpdBus& bus, const uint8_t* hi, const uint8_t* lo, bool exclusive = false);
   bool ensureLsb();
-  void powerOn(EpdBus& bus, bool wait = true);
+  void powerOn(EpdBus& bus);
   void powerOffLater(EpdBus& bus);
   void settlePower(EpdBus& bus);
   void startRefresh(EpdBus& bus, const unsigned char* lut);

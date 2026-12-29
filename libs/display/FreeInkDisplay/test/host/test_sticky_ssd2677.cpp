@@ -196,6 +196,8 @@ int main(int argc, char** argv) {
   // diffs against the retained old plane; the rails stay on.
   Bytes white(48000, 0xFF);
   bus.clear();
+  s.preparePowerOn(bus);
+  assert(bus.writes.empty() && bus.waits == 0);  // OTP power sequence stays synchronous
   bool waited = false;
   bus.onRefreshWait = [&] {
     assert(bus.writes.back().command == 0x12);

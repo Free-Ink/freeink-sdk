@@ -10,7 +10,8 @@ from common import SOURCE, header, structs
 WEIGHTS = ("Regular", "Bold")
 STEP = 8  # Font units in one step of a stored point
 NONE = -128
-ZWJ, BEH = "\u200d", "\u0628"
+ZWJ, ALEF, BEH = "\u200d", "\u0627", "\u0628"
+ISOLATED_AFTER_ALEF = (0xFEE9,)  # On its own, a heh has a wider glyph
 SHIN, SHIN_DOT, HOLAM = 0x05E9, 0x05C1, 0x05B9
 HEBREW = range(0x05D0, 0x05F3)
 # Letters and joined forms. Compatibility ligatures are left out, except lam-alef.
@@ -41,26 +42,35 @@ class Script:
         paths = [SOURCE / f"{name}-{weight}.ttf" for weight in WEIGHTS]
         self.hb = uharfbuzz
         self.fonts = [uharfbuzz.Font(uharfbuzz.Face(path.read_bytes())) for path in paths]
+        self.sources = [TTFont(path) for path in paths]
         for path, weight in zip(paths, WEIGHTS):
             check_outlines(path, weight, [*letters, *marks])
-        cmap = TTFont(paths[0]).getBestCmap()
+        cmap = self.sources[0].getBestCmap()
         self.tag, self.probes = tag, probes
         self.letters = [cp for cp in letters if cp in cmap and unicodedata.category(chr(cp)) in ("Lo", "Lm")]
         self.marks = [cp for cp in marks if cp in cmap and unicodedata.category(chr(cp)) == "Mn"]
 
-    def place(self, weight, text, mark):
-        """Position of the last `mark` in `text` from the left edge of the word, or None."""
-        font = self.fonts[weight]
+    def shape(self, weight, text):
         buffer = self.hb.Buffer()
         buffer.add_str(text)
         buffer.direction, buffer.script = "rtl", self.tag
-        self.hb.shape(font, buffer, {"kern": False})
-        glyph, pen, found = font.get_nominal_glyph(mark), 0, None
-        for info, position in zip(buffer.glyph_infos, buffer.glyph_positions):
+        self.hb.shape(self.fonts[weight], buffer, {"kern": False})
+        return list(zip(buffer.glyph_infos, buffer.glyph_positions))
+
+    def place(self, weight, text, mark):
+        """Position of the last `mark` in `text` from the left edge of the word, or None."""
+        glyph, pen, found = self.fonts[weight].get_nominal_glyph(mark), 0, None
+        for info, position in self.shape(weight, text):
             if info.codepoint == glyph and found is None:
                 found = (pen + position.x_offset, position.y_offset)
             pen += position.x_advance
         return found if found != (0, 0) else None
+
+    def width_change(self, weight, letter, text, before):
+        """How much wider the glyph of `letter` is than the one Noto uses for `text` after `before`."""
+        font = self.sources[weight]
+        shaped = sum(p.x_advance for i, p in self.shape(weight, before + text) if i.cluster >= len(before))
+        return font["hmtx"][font.getBestCmap()[letter]][0] - shaped
 
     def points(self, weight, letter):
         """The place of every probe on a letter. A lam-alef has the lam's first, then the alef's."""
@@ -70,11 +80,17 @@ class Script:
             kind, text = decomposition[0], "".join(chr(int(cp, 16)) for cp in decomposition[1:])
         before = ZWJ if kind in ("<final>", "<medial>") else ""
         after = ZWJ if kind in ("<initial>", "<medial>") else ""
-        return [
+        if letter in ISOLATED_AFTER_ALEF:
+            before = ALEF
+        # Noto also has narrow and wide forms of some joined letters. The extra width is left of the dots.
+        change = self.width_change(weight, letter, text + after, before)
+        assert abs(change) < 50, f"U+{letter:04X} has another glyph in this context"
+        places = [
             self.place(weight, before + text[:end] + chr(probe) + text[end:] + after, probe)
             for end in range(1, len(text) + 1)
             for probe in self.probes
         ]
+        return [place and (place[0] + change, place[1]) for place in places]
 
     def describe(self, mark, points):
         """Slot, shift from the probe of that slot, and height for the next mark. None if it has no anchor."""

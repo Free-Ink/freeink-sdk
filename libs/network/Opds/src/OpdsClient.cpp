@@ -128,6 +128,7 @@ OpdsClient::FetchStatus OpdsClient::fetchFeed(const std::string& url, OpdsFeedPa
   // Resolve localized (language-map) titles to the UI language.
   parser.setPreferredLanguage(primarySubtag(acceptLang).c_str());
   authDirty = false;
+  credentialsMissingFlag = false;
   // A catalog with a guest view answers 200 without credentials, so no 401
   // would ever ask for the login. Offer the configured login to the server's
   // own origin first; a 401 still runs the handshake, which drops Basic.

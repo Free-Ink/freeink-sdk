@@ -307,6 +307,20 @@ int main() {
     assert(!client.authenticateDownload(ROOT));
     assert(client.credentialsMissing());
   }
+  // A prior missing-credentials result must not label a later redirected 401.
+  {
+    Transport http;
+    OpdsClient client(http);
+    client.setServer(ROOT, "", "", {});
+    http.replies = {{401, "", ""}, {401, BASIC_DOC, ""}};
+    OpdsFeedParser first;
+    assert(client.fetchFeed(ROOT, first) == OpdsClient::FetchStatus::CredentialsMissing);
+    http.replies = {{401, "", "", true}};
+    OpdsFeedParser second;
+    assert(client.fetchFeed(ROOT, second) == OpdsClient::FetchStatus::AuthFailed);
+    assert(!client.credentialsMissing());
+    assert(http.replies.empty());
+  }
   {
     Transport http;
     OpdsClient client(http);

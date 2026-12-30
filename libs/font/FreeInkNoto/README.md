@@ -8,7 +8,7 @@ For optional files, see [building and reading regional .inkfont families](CARD-F
 |---|---|
 | Latin, Greek and Cyrillic | Sans and Serif, each in regular, bold, italic and bold italic |
 | Arabic, Hebrew, Ethiopic and further Latin | regular and bold |
-| Chinese and Japanese | 10,891 Han, kana and related characters, with regional forms, one weight. Korean text gets the Japanese forms |
+| Chinese and Japanese | 10,891 Han, kana and related characters with regional forms. Optional bold for Han ideographs. Korean text gets the Japanese forms |
 | Korean | all 11,172 syllables, one weight |
 | Phonetic letters (IPA), for pronunciations in dictionaries | regular, made heavier for bold |
 | Chinese and Japanese signs and extra characters such as ☆ ① ㈱ ⑴ ㈠ 㗎, 157 drawings | regular |
@@ -86,7 +86,7 @@ Everything in `include/noto/*Data.h`, `MarkRules.h` and `MarkAnchors.h` is writt
 | `FreeInkSans-*.ttf`, `FreeInkSerif-*.ttf`, `FreeInkExtension-*.ttf` | Latin, Greek, Cyrillic, then Arabic, Hebrew, Ethiopic and more | `LatinData.h` |
 | `FreeInkMarks.ttf` | Thai, Lao, Thaana and other letters with marks | `MarkData.h` |
 | `Thai.ttf`, `Lao.ttf` | the rules that place the marks | `MarkRules.h` |
-| `Hebrew-*.ttf`, `Arabic-*.ttf` | the anchors of the Hebrew and Arabic marks | `MarkAnchors.h` |
+| `Hebrew-*.ttf`, `Arabic-*.ttf` | Hebrew pair spacing and anchors for Hebrew and Arabic marks | `MarkAnchors.h` |
 | `FreeInkDevanagari.ttf` to `FreeInkTelugu.ttf` | ten Indic scripts with their shaping tables | `ScriptData.h`, `LayoutData.h` |
 | `FreeInkWorld.ttf` | the other scripts | `ScriptData.h` |
 | `FreeInkHan.ttf`, `han.tsv`, `FreeInkHanSupplement.ttf`, `han-supplement.tsv` | Chinese and Japanese drawings by region | `HanData.h` |
@@ -176,6 +176,33 @@ The firmware does no fitting and needs no card data. The current tables take
 391,945 bytes, including the index. The outline uses 1,164 bytes of static RAM.
 Serialize drawing calls that share it. Each decode is bounded to a single
 drawing and its referenced components in mapped flash.
+
+### Bold Han for gray text
+
+Include `noto/HanBold.h` in a CJK build. If `noto::han::bold::supports(glyph)`
+and the regular drawing exists, call `noto::han::bold::draw(glyph, region, px,
+box.top, box.width, box.height, work, pixels, capacity)`. It uses the regular
+metrics and shared Han scratch. Use a band workspace of at least two rows.
+Keep the same weight across the black and gray planes and include weight,
+size and region in the bitmap cache key. For monochrome text use the regular
+drawing. Some fine distinctions disappear when a heavier outline is thresholded.
+
+Bold uses the regular contours. The renderer moves adjacent edges outward
+before rasterization. It limits the change at sharp corners and stroke ends
+and adds less ink to crowded characters. Rectangular counters keep at least
+a quarter of their width and height. The normal and bold paths use the
+same scan converter. If the bold path exceeds its limit, drawing falls back
+to regular. Check dense strokes and regional differences at reading sizes
+when changing the outlines or the offsets.
+
+### Hebrew spacing
+
+`noto::kerning::hebrew(left, right, pixels, bold)` takes two base letters
+in visual order after bidi reordering. It returns a signed adjustment in
+sixteenths of a pixel. Use it for measurement and drawing. Marks still
+attach to their base and have no advance. The compiler measures GPOS pairs
+with HarfBuzz for the 27 letters U+05D0 through U+05EA. Regular and bold
+share the pair index. Run `tools/build_data.py anchors` to regenerate it.
 
 ## Licences
 

@@ -2,6 +2,8 @@
 #include "FreeInkType.h"
 
 namespace freeink::noto::han {
+constexpr unsigned firstSign = 25072;  // End of the U+4E00..U+9FEF ideographs
+
 // Keep the fitter and the reader in the same pixel box. A full-width Han
 // drawing can extend a little past its advance. Kana use a taller box.
 constexpr inktype::Metrics box(unsigned glyph, unsigned px, bool hangul = false) {
@@ -11,7 +13,7 @@ constexpr inktype::Metrics box(unsigned glyph, unsigned px, bool hangul = false)
   if (glyph >= 25564 && glyph <= 25626) units = 500;
   if (hangul) units = 920;
   unsigned w = (1010 * px + 999) / 1000, top = (865 * px + 999) / 1000, h = top + (px + 9) / 10;
-  if (glyph >= 25072) {
+  if (glyph >= firstSign) {
     w = (units * px + 999) / 1000;
     top = (940 * px + 999) / 1000;
     h = top + (px + 3) / 4;

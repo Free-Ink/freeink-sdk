@@ -105,13 +105,18 @@ inline bool decode(const uint8_t* source, Outline& out, unsigned& hint) {
 
 inline Outline scratch;  // Kept off the render stack.
 
+// Some bold outlines exceed 24 crossings. Use one scan converter for both weights when the workspace fits.
+constexpr int maxCrossings = 28;
+
 template <int Rows>
 int draw(const uint8_t* source, unsigned px, int top, int width, int height, inktype::BandWorkspace<Rows>& work,
          uint8_t* pixels, size_t capacity) {
   const size_t bytes = size_t(width * height + 3) / 4;
   unsigned hint;
   if (bytes > capacity || !decode(source, scratch, hint)) return -1;
-  return raster(scratch, px, top, width, height, work, pixels, hint) ? int(bytes) : -1;
+  constexpr int crossings = Rows > 1 ? maxCrossings : inktype::MAX_HITS;
+  static_assert(inktype::BandWorkspace<Rows>::capacity >= crossings);
+  return raster<Rows, crossings>(scratch, px, top, width, height, work, pixels, hint) ? int(bytes) : -1;
 }
 #else
 inline const uint8_t* find(unsigned, HanRegion) { return nullptr; }

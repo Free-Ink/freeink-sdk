@@ -1,5 +1,6 @@
 // Draws every glyph and checks its size, its limits and that both workspaces agree.
 #include <FreeInkNoto.h>
+#include <noto/HanBold.h>
 #include <noto/MarkAnchors.h>
 #include <noto/SymbolData.h>
 #include <noto/Text.h>
@@ -35,6 +36,7 @@ static void add(const void* data, size_t bytes) {
 static unsigned drawAll(const noto::Font& font, unsigned from, unsigned to, noto::HanRegion region) {
   static inktype::BandWorkspace<12> fast;
   static inktype::BandWorkspace<1> small;
+  static inktype::BandWorkspace<2> twoRows;
   unsigned drawn = 0;
   for (unsigned glyph = from; glyph < to; ++glyph) {
     noto::Glyph box{};
@@ -49,6 +51,7 @@ static unsigned drawAll(const noto::Font& font, unsigned from, unsigned to, noto
     if (size < 0 && glyph >= noto::han::first && glyph < noto::hangul::first && !noto::han::find(glyph, region)) continue;
     CHECK(size == box.bytes, "glyph %u at %u: %d bytes, expected %u", glyph, font.size, size, box.bytes);
     CHECK(noto::draw(font, glyph, box, region, small, b.data(), b.size()) == size && a == b, "glyph %u: bands", glyph);
+    CHECK(noto::draw(font, glyph, box, region, twoRows, b.data(), b.size()) == size && a == b, "glyph %u: two rows", glyph);
     CHECK(noto::draw(font, glyph, box, region, fast, b.data(), b.size() - 1) < 0, "glyph %u: short buffer", glyph);
     add(a.data(), a.size());
     ++drawn;
@@ -133,9 +136,61 @@ void checkAnchors() {
   }
 }
 
+static void checkHebrewPairs() {
+  namespace anchors = noto::anchors;
+  unsigned previous = 0;
+  for (const unsigned entry : anchors::hebrewPairs) {
+    const unsigned key = entry >> 6;
+    CHECK(key < 27 * 27 && key + 1 > previous, "Hebrew pair order %u", key);
+    CHECK(2 * (entry & 63) + 1 < std::size(anchors::hebrewShifts), "Hebrew shift %u", key);
+    previous = key + 1;
+  }
+  CHECK(noto::kerning::hebrew(0x05DB, 0x05D0, 29, false) == -3, "regular Hebrew");
+  CHECK(noto::kerning::hebrew(0x05DB, 0x05D0, 29, true) == -5, "bold Hebrew");
+  CHECK(noto::kerning::hebrew(0x05D0, 0x05DB, 29, true) == 0, "visual order");
+  CHECK(noto::kerning::hebrew(0x05DB, 'a', 29, true) == 0, "other scripts");
+}
+
+#if FREEINK_NOTO_CJK
+static void checkBoldHan() {
+  namespace han = noto::han;
+  inktype::BandWorkspace<1> narrow;
+  inktype::BandWorkspace<2> small;
+  inktype::BandWorkspace<12> large;
+  CHECK(!han::bold::supports(han::firstSign), "signs");
+  CHECK(!han::bold::supports(noto::glyphFor(0x304B)), "kana");
+  CHECK(!han::bold::supports(noto::glyphFor(0xAC00)), "Hangul");
+  for (unsigned px : {17, 29, 46}) {
+    const auto font = noto::font(false, noto::Style::Regular, px);
+    // Bold U+91C5 needs more than 24 crossings and would fall back to regular.
+    for (unsigned cp : {0x4E2Du, 0x9AA8u, 0x76F4u, 0x9119u, 0x91C5u}) {
+      const unsigned glyph = noto::glyphFor(cp);
+      noto::Glyph box{};
+      noto::metrics(font, glyph, box);
+      std::vector<uint8_t> regular(box.bytes), a(box.bytes), b(box.bytes);
+      for (auto region : {noto::HanRegion::Simplified, noto::HanRegion::Traditional, noto::HanRegion::Japanese}) {
+        auto draw = [&](auto& work, auto& mask, size_t bytes) {
+          return han::bold::draw(glyph, region, px, box.top, box.width, box.height, work, mask.data(), bytes);
+        };
+        CHECK(noto::draw(font, glyph, box, region, large, regular.data(), regular.size()) == box.bytes, "regular %x", cp);
+        CHECK(han::draw(han::find(glyph, region), px, box.top, box.width, box.height, narrow, a.data(), a.size()) ==
+                  box.bytes && a == regular, "regular bands %x", cp);
+        CHECK(draw(large, a, a.size()) == box.bytes && a != regular, "bold %x", cp);
+        CHECK(draw(small, b, b.size()) == box.bytes && a == b, "bold bands %x", cp);
+        CHECK(draw(large, b, b.size() - 1) < 0 && a == b, "short bold buffer %x", cp);
+      }
+    }
+  }
+}
+#endif
+
 int main() {
   checkText();
   checkAnchors();
+  checkHebrewPairs();
+#if FREEINK_NOTO_CJK
+  checkBoldHan();
+#endif
   const auto region = noto::HanRegion::Simplified;
   unsigned drawn = 0;
 #if FREEINK_NOTO_SERIF

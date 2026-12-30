@@ -1,6 +1,6 @@
 #pragma once
 
-// Text to glyphs: the glyph of every character, ligatures, and kerning for Latin, Greek and Cyrillic.
+// Text to glyphs: character lookup, ligatures, and kerning for Latin, Greek, Cyrillic and Hebrew.
 //
 // The tables are constants. A caller can copy them into its own structures when it is compiled, and only
 // the copies take flash. Text in scripts that need shaping uses LayoutData.h and MarkRules.h as well.
@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 
+#include "MarkAnchors.h"
 #include "TextData.h"
 
 namespace freeink {
@@ -30,6 +31,27 @@ constexpr int glyphFor(const uint32_t codepoint) {
 }
 
 namespace kerning {
+
+// Visual neighbors, after bidi reordering. The low six bits select a regular/bold pair of shifts.
+constexpr int8_t hebrew(uint32_t left, uint32_t right, unsigned pixels, bool bold) {
+  constexpr unsigned first = 0x05D0, count = 27;
+  if (left - first >= count || right - first >= count || pixels > 47) return 0;
+  const unsigned key = (left - first) * count + (right - first);
+  size_t lo = 0, hi = sizeof(anchors::hebrewPairs) / sizeof(anchors::hebrewPairs[0]);
+  while (lo < hi) {
+    const size_t mid = (lo + hi) / 2;
+    const unsigned entry = anchors::hebrewPairs[mid];
+    if ((entry >> 6) < key) {
+      lo = mid + 1;
+    } else if ((entry >> 6) > key) {
+      hi = mid;
+    } else {
+      const int shift = anchors::hebrewShifts[2 * (entry & 63) + bold];
+      return int8_t((shift * int(pixels) * 16 + (shift < 0 ? -500 : 500)) / 1000);
+    }
+  }
+  return 0;
+}
 
 constexpr size_t unitCount = sizeof(units) / sizeof(units[0]);
 

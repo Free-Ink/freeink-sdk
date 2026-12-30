@@ -5,7 +5,7 @@ without the tables. The places are stored for each letter, and for the joined Ar
 """
 import unicodedata
 
-from common import SOURCE, header, structs
+from common import SOURCE, array, header, structs
 
 WEIGHTS = ("Regular", "Bold")
 STEP = 8  # Font units in one step of a stored point
@@ -50,11 +50,11 @@ class Script:
         self.letters = [cp for cp in letters if cp in cmap and unicodedata.category(chr(cp)) in ("Lo", "Lm")]
         self.marks = [cp for cp in marks if cp in cmap and unicodedata.category(chr(cp)) == "Mn"]
 
-    def shape(self, weight, text):
+    def shape(self, weight, text, kern=False):
         buffer = self.hb.Buffer()
         buffer.add_str(text)
         buffer.direction, buffer.script = "rtl", self.tag
-        self.hb.shape(self.fonts[weight], buffer, {"kern": False})
+        self.hb.shape(self.fonts[weight], buffer, {"kern": kern})
         return list(zip(buffer.glyph_infos, buffer.glyph_positions))
 
     def place(self, weight, text, mark):
@@ -128,6 +128,36 @@ class Script:
         return abs(stacked[1] - alone[1]) if stacked else 0
 
 
+def hebrew_pairs(script):
+    """Store nonzero pairs in the left-to-right order used by the drawing loop."""
+    alphabet = range(0x05D0, 0x05EB)
+    values, pairs = {}, []
+    for left in alphabet:
+        for right in alphabet:
+            text = chr(right) + chr(left)
+            shifts = []
+            for weight, font in enumerate(script.fonts):
+                assert font.face.upem == 1000
+                plain = script.shape(weight, text)
+                kerned = script.shape(weight, text, kern=True)
+                assert len(plain) == len(kerned) == 2
+                for i, cp in enumerate((left, right)):
+                    info, pos = plain[i]
+                    glyph, adjusted = kerned[i]
+                    assert info.codepoint == glyph.codepoint == font.get_nominal_glyph(cp)
+                    assert adjusted.y_offset == pos.y_offset and adjusted.y_advance == pos.y_advance
+                    shift = adjusted.x_advance - pos.x_advance
+                    assert shift == adjusted.x_offset - pos.x_offset and (i or not shift)
+                shifts.append(shift)
+            if any(shifts):
+                slot = values.setdefault(tuple(shifts), len(values))
+                assert slot < 64 and all(-128 <= x < 128 for x in shifts)
+                key = (left - alphabet.start) * len(alphabet) + right - alphabet.start
+                pairs.append((key << 6) | slot)
+    return (array("uint16_t", "hebrewPairs", pairs) +
+            array("int8_t", "hebrewShifts", (v for pair in values for v in pair)))
+
+
 def mark_anchors():
     scripts = [
         Script("Hebrew", "Hebr", HEBREW, range(0x0591, 0x05C8), (0x05B4, 0x05BD, 0x05BC, 0x05BF, HOLAM)),
@@ -161,5 +191,6 @@ def mark_anchors():
             "struct Mark { uint16_t codepoint; int16_t x[2]; int8_t y[2]; uint8_t slot, rise[2]; };\n"
             "struct Point { int8_t x, y; };\n" +
             structs("Letters", "letters", ranges) + structs("Mark", "marks", marks) +
-            structs("Point", "regular", rows[0]) + structs("Point", "bold", rows[1]))
+            structs("Point", "regular", rows[0]) + structs("Point", "bold", rows[1]) +
+            hebrew_pairs(scripts[0]))
     return header("MarkAnchors.h", body, space="anchors")

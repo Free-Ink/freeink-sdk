@@ -2132,6 +2132,98 @@ static void testWs397() {
   display.releaseBuffers();
 }
 
+template <typename Driver>
+static void testUcIdlePowerOff() {
+  Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  const auto page = frame(41), next = frame(73);
+  const Bytes zero(48000, 0);
+  const auto countCmd = [&](uint8_t cmd) {
+    unsigned n = 0;
+    for (const auto& w : bus.writes) n += w.command == cmd;
+    return n;
+  };
+
+  // Freshly initialized panel is off and does not need idle power-off.
+  assert(!d.needsControllerIdle());
+  d.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+  assert(d._isScreenOn && !d.needsControllerIdle());
+
+  // Stay awake through 1999 ms, then park at 2000 ms (idempotent).
+  // millis() in pro_stubs increments fakeMillis by 1 on each call.
+  fakeMillis = d._lastRefreshMs + 1997UL;
+  assert(!d.needsControllerIdle());
+  bus.clear();
+  d.controllerIdle(bus);
+  assert(bus.writes.empty() && d._isScreenOn);
+
+  assert(d.needsControllerIdle());
+  bus.clear();
+  d.controllerIdle(bus);
+  d.controllerIdle(bus);
+  assert(countCmd(0x02) == 1 && !d._isScreenOn && !d.needsControllerIdle());
+
+  // Next Fast refresh powers back on, restores VCOM_DC, and stays partial (PTIN 0x91).
+  bus.clear();
+  d.display(bus, next.data(), nullptr, RefreshMode::Fast, false);
+  assert(countCmd(0x04) == 1 && countCmd(0x91) == 1 && lastRegister(bus, 0x82) == 0x14 && d._isScreenOn);
+
+  // Unsigned millis() wraparound across ULONG_MAX.
+  fakeMillis = ~0UL - 500UL;
+  d.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  fakeMillis = d._lastRefreshMs + 1998UL;
+  assert(!d.needsControllerIdle());
+  assert(d.needsControllerIdle());
+  bus.clear();
+  d.controllerIdle(bus);
+  assert(countCmd(0x02) == 1 && !d._isScreenOn);
+
+  // Do not park in the middle of a multi-step grayscale upload.
+  d.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  d.copyGrayscaleLsb(bus, zero.data());
+  fakeMillis = d._lastRefreshMs + 5000UL;
+  assert(!d.needsControllerIdle());
+  d.copyGrayscaleMsb(bus, zero.data());
+  d.displayGray(bus, page.data(), false, nullptr, false);
+  fakeMillis = d._lastRefreshMs + 2000UL;
+  assert(d.needsControllerIdle());
+  bus.clear();
+  d.controllerIdle(bus);
+  assert(countCmd(0x02) == 1 && !d._isScreenOn);
+  free(d._grayBase);
+
+  // Through FreeInkDisplay with an in-flight one-pass text-AA refresh: never park
+  // while BUSY is still active, then finish and power off once idle >= 2000 ms.
+  Driver fd;
+  FreeInkDisplay disp(12, 11, 13, 18, 14, 6);
+  disp._driver = &fd;
+  disp.begin();
+  std::memcpy(disp.getFrameBuffer(), page.data(), page.size());
+  disp.displayBuffer(FreeInkDisplay::FULL_REFRESH);
+  disp.setReaderRefresh(true);
+  assert(disp.displayGrayscaleBase(GrayscaleMode::Overlay, FreeInkDisplay::FAST_REFRESH));
+  disp.writeGrayscalePlaneStrip(FreeInkDisplay::GRAY_PLANE_LSB, zero.data(), 0, 480);
+  disp.writeGrayscalePlaneStrip(FreeInkDisplay::GRAY_PLANE_MSB, zero.data(), 0, 480);
+  disp.displayGrayBuffer(false);
+  assert(disp.isRefreshPending() && fd.grayRefreshInFlight());
+
+  bool panelBusy = true;
+  disp._bus.readBusy = [&] { return panelBusy; };
+  fakeMillis = fd._lastRefreshMs + 5000UL;
+  assert(!disp.needsControllerIdle());
+
+  panelBusy = false;
+  assert(disp.needsControllerIdle());
+  disp._bus.clear();
+  disp.controllerIdle();
+  unsigned pofs = 0;
+  for (const auto& w : disp._bus.writes) pofs += w.command == 0x02;
+  assert(pofs == 1 && !fd._isScreenOn && !disp.isRefreshPending() && !disp.needsControllerIdle());
+  disp.releaseBuffers();
+  free(fd._grayBase);
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "ws397") == 0) {
     testWs397();
@@ -2194,6 +2286,8 @@ int main(int argc, char** argv) {
     testTextAaAllocationFailure<Uc8279X4Driver>();
     testX4VcomHistory<Uc8179Driver>();
     testX4VcomHistory<Uc8279X4Driver>();
+    testUcIdlePowerOff<Uc8179Driver>();
+    testUcIdlePowerOff<Uc8279X4Driver>();
     for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69, 0x41, 0x42}) {
       BoardConfig::ACTIVE.displayControllerVariant = variant;
       testOnePassText<Uc8279X4Driver>();

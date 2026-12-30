@@ -301,6 +301,7 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
 
   _isScreenOn = false;
   _vcomDefault = false;
+  _lastRefreshMs = 0;
   _grayRefreshedOnce = false;
 }
 
@@ -414,6 +415,7 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom
     bus.waitBusy(tag);
     _isScreenOn = true;
     _vcomDefault = false;
+    _lastRefreshMs = millis();
   }
   if (_s3Stock && !_vcomDefault && !keepVcom) {
     bus.cmd(CMD_VCOM_DC);
@@ -578,11 +580,13 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   streamPlane(bus, CMD_DTM1, fb);
   _oldPlaneValid = true;
   _needFullClear = false;
+  _lastRefreshMs = millis();
 
   if (_pendingTurnOff) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8279x4_POF");
     _isScreenOn = false;
+    _vcomDefault = false;
   }
 }
 
@@ -612,13 +616,31 @@ void Uc8279X4Driver::deepSleep(EpdBus& bus) {
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
+  _lastRefreshMs = 0;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8279x4 power-down");
     _isScreenOn = false;
+    _vcomDefault = false;
   }
   bus.cmd(CMD_DEEP_SLEEP);
   bus.data(0xA5);
+}
+
+bool Uc8279X4Driver::needsControllerIdle() const {
+  constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
+  return _isScreenOn && !_pendingRefresh && !_textAa.active() && !_directGrayPass && !_absoluteGrayPlanes &&
+         !_absoluteInput && millis() - _lastRefreshMs >= IDLE_POWER_OFF_MS;
+}
+
+void Uc8279X4Driver::controllerIdle(EpdBus& bus) {
+  if (!needsControllerIdle()) return;
+  finishTextPage(bus);
+  if (!_isScreenOn) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" 8279x4_IDLE_POF");
+  _isScreenOn = false;
+  _vcomDefault = false;
 }
 
 // --- 4-level grayscale (anti-aliasing) --------------------------------------
@@ -785,6 +807,7 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   bus.data(_cfg.psr0);
   bus.data(psr1());
   bus.cmd(CMD_DISPLAY_REFRESH);
+  _lastRefreshMs = millis();
   // Like stock, update the charge history while the waveform runs and return;
   // displayFinish() waits it out. A failed refresh discards the history.
   _grayRefreshedOnce = true;
@@ -877,6 +900,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
 
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy((_directGrayPass ? " 8279x4_DIRECT_GRAY_DRF" : " 8279x4_gray"));
+  _lastRefreshMs = millis();
   if (imagePacket) {
     bus.cmd(CMD_PLL);
     bus.data(pll());
@@ -1004,6 +1028,7 @@ void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy(" 8279x4_gray_pre_DRF");
   bus.cmd(CMD_PARTIAL_OUT);
+  _lastRefreshMs = millis();
 }
 
 void Uc8279X4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {

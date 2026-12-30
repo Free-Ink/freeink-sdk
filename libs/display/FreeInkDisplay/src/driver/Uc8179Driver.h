@@ -70,6 +70,8 @@ class Uc8179Driver : public PanelDriver {
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  bool needsControllerIdle() const override;
+  void controllerIdle(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
   // Measured on an X4 Pro with a gray chart through the sleep image path: dark
   // and light gray at 0.24 and 0.70 of the way from black to white.
@@ -188,6 +190,7 @@ class Uc8179Driver : public PanelDriver {
   uint8_t _directGrayPlanes = 0;
 
   bool _isScreenOn = false;
+  unsigned long _lastRefreshMs = 0;
   // Force the first refresh after begin() to a full flash, so a partial update
   // never runs against an unknown on-screen state (e.g. a retained boot image).
   bool _needFullClear = true;

@@ -75,6 +75,8 @@ class Uc8279X4Driver : public PanelDriver {
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  bool needsControllerIdle() const override;
+  void controllerIdle(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
   void imageGrayLevels(uint8_t levels[4]) const override;
 
@@ -170,6 +172,7 @@ class Uc8279X4Driver : public PanelDriver {
   uint32_t _bufferSize;
 
   bool _isScreenOn = false;
+  unsigned long _lastRefreshMs = 0;
   bool _needFullClear = true;
   bool _oldPlaneValid = false;
 

@@ -205,6 +205,7 @@ void Uc8179Driver::initController(EpdBus& bus) {
 
   _isScreenOn = false;
   _vcomDefault = false;
+  _lastRefreshMs = 0;
   _grayRefreshedOnce = false;
   _bwPlanesSynced = false;
   _textAaRestoreOwed = false;
@@ -263,6 +264,7 @@ void Uc8179Driver::powerOn(EpdBus& bus, const char* tag) {
     bus.waitBusy(tag);
     _isScreenOn = true;
     _vcomDefault = false;
+    _lastRefreshMs = millis();
   }
   if (_s3Stock && !_vcomDefault) {
     bus.cmd(CMD_VCOM_DC);
@@ -356,11 +358,13 @@ void Uc8179Driver::transitionGrayscaleBaseFinish(EpdBus& bus, const uint8_t* fb,
   _bwPlanesSynced = true;
   _redriveAfterGray = false;
   _needFullClear = false;
+  _lastRefreshMs = millis();
 
   if (turnOff && _isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8179_gray_base_POF");
     _isScreenOn = false;
+    _vcomDefault = false;
   }
 }
 
@@ -574,11 +578,13 @@ void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   _oldPlaneValid = true;
   _bwPlanesSynced = true;
   _needFullClear = false;
+  _lastRefreshMs = millis();
 
   if (_pendingTurnOff) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8179_POF");
     _isScreenOn = false;
+    _vcomDefault = false;
   }
 }
 
@@ -602,13 +608,31 @@ void Uc8179Driver::deepSleep(EpdBus& bus) {
   _directGrayPlanes = 0;
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
+  _lastRefreshMs = 0;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8179 power-down");
     _isScreenOn = false;
+    _vcomDefault = false;
   }
   bus.cmd(CMD_DEEP_SLEEP);
   bus.data(0xA5);
+}
+
+bool Uc8179Driver::needsControllerIdle() const {
+  constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
+  return _isScreenOn && !_pendingRefresh && !_pendingGrayBase && !_textAa.active() && !_directGrayPass &&
+         !_absoluteGrayPlanes && !_absoluteInput && millis() - _lastRefreshMs >= IDLE_POWER_OFF_MS;
+}
+
+void Uc8179Driver::controllerIdle(EpdBus& bus) {
+  if (!needsControllerIdle()) return;
+  finishTextPage(bus);
+  if (!_isScreenOn) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" 8179_IDLE_POF");
+  _isScreenOn = false;
+  _vcomDefault = false;
 }
 
 // --- 4-level grayscale (anti-aliasing) --------------------------------------
@@ -855,6 +879,7 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   bus.data(vcom);
   _vcomDefault = vcom == _vcomDc;
   bus.cmd(CMD_DISPLAY_REFRESH);
+  _lastRefreshMs = millis();
   // Like stock, update the charge history while the waveform runs. Both
   // planes are already in controller RAM; a failed refresh discards it.
   int doses[4];
@@ -909,6 +934,7 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     }
     bus.cmd(CMD_DISPLAY_REFRESH);
     bus.waitBusy(" 8179_DIRECT_GRAY_DRF");
+    _lastRefreshMs = millis();
     _directGrayPass = false;
     _directGrayPlanes = 0;
     _absoluteInput = false;
@@ -958,6 +984,7 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
   powerOn(bus, " 8179_gray_PON");
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy(" 8179_gray_split_DRF");
+  _lastRefreshMs = millis();
   if (slowerImageWaveform) {
     bus.cmd(CMD_PLL_CONTROL);
     bus.data(PLL_50_HZ);

@@ -11,6 +11,12 @@ struct WireStub {
   std::vector<uint8_t> tx, rx;
   uint8_t address = 0, mode = 0xF7;
   unsigned offset = 0;
+  bool ftPresent = false, tmaPresent = true, ftReadFails = false;
+  uint8_t ftReg = 0;
+  std::vector<uint8_t> ftFrame = std::vector<uint8_t>(11, 0xff);
+  bool ftSleep = false;
+  std::vector<std::vector<uint8_t>> ftWrites;
+
   uint8_t maxContacts = 4;
   uint8_t stockDistance = 30, distance = 30;
   bool rejectDistance = false;
@@ -41,7 +47,14 @@ struct WireStub {
     sync();
   }
   int endTransmission(bool = true) {
-    if (address != 0x24) return 2;
+    if (address == 0x2E) {
+      if (!ftPresent || tx.empty()) return 2;
+      ftReg = tx[0];
+      ftWrites.push_back(tx);
+      if (tx == std::vector<uint8_t>{0xA5, 0x03}) ftSleep = true;
+      return 0;
+    }
+    if (address != 0x24 || !tmaPresent) return 2;
     writes.push_back(tx);
     if (tx == std::vector<uint8_t>{5, 0, 0, 8}) {
       ++wakeCommands;
@@ -87,6 +100,13 @@ struct WireStub {
   int requestFrom(uint8_t a, uint8_t n, uint8_t) {
     rx.clear();
     offset = 0;
+    if (a == 0x2E && ftPresent) {
+      if (ftReg == 0xA3 && n == 6)
+        rx = {0x64, 0, 0, 3, 0, 0};
+      else if (ftReg == 0x02 && n == 11 && !ftReadFails)
+        rx = ftFrame;
+      return rx.size();
+    }
     if (a != 0x24 || reports.empty()) {
       if (n == 2) rx = {0, 0};
       return rx.size();

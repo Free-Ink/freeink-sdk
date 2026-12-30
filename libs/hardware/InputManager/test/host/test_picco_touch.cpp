@@ -238,6 +238,137 @@ static void checkTapRefinement() {
   Wire.sync();
 }
 
+// Exercise the actual FT6336U fallback through the same public SDK entry
+// point as the original Picco controller. Coordinates are raw portrait.
+static void ftFrame(InputManager& input, unsigned count, std::initializer_list<Finger> fingers, bool irq = true) {
+  Wire.ftFrame.assign(11, 0xff);
+  Wire.ftFrame[0] = static_cast<uint8_t>(count);
+  unsigned offset = 1;
+  for (const auto& f : fingers) {
+    assert(offset + 3 < Wire.ftFrame.size());
+    Wire.ftFrame[offset] = static_cast<uint8_t>((f.event << 6) | (f.x >> 8));
+    Wire.ftFrame[offset + 1] = static_cast<uint8_t>(f.x);
+    Wire.ftFrame[offset + 2] = static_cast<uint8_t>((f.id << 4) | (f.y >> 8));
+    Wire.ftFrame[offset + 3] = static_cast<uint8_t>(f.y);
+    offset += 6;
+  }
+  gpioLevels[11] = irq ? LOW : HIGH;
+  fakeNow += 60;
+  input.update();
+}
+
+static void checkFt6336() {
+  Wire = WireStub{};
+  Wire.tmaPresent = false;
+  Wire.ftPresent = true;
+  Wire.sync();
+  InputManager input;
+  input.begin();
+  assert(input.hasTouch() && input.supportsMultiTouch());
+  assert(Wire.ftWrites.size() >= 3);
+  float x, y, ex, ey, scale;
+  uint8_t n;
+  unsigned long duration;
+
+  ftFrame(input, 1, {{1, 100, 200}});
+  const auto point = input.getTouchPoint();
+  assert(point.valid && point.x == 200 && point.y == 379);
+  assert(input.getTouchSnapshot().count == 1 && input.wasTouchPressed());
+  ftFrame(input, 0, {}, false);
+  assert(input.wasTouchTap(x, y));
+  ftFrame(input, 1, {{1, 100, 200}});
+  ftFrame(input, 1, {{1, 100, 400, 2}}, false);
+  ftFrame(input, 0, {}, false);
+  assert(input.wasSwipe(x, y, ex, ey));
+
+  // Four directions, stable IDs despite reordered records, on first lift.
+  for (auto delta : {std::pair<int, int>{100, 0}, {-100, 0}, {0, 100}, {0, -100}}) {
+    ftFrame(input, 2, {{1, 180, 300}, {5, 280, 400}});
+    assert(input.getTouchSnapshot().count == 2 && !input.wasTouchPressed());
+    const auto a = Finger{1, static_cast<uint16_t>(180 + delta.first), static_cast<uint16_t>(300 + delta.second), 2};
+    const auto b = Finger{5, static_cast<uint16_t>(280 + delta.first), static_cast<uint16_t>(400 + delta.second), 2};
+    ftFrame(input, 2, {b, a}, false);
+    // The lifted record can occupy slot one; slot two still reports a live finger.
+    ftFrame(input, 1, {{a.id, a.x, a.y, 1}, b}, false);
+    assert(input.wasMultiTouchSwipe(n, x, y, ex, ey, duration) && n == 2);
+    if (delta.first) assert((ey - y) * delta.first < 0);
+    if (delta.second) assert((ex - x) * delta.second > 0);
+    assert(!input.wasSwipe(x, y, ex, ey) && !input.wasTouchTap(x, y));
+    ftFrame(input, 0, {}, false);
+    assert(!input.wasMultiTouchSwipe(n, x, y, ex, ey, duration) && !input.wasTouchTap(x, y));
+  }
+  // Pinch, spread and both rotations; the gesture engine is identical to TMA.
+  for (bool spread : {false, true}) {
+    ftFrame(input, 2,
+            spread ? std::initializer_list<Finger>{{1, 200, 400}, {5, 280, 400}}
+                   : std::initializer_list<Finger>{{1, 140, 400}, {5, 340, 400}});
+    ftFrame(input, 2,
+            spread ? std::initializer_list<Finger>{{1, 140, 400, 2}, {5, 340, 400, 2}}
+                   : std::initializer_list<Finger>{{1, 200, 400, 2}, {5, 280, 400, 2}});
+    ftFrame(input, 0, {}, false);
+    assert(input.wasMultiTouchPinch(scale, x, y, duration) && ((scale > 1) == spread));
+    assert(!input.wasTouchTap(x, y) && !input.wasSwipe(x, y, ex, ey));
+  }
+  for (bool cw : {false, true}) {
+    ftFrame(input, 2, {{1, 140, 400}, {5, 340, 400}});
+    ftFrame(input, 2,
+            cw ? std::initializer_list<Finger>{{1, 240, 300, 2}, {5, 240, 500, 2}}
+               : std::initializer_list<Finger>{{1, 240, 500, 2}, {5, 240, 300, 2}});
+    ftFrame(input, 0, {}, false);
+    assert(input.wasMultiTouchRotation(scale, x, y, duration) && std::abs(scale) > 45);
+    assert(!input.wasTouchTap(x, y) && !input.wasSwipe(x, y, ex, ey));
+  }
+  // Staggered contact while stationary; late join after movement must not fire.
+  for (bool late : {false, true}) {
+    ftFrame(input, 1, {{1, 140, 300}});
+    if (late) ftFrame(input, 1, {{1, 140, 400, 2}});
+    ftFrame(input, 2, {{1, 140, 400, 2}, {5, 340, 400}});
+    ftFrame(input, 2, {{1, 140, 600, 2}, {5, 340, 600, 2}});
+    ftFrame(input, 0, {}, false);
+    assert(input.wasMultiTouchSwipe(n, x, y, ex, ey, duration) != late);
+    assert(!input.wasTouchTap(x, y));
+  }
+  // Replacement IDs and bad count/duplicate/out-of-range reports cannot
+  // complete a stale two-finger gesture or trigger a single-finger action.
+  for (unsigned fault = 0; fault < 4; ++fault) {
+    ftFrame(input, 2, {{1, 140, 300}, {5, 340, 300}});
+    ftFrame(input, 2, {{1, 140, 500, 2}, {5, 340, 500, 2}});
+    if (fault == 0) ftFrame(input, 2, {{1, 140, 500, 2}, {1, 340, 500, 2}});
+    if (fault == 1) ftFrame(input, 2, {{1, 140, 500, 2}, {6, 340, 500, 2}});
+    if (fault == 2) ftFrame(input, 2, {{1, 140, 500, 2}});
+    if (fault == 3) ftFrame(input, 2, {{1, 140, 500, 2}, {5, 340, 900, 2}});
+    ftFrame(input, 0, {}, false);
+    assert(!input.wasMultiTouchSwipe(n, x, y, ex, ey, duration) && !input.wasTouchTap(x, y));
+  }
+  // Long press remains a one-contact gesture and uses the same thresholds.
+  ftFrame(input, 1, {{3, 120, 210}});
+  fakeNow += 650;
+  ftFrame(input, 1, {{3, 120, 210, 2}}, false);
+  assert(input.wasTouchLongPress(x, y));
+  input.suppressTouchContact();
+  ftFrame(input, 0, {}, false);
+  assert(!input.wasTouchTap(x, y));
+  // Broken I2C reads cannot manufacture release gestures.
+  ftFrame(input, 2, {{1, 140, 300}, {5, 340, 300}});
+  ftFrame(input, 2, {{1, 140, 500, 2}, {5, 340, 500, 2}});
+  Wire.ftReadFails = true;
+  fakeNow += 150;
+  input.update();
+  assert(!input.isTouchPressed() && !input.wasMultiTouchSwipe(n, x, y, ex, ey, duration));
+  Wire.ftReadFails = false;
+  ftFrame(input, 0, {}, false);
+  ftFrame(input, 1, {{3, 120, 210}});
+  ftFrame(input, 0, {}, false);
+  assert(input.wasTouchTap(x, y));
+  assert(input.prepareForDeepSleep() && Wire.ftSleep && !input.hasTouch());
+  input.begin();
+  assert(input.hasTouch() && input.supportsMultiTouch());
+  Wire.ftPresent = false;
+  input.begin();
+  assert(!input.hasTouch() && !input.supportsMultiTouch());
+  std::puts("Picco FT6336U fallback and multi-touch passed");
+}
+
 int main() {
   // Bootloader at power-up: the driver must send launch-app with the PIP CRC.
   gpioLevels[2] = gpioLevels[5] = gpioLevels[9] = gpioLevels[21] = gpioLevels[6] = 1;
@@ -487,4 +618,5 @@ int main() {
   }
 
   std::puts("Picco TMA525C touch and power-on initialization passed");
+  checkFt6336();
 }

@@ -481,6 +481,9 @@ class InputManager {
   };
   Tma525cCaps probeTma525c();
   bool pollTma525c(unsigned long now);  // True if more reports may follow a full batch.
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_FT5X06
+  void pollPiccoFt6336(unsigned long now);
+#endif
   enum class Tma525cReport : uint8_t { None, Contacts, Lifted };
   Tma525cReport readTma525cReport(unsigned long now);
   void releaseTma525c(unsigned long now);

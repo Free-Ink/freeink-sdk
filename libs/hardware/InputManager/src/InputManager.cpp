@@ -1003,7 +1003,7 @@ bool InputManager::supportsMultiTouch() const {
   if (!touchDataEnabled) return false;
 #if FREEINK_TOUCH_TMA525C
   if (BoardConfig::ACTIVE.touch.controller == BoardConfig::TouchController::Tma525c) {
-    return !piccoUseFt6336 && piccoMaxContacts >= 2;
+    return piccoUseFt6336 || piccoMaxContacts >= 2;
   }
 #endif
   if (BoardConfig::isMetalioEInk4Plus()) return true;  // FT6336U, two contacts
@@ -2835,6 +2835,11 @@ void InputManager::beginTma525c() {
     }
     if (ftOk) {
       touchDataEnabled = true;
+      touchSnapshot = {};
+      touchSnapshot.idsStable = true;
+      touchPressed = touchPressedEvent = touchReleasedEvent = false;
+      touchPoint.valid = false;
+      resetMultiTouchGesture();
       LOG_INF("INPUT", "Picco FT6336U touch initialized at 0x2E (id=0x%02X fw=0x%02X)", ftId[0], ftId[3]);
       return;
     }
@@ -2978,11 +2983,113 @@ InputManager::Tma525cCaps InputManager::probeTma525c() {
   return caps;
 }
 
+#if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_FT5X06
+void InputManager::pollPiccoFt6336(const unsigned long now) {
+  if (static_cast<int32_t>(now - touchReadAt) < 0) return;
+  touchReadAt = now + TOUCH_SAMPLE_DELAY_MS;
+  const auto& t = BoardConfig::ACTIVE.touch;
+  // INT pulses between reports. Poll through release while a contact is live.
+  if (t.irq >= 0 && digitalRead(t.irq) != LOW && !touchPressed) return;
+
+  // TD_STATUS (0x02) plus both four-byte coordinate/ID records at a six-byte stride.
+  // Read one coherent frame instead of two separate I2C transactions.
+  uint8_t frame[11] = {};
+  TouchSnapshot next{};
+  next.idsStable = true;
+  const auto release = [&]() {
+    if (touchPressed) {
+      touchReleasedEvent = true;
+      lastTouchHeldDurationMs = now - touchDownPoint.timestamp;
+      touchUpPoint = touchPoint;
+    }
+    touchPressed = false;
+    touchPoint.valid = false;
+  };
+  const auto badSample = [&]() {
+    // Missing/corrupt frames are not a gesture-ending lift. Cancel rather than
+    // inventing a tap or swipe if the controller stops reporting.
+    if (touchPressed && now - touchPoint.timestamp > 100) {
+      blockMultiTouchGesture();
+      cancelMultiTouchGesture();
+      touchSnapshot = {};
+      touchSnapshot.idsStable = true;
+      release();
+    }
+  };
+  if (!ft5x06ReadReg(0x02, frame, sizeof(frame))) {
+    badSample();
+    return;
+  }
+  const uint8_t reported = frame[0] & 0x0F;
+  if (reported > 2) {
+    if (touchPressed) blockMultiTouchGesture();
+    badSample();
+    return;
+  }
+
+  // TD_STATUS counts contacts; a lift record may precede the remaining active
+  // contact. Ignore unused slots once the reported number has been collected.
+  for (uint8_t i = 0; i < 2 && next.count < reported; ++i) {
+    const uint8_t* record = frame + 1 + i * 6;
+    const uint8_t event = record[0] >> 6;
+    const uint8_t id = record[2] >> 4;
+    if (event == 1 || event == 3 || id == 0x0F) continue;
+    const uint16_t rawX = (static_cast<uint16_t>(record[0] & 0x0F) << 8) | record[1];
+    const uint16_t rawY = (static_cast<uint16_t>(record[2] & 0x0F) << 8) | record[3];
+    const uint16_t sx = t.swapXY ? rawY : rawX;
+    const uint16_t sy = t.swapXY ? rawX : rawY;
+    // Preserve the existing edge clamping (stock coordinates may reach 480/800).
+    // Reject implausible coordinates or duplicate tracking IDs.
+    if (sx > t.rawMaxX + 1 || sy > t.rawMaxY + 1 || (next.count && next.points[0].id == id)) {
+      if (touchPressed) blockMultiTouchGesture();
+      badSample();
+      return;
+    }
+    TouchPoint point{true, mapTouchAxis(sx, t.rawMinX, t.rawMaxX, t.rawMaxX - t.rawMinX),
+                     mapTouchAxis(sy, t.rawMinY, t.rawMaxY, t.rawMaxY - t.rawMinY), now};
+    if (t.flipX) point.x = t.rawMaxX - t.rawMinX - point.x;
+    if (t.flipY) point.y = t.rawMaxY - t.rawMinY - point.y;
+    next.points[next.count++] = {id, point};
+  }
+  // Only an explicit zero-contact frame or a coherent set of live contacts
+  // may finish a gesture. Treat incomplete nonzero frames as read failures.
+  if (next.count != reported) {
+    if (touchPressed) blockMultiTouchGesture();
+    badSample();
+    return;
+  }
+  next.reportedCount = next.count;
+  if (touchPressed && touchSnapshot.count == 1 && next.count == 1 && touchSnapshot.points[0].id != next.points[0].id) {
+    blockMultiTouchGesture();  // do not inherit a replaced finger's origin
+  }
+  touchSnapshot = next;
+  updateMultiTouchGesture(touchSnapshot, now);
+  if (!next.count) {
+    release();
+    return;
+  }
+  touchPoint = next.points[0].point;
+  if (!touchPressed) {
+    touchPressed = true;
+    touchPressedEvent = true;
+    touchDownPoint = touchPoint;
+    touchMovedBeyondTapSlop = touchMovedBeyondTapReleaseSlop = false;
+  }
+  touchUpPoint = touchPoint;
+  const int dx = static_cast<int>(touchUpPoint.x) - static_cast<int>(touchDownPoint.x);
+  const int dy = static_cast<int>(touchUpPoint.y) - static_cast<int>(touchDownPoint.y);
+  if (absInt(dx) > TOUCH_TAP_SLOP_PX || absInt(dy) > TOUCH_TAP_SLOP_PX || next.count > 1)
+    touchMovedBeyondTapSlop = true;
+  if (absInt(dx) > TOUCH_TAP_RELEASE_SLOP_PX || absInt(dy) > TOUCH_TAP_RELEASE_SLOP_PX || next.count > 1)
+    touchMovedBeyondTapReleaseSlop = true;
+}
+#endif  // FREEINK_DEVICE_PICCO && FREEINK_TOUCH_FT5X06
+
 bool InputManager::pollTma525c(const unsigned long now) {
   if (!touchDataEnabled) return false;
 #if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_FT5X06
   if (piccoUseFt6336) {
-    pollFt5x06(now);
+    pollPiccoFt6336(now);
     return false;
   }
 #endif

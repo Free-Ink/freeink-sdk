@@ -181,6 +181,113 @@ static void testBorrowedBase(freeink::X4ProTextAa::Layout layout) {
   assert(shown == black && aa.base()[0] == gray);
 }
 
+static void testPassAndHoldGrayParity() {
+  std::mt19937 rng(67890);
+  // Check both 4-byte-aligned and non-multiple-of-4 plane sizes so the word
+  // loop and byte tail stay bit-identical to the scalar definition.
+  for (auto [wb, h] : std::array<std::pair<uint16_t, uint16_t>, 2>{{{100, 12}, {7, 3}}}) {
+    const size_t n = size_t(wb) * h;
+    for (bool passHoldsGray : {false, true}) {
+      freeink::X4ProTextAa aa(freeink::X4ProTextAa::Layout::AllPasses);
+      aa.allocate(true, wb, h);
+      aa.setPassHoldsGray(passHoldsGray);
+      std::vector<uint8_t> base(n), lo(n), hi(n), ink(n), hot(n), prevWhite(n), prevBlack(n);
+      bool onPanel = false, pageValid = false, chargeValid = false;
+      const freeink::TextPass passes[] = {freeink::TextPass::Clean, freeink::TextPass::HoldBlack,
+                                          freeink::TextPass::HoldBlack, freeink::TextPass::Periodic,
+                                          freeink::TextPass::HoldBlack};
+      for (auto pass : passes) {
+        for (size_t i = 0; i < n; ++i) {
+          base[i] = static_cast<uint8_t>(rng());
+          lo[i] = static_cast<uint8_t>(rng());
+          hi[i] = static_cast<uint8_t>(rng());
+          hot[i] = static_cast<uint8_t>(rng());
+        }
+        memcpy(aa._storage + n * 12, hot.data(), n);
+        aa._chargeValid = chargeValid;
+        aa.begin(base.data());
+        aa.stage(0, lo.data(), 0, h);
+        aa.stage(1, hi.data(), 0, h);
+        assert(aa.compose(pass));
+
+        std::vector<uint8_t> expLo(n), expHi(n), expWhite(n), expBlack(n), expMask(n);
+        const bool holdWhite = onPanel && pass != freeink::TextPass::Clean;
+        const bool holdBlack = onPanel && pageValid && pass == freeink::TextPass::HoldBlack;
+        const bool useHot = chargeValid && pass == freeink::TextPass::HoldBlack;
+        const bool holdGray = holdBlack && passHoldsGray;
+        for (size_t i = 0; i < n; ++i) {
+          const uint8_t gray = lo[i] | hi[i];
+          const uint8_t white = static_cast<uint8_t>(base[i] & ~gray);
+          const uint8_t black = static_cast<uint8_t>(~(base[i] | gray));
+          uint8_t hold = holdWhite ? static_cast<uint8_t>(white & ~ink[i]) : 0;
+          if (useHot) hold &= static_cast<uint8_t>(~hot[i]);
+          const uint8_t blackHold = holdBlack ? static_cast<uint8_t>(black & prevBlack[i]) : 0;
+          const uint8_t grayHold = holdGray ? static_cast<uint8_t>(gray & ~(prevWhite[i] | prevBlack[i])) : 0;
+          expLo[i] = static_cast<uint8_t>((gray & ~grayHold) | (white & ~hold));
+          expHi[i] = static_cast<uint8_t>(white | blackHold | grayHold);
+          expWhite[i] = white;
+          expBlack[i] = black;
+          expMask[i] = static_cast<uint8_t>(expLo[i] & ~expHi[i]);
+        }
+        assert(memcmp(aa.low(), expLo.data(), n) == 0);
+        assert(memcmp(aa.high(), expHi.data(), n) == 0);
+        std::vector<uint8_t> gotMask(n);
+        aa.writeGrayMask(gotMask.data());
+        assert(gotMask == expMask);
+        aa.finish(6, 6, 0, -6);
+        for (size_t i = 0; i < n; ++i) ink[i] = static_cast<uint8_t>(~expWhite[i]);
+        prevWhite = expWhite;
+        prevBlack = expBlack;
+        onPanel = pageValid = chargeValid = true;
+      }
+    }
+
+    // HoldGray mode (compose + finishHoldGray, full page and window).
+    freeink::X4ProTextAa hg;
+    hg.allocate(true, wb, h);
+    hg.setHoldGray(true);
+    std::vector<uint8_t> base(n), lo(n), hi(n), ink(n), wasGray(n);
+    bool onPanel = false;
+    for (int step = 0; step < 4; ++step) {
+      for (size_t i = 0; i < n; ++i) {
+        base[i] = static_cast<uint8_t>(rng());
+        lo[i] = static_cast<uint8_t>(rng());
+        hi[i] = static_cast<uint8_t>(rng());
+      }
+      hg.begin(base.data());
+      hg.stage(0, lo.data(), 0, h);
+      hg.stage(1, hi.data(), 0, h);
+      assert(hg.compose());
+      std::vector<uint8_t> expLo(n), expHi(n), expInk(n), expBase(n), expWasGray(n), expWhite(n);
+      for (size_t i = 0; i < n; ++i) {
+        const uint8_t gray = lo[i] | hi[i];
+        const uint8_t white = static_cast<uint8_t>(base[i] & ~gray);
+        const uint8_t hold = onPanel ? static_cast<uint8_t>(white & ~ink[i]) : 0;
+        const uint8_t grayHold = onPanel ? static_cast<uint8_t>(gray & wasGray[i]) : 0;
+        expLo[i] = static_cast<uint8_t>((gray & ~grayHold) | (white & ~hold));
+        expHi[i] = static_cast<uint8_t>(white | grayHold);
+        expWhite[i] = static_cast<uint8_t>(expHi[i] & ~gray);
+        expInk[i] = static_cast<uint8_t>(~expWhite[i]);
+        expBase[i] = static_cast<uint8_t>(expWhite[i] | gray);
+        expWasGray[i] = gray;
+      }
+      assert(memcmp(hg.low(), expLo.data(), n) == 0);
+      assert(memcmp(hg.high(), expHi.data(), n) == 0);
+      hg.finish(0, 0, 0, 0);
+      assert(memcmp(hg.ink(), expInk.data(), n) == 0);
+      assert(memcmp(hg.base(), expBase.data(), n) == 0);
+      assert(memcmp(hg.high(), expWhite.data(), n) == 0);
+      ink = expInk;
+      wasGray = expWasGray;
+      onPanel = true;
+    }
+    // Window update under HoldGray exercises the window branch of finishHoldGray.
+    assert(hg.beginWindow(base.data(), 0, 0, 8, 1));
+    hg.finish(0, 0, 0, 0);
+    for (size_t i = 0; i < n; ++i) assert(hg.high()[i] == static_cast<uint8_t>(~hg.ink()[i]));
+  }
+}
+
 int main() {
   using Layout = freeink::X4ProTextAa::Layout;
   for (auto layout : {Layout::NormalOnly, Layout::AllPasses}) {
@@ -188,5 +295,6 @@ int main() {
     testWindowTransitions(layout);
     testBorrowedBase(layout);
   }
+  testPassAndHoldGrayParity();
   puts("Text AA: scalar parity across 400 pages and all charge/median/code combinations passed");
 }

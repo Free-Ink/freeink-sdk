@@ -1624,7 +1624,8 @@ void testListPreviewPixels() {
       DisplayTarget fullTarget(full, W, H, WB, orientation);
       DisplayTarget cropTarget(cropped, W, H, WB, orientation);
       DisplayTarget maskTarget(mask, W, H, WB, orientation);
-      const DeviceContext device = makeDevice();
+      DeviceContext device = makeDevice(W, H);
+      device.rtl = rtl;
       InputSnapshot input;
       InteractionBuffer<16> fullHits, cropHits;
       Frame<16> fullFrame(fullTarget, device, input, fullHits);
@@ -1638,7 +1639,6 @@ void testListPreviewPixels() {
       props.rowHeight = 40;
       props.scrollIndicator = false;
       props.partialTrailingRow = true;
-      props.rtl = rtl;
       list(fullFrame, Rect{0, 0, W, 120}, props);
       list(cropFrame, Rect{0, 0, W, 103}, props);
       maskTarget.fill(Rect{0, 0, W, 103}, Paint::solid(Color::Black));
@@ -2033,110 +2033,199 @@ void testListLongValueGivesWayToLabel() {
   CHECK_EQ(bothLongDraw.ops[2].rect.width, 232);
 }
 
-// RTL mirrors list()'s row layout: icon and label move to the trailing
-// (right) edge, value/toggle move to the leading (left) edge. Verifies both
-// halves of the swap against the same single-row fixture in one pass.
-void testListRtlMirrorsIconAndValueSides() {
-  static const uint8_t iconBits[4] = {0, 0, 0, 0};
-  BitmapRef icon{iconBits, 16, 16, BitmapFormat::BW1, false};
-
-  ListItem item{};
-  item.label = "Setting";
-  item.value = "On";
-  item.icon = icon;
-
-  ListProps props;
-  props.items = &item;
-  props.count = 1;
-  props.rowHeight = 40;
-  props.valueInset = 4;
-  props.sidePadding = 0;  // zero out the default 8px inset so row math below is exact
-
-  DeviceContext device = makeDevice();
-  InputSnapshot input;
-
-  FakeDrawTarget ltrDraw;
-  InteractionBuffer<4> ltrInteractions;
-  Frame<4> ltrFrame(ltrDraw, device, input, ltrInteractions);
-  list(ltrFrame, Rect{0, 0, 480, 40}, props);
-
-  props.rtl = true;
-  FakeDrawTarget rtlDraw;
-  InteractionBuffer<4> rtlInteractions;
-  Frame<4> rtlFrame(rtlDraw, device, input, rtlInteractions);
-  list(rtlFrame, Rect{0, 0, 480, 40}, props);
-
-  // Icon: LTR hugs the row's left edge; RTL hugs the right edge.
-  size_t ltrIconIdx = 0, rtlIconIdx = 0;
-  for (size_t i = 0; i < ltrDraw.opCount; ++i)
-    if (ltrDraw.ops[i].kind == FakeDrawTarget::Op::Bitmap) ltrIconIdx = i;
-  for (size_t i = 0; i < rtlDraw.opCount; ++i)
-    if (rtlDraw.ops[i].kind == FakeDrawTarget::Op::Bitmap) rtlIconIdx = i;
-  CHECK_EQ(ltrDraw.ops[ltrIconIdx].rect.x, 0);
-  CHECK_EQ(rtlDraw.ops[rtlIconIdx].rect.x, 480 - 16);
-
-  // Value text: list() draws the value slot before the label, so the FIRST
-  // Text op is the value, not the last. LTR sits near the row's right edge;
-  // RTL sits near the left, just past the icon-free band start
-  // (band.x + valueInset).
-  size_t ltrValueIdx = 0, rtlValueIdx = 0;
-  for (size_t i = 0; i < ltrDraw.opCount; ++i) {
-    if (ltrDraw.ops[i].kind == FakeDrawTarget::Op::Text) {
-      ltrValueIdx = i;
-      break;
-    }
-  }
-  for (size_t i = 0; i < rtlDraw.opCount; ++i) {
-    if (rtlDraw.ops[i].kind == FakeDrawTarget::Op::Text) {
-      rtlValueIdx = i;
-      break;
-    }
-  }
-  CHECK(ltrDraw.ops[ltrValueIdx].rect.x > 400);  // right side in LTR
-  CHECK_EQ(rtlDraw.ops[rtlValueIdx].rect.x, 4);  // band.x(0) + valueInset(4) in RTL
+// Draws the same screen on an LTR and an RTL device and checks that every
+// operation and hit rect of the second is the reflection of the first.
+void checkRtlReflects(const Rect ltrRect, const Rect rtlRect) {
+  CHECK_EQ(rtlRect.x, 480 - ltrRect.x - ltrRect.width);
+  CHECK_EQ(rtlRect.y, ltrRect.y);
+  CHECK_EQ(rtlRect.width, ltrRect.width);
+  CHECK_EQ(rtlRect.height, ltrRect.height);
 }
 
-// Same swap, but for a toggle row instead of a value row: the switch itself
-// (not just its knob) must relocate, since activateSelectedRow-style callers
-// rely on the toggle's on-screen position matching its touch hit region.
-void testListRtlMirrorsToggleSide() {
-  ListItem item{};
-  item.label = "Enabled";
-  item.toggle = true;
-  item.toggleChecked = true;
-
-  ListProps props;
-  props.items = &item;
-  props.count = 1;
-  props.rowHeight = 40;
-  props.valueInset = 4;
-  props.toggleWidth = 38;
-  props.sidePadding = 0;  // zero out the default 8px inset so row math below is exact
-
-  DeviceContext device = makeDevice();
+template <typename Build>
+void checkRtlMirrors(Build&& build) {
+  FakeDrawTarget draw[2];
+  InteractionBuffer<32> hits[2];
   InputSnapshot input;
-
-  FakeDrawTarget ltrDraw;
-  InteractionBuffer<4> ltrInteractions;
-  Frame<4> ltrFrame(ltrDraw, device, input, ltrInteractions);
-  list(ltrFrame, Rect{0, 0, 480, 40}, props);
-
-  props.rtl = true;
-  FakeDrawTarget rtlDraw;
-  InteractionBuffer<4> rtlInteractions;
-  Frame<4> rtlFrame(rtlDraw, device, input, rtlInteractions);
-  list(rtlFrame, Rect{0, 0, 480, 40}, props);
-
-  // The toggle track is the first Fill after the row background fill.
-  CHECK(ltrDraw.opCount >= 2);
-  CHECK(rtlDraw.opCount >= 2);
-  CHECK_EQ(ltrDraw.ops[1].kind, FakeDrawTarget::Op::Fill);
-  CHECK_EQ(rtlDraw.ops[1].kind, FakeDrawTarget::Op::Fill);
-  CHECK_EQ(ltrDraw.ops[1].rect.x, 480 - 38 - 4);  // right edge in LTR
-  CHECK_EQ(rtlDraw.ops[1].rect.x, 4);             // left edge (band.x + valueInset) in RTL
+  for (int rtl = 0; rtl < 2; ++rtl) {
+    DeviceContext device = makeDevice();
+    device.rtl = rtl == 1;
+    device.safeArea = rtl ? Insets{0, 3, 0, 9} : Insets{0, 9, 0, 3};
+    Frame<32> frame(draw[rtl], device, input, hits[rtl]);
+    build(frame);
+  }
+  CHECK(draw[0].opCount > 0);
+  CHECK_EQ(draw[0].opCount, draw[1].opCount);
+  for (size_t i = 0; i < draw[0].opCount && i < draw[1].opCount; ++i) {
+    const auto& ltr = draw[0].ops[i];
+    const auto& rtl = draw[1].ops[i];
+    CHECK_EQ(ltr.kind, rtl.kind);
+    if (ltr.kind == FakeDrawTarget::Op::Line || ltr.kind == FakeDrawTarget::Op::Triangle) {
+      CHECK_EQ(rtl.rect.x, 479 - ltr.rect.x);
+      CHECK_EQ(rtl.rect.width, -ltr.rect.width);
+      continue;
+    }
+    checkRtlReflects(ltr.rect, rtl.rect);
+    if (ltr.kind == FakeDrawTarget::Op::Text) {
+      const TextAlign expected = ltr.align == TextAlign::Left    ? TextAlign::Right
+                                 : ltr.align == TextAlign::Right ? TextAlign::Left
+                                                                 : ltr.align;
+      CHECK_EQ(rtl.align, expected);
+    }
+    CHECK_EQ((ltr.corners & CornerTopLeft) != 0, (rtl.corners & CornerTopRight) != 0);
+    CHECK_EQ((ltr.corners & CornerBottomRight) != 0, (rtl.corners & CornerBottomLeft) != 0);
+  }
+  CHECK_EQ(hits[0].count(), hits[1].count());
+  for (size_t i = 0; i < hits[0].count() && i < hits[1].count(); ++i) {
+    CHECK_EQ(hits[0].data()[i].action, hits[1].data()[i].action);
+    CHECK_EQ(hits[0].data()[i].value, hits[1].data()[i].value);
+    checkRtlReflects(hits[0].data()[i].rect, hits[1].data()[i].rect);
+  }
 }
 
-// valueIcon occupies the value slot: right edge in LTR, left edge in RTL, the
+void testRtlMirrorsComponents() {
+  static const uint8_t iconBits[32] = {0};
+  static const BitmapRef icon{iconBits, 16, 16, BitmapFormat::BW1, false};
+  for (const auto marker : {SelectionMarker::None, SelectionMarker::Underline, SelectionMarker::Triangle}) {
+    checkRtlMirrors([marker](Frame<32>& frame) {
+      ListItem items[12]{};
+      for (auto& item : items) item.label = "Setting";
+      items[0].icon = icon;
+      items[0].value = "On";
+      items[1].toggle = items[1].toggleChecked = true;
+      items[2].subtitle = "Subtitle";
+      items[3].sectionHeading = "Section";
+      items[4].valueIcon = &icon;
+      ListProps props;
+      props.items = items;
+      props.count = 12;
+      props.action = 7;
+      props.rowHeight = 40;
+      props.selectedIndex = 1;
+      props.selectionMarker = marker;
+      props.scrollIndicatorWidth = 4;
+      list(frame, frame.safeRect().inset(Insets{0, 0, 500, 0}), props);
+    });
+  }
+  checkRtlMirrors([](Frame<32>& frame) {
+    HeaderProps props;
+    props.title = "Title";
+    props.rightLabel = "3/7";
+    props.leadingIcon = props.trailingIcon = icon;
+    props.leadingAction = 1;
+    props.trailingAction = 2;
+    props.status.battery.percent = 40;
+    header(frame, Rect{0, 0, 480, 60}, props);
+  });
+  checkRtlMirrors([](Frame<32>& frame) {
+    TabItem items[3]{};
+    items[0].label = "One";
+    items[1].label = "Two";
+    items[2].label = "Three";
+    items[0].selected = true;
+    TabBarProps props;
+    props.tabs = items;
+    props.count = 3;
+    props.action = 4;
+    tabBar(frame, Rect{10, 100, 300, 40}, props);
+  });
+  // Asymmetric corners swap sides.
+  checkRtlMirrors([](Frame<32>& frame) {
+    frame.target().fill(Rect{5, 5, 20, 20}, Paint::solid(Color::Black), 4, CornerTopLeft | CornerBottomLeft);
+    frame.target().line(Point{1, 2}, Point{30, 2}, 1, Paint::solid(Color::Black));
+  });
+}
+
+void testRtlInput() {
+  FakeDrawTarget draw;
+  DeviceContext device = makeDevice();
+  device.rtl = true;
+  InputSnapshot none;
+  InteractionBuffer<8> hits;
+  Frame<8> frame(draw, device, none, hits);
+  frame.hit(Rect{0, 0, 101, 40}, 1, 0, InputTouch | InputDrag);
+  frame.hit(Rect{0, 100, 480, 40}, 2, 0, InputSwipeLeft);
+
+  // The slider starts at the right screen edge and grows to the left.
+  InputSnapshot touch;
+  touch.touchHeld = true;
+  touch.touchY = 10;
+  touch.touchX = 479;
+  CHECK_EQ(hits.route(touch).dragPermille, 0);
+  touch.touchX = 429;
+  CHECK_EQ(hits.route(touch).dragPermille, 500);
+  touch.touchX = 379;
+  CHECK_EQ(hits.route(touch).dragPermille, 1000);
+  touch.touchHeld = false;
+  touch.touchReleased = true;
+  CHECK_EQ(hits.route(touch).dragPermille, 1000);
+
+  InputSnapshot swipe;
+  swipe.swipeLeft = true;
+  CHECK(!hits.route(swipe));
+  swipe.swipeLeft = false;
+  swipe.swipeRight = true;
+  CHECK_EQ(hits.route(swipe).action, 2);
+}
+
+void testRtlSafeAreaAndLtrRegion() {
+  FakeDrawTarget draw;
+  DeviceContext device = makeDevice();
+  device.rtl = true;
+  device.safeArea = Insets{0, 30, 0, 10};
+  InputSnapshot input;
+  InteractionBuffer<64> hits;
+  Frame<64> frame(draw, device, input, hits);
+  // Layout x grows from the right edge, so the 30px right inset comes first.
+  CHECK_EQ(frame.safeRect().x, 30);
+  CHECK_EQ(frame.safeRect().width, 440);
+
+  const ThemeTokens theme = defaultThemeTokens();
+  Screen<64> screen(frame, theme);
+  screen.setContentMarginFromScreen(Insets{0, 50, 0, 10});  // physical edges
+  CHECK_EQ(screen.contentRect().x, 50);
+  CHECK_EQ(screen.contentRect().width, 420);
+
+  Rect region{0, 0, 100, 40};
+  {
+    const LtrRegion ltr(frame, region);
+    CHECK_EQ(region.x, 380);
+    frame.hit(region, 1);
+    frame.target().fill(region, Paint::solid(Color::Black));
+  }
+  CHECK_EQ(hits.data()[0].rect.x, 380);
+  CHECK_EQ(draw.ops[draw.opCount - 1].rect.x, 380);
+  frame.hit(Rect{0, 0, 100, 40}, 2);
+  CHECK_EQ(hits.data()[1].rect.x, 380);  // mirrored again after the region
+
+  // The box of a checkbox moves, but its tick is not drawn backwards.
+  CheckboxProps check;
+  check.checked = true;
+  checkbox(frame, Rect{0, 50, 160, 40}, check);
+  const auto& tick = draw.ops[draw.opCount - 1];
+  CHECK(tick.kind == FakeDrawTarget::Op::Line);
+  CHECK(tick.rect.x > 240);
+  CHECK(tick.rect.width > 0 && tick.rect.height < 0);  // ends up and to the right
+
+  // A full-width keyboard has the same keys in the same places.
+  InteractionBuffer<64> keys[2];
+  for (int rtl = 0; rtl < 2; ++rtl) {
+    DeviceContext kbDevice = makeDevice();
+    kbDevice.rtl = rtl == 1;
+    Frame<64> kbFrame(draw, kbDevice, input, keys[rtl]);
+    QwertyKeyboardProps props;
+    props.keyAction = 9;
+    qwertyKeyboard(kbFrame, Rect{0, 500, 480, 300}, props);
+  }
+  CHECK(keys[0].count() > 20);
+  CHECK_EQ(keys[0].count(), keys[1].count());
+  for (size_t i = 0; i < keys[0].count(); ++i) {
+    CHECK_EQ(keys[0].data()[i].value, keys[1].data()[i].value);
+    CHECK_EQ(keys[0].data()[i].rect.x, keys[1].data()[i].rect.x);
+  }
+}
+
+// valueIcon occupies the value slot at the row's right edge, the
 // label is narrowed to leave it room, and a text value takes precedence.
 void testListValueIconSlot() {
   static const uint8_t markBits[32] = {0};
@@ -2175,14 +2264,6 @@ void testListValueIconSlot() {
   if (ltrIcon) CHECK_EQ(ltrIcon->rect.x, 480 - 16 - 4);
   if (ltrIcon && ltrLabel) CHECK(ltrLabel->rect.x + ltrLabel->rect.width <= ltrIcon->rect.x);
 
-  props.rtl = true;
-  FakeDrawTarget rtl;
-  draw(rtl);
-  const auto* rtlIcon = first(rtl, FakeDrawTarget::Op::Bitmap);
-  CHECK(rtlIcon != nullptr);
-  if (rtlIcon) CHECK_EQ(rtlIcon->rect.x, 4);
-
-  props.rtl = false;
   item.value = "1.2 MB";
   FakeDrawTarget withValue;
   draw(withValue);
@@ -6503,8 +6584,9 @@ int main() {
   testListNavFittingListKeepsFullWidthTouchRects();
   testListCanUseFullTitleWidthWithShortValue();
   testListLongValueGivesWayToLabel();
-  testListRtlMirrorsIconAndValueSides();
-  testListRtlMirrorsToggleSide();
+  testRtlMirrorsComponents();
+  testRtlInput();
+  testRtlSafeAreaAndLtrRegion();
   testListValueIconSlot();
   testButtonRegistersExpandedHit();
   testProgressBarClamps();

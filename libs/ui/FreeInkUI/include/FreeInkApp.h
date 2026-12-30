@@ -81,12 +81,16 @@ public:
   // Reserves chrome measured from the physical screen edges while preserving
   // the device safe area. A reservation already covered by a safe-area inset
   // does not inset the content a second time.
-  void setContentMarginFromScreen(Insets margin) {
+  // Every screen calls this once, so inlining it costs flash for no speed.
+  __attribute__((noinline)) void setContentMarginFromScreen(Insets margin) {
     const Insets safe = frame_.device().safeArea;
+    const int16_t left = marginBeyondSafeArea(margin.left, safe.left);
+    const int16_t right = marginBeyondSafeArea(margin.right, safe.right);
+    const bool rtl = frame_.mirrored();  // physical edges to layout edges
     setContentMargin(Insets{marginBeyondSafeArea(margin.top, safe.top),
-                            marginBeyondSafeArea(margin.right, safe.right),
+                            rtl ? left : right,
                             marginBeyondSafeArea(margin.bottom, safe.bottom),
-                            marginBeyondSafeArea(margin.left, safe.left)});
+                            rtl ? right : left});
   }
   void insetContent(Insets margin) {
     content_ = insetClamped(content_, margin);

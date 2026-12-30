@@ -86,6 +86,8 @@ inline KeyGridReadoutLayout keyGridReadoutLayout(Rect body, int16_t readoutHeigh
 template <size_t MaxInteractions>
 void keyGrid(Frame<MaxInteractions>& frame, Rect rect, const KeyGridProps& props) {
   if (!props.keys || props.rows == 0 || props.cols == 0) return;
+  // Keys keep their physical order in every language.
+  const LtrRegion ltr(frame, rect);
   const int16_t cellW = static_cast<int16_t>((rect.width - (props.cols - 1) * props.gap) / props.cols);
   const int16_t cellH = static_cast<int16_t>((rect.height - (props.rows - 1) * props.gap) / props.rows);
   for (uint8_t row = 0; row < props.rows; ++row) {

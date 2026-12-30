@@ -1,5 +1,7 @@
 #include <FreeInkUI.h>
 
+#include <algorithm>
+
 #if defined(ARDUINO_ARCH_ESP32)
 #include <Arduino.h>
 // FreeInkUI's render pipeline (screen builders + text layout) runs deeper
@@ -15,6 +17,86 @@ __attribute__((weak)) size_t getArduinoLoopTaskStackSize(void) { return 16 * 102
 
 namespace freeink {
 namespace ui {
+
+namespace {
+uint8_t mirrorCorners(const uint8_t corners) {
+  constexpr uint8_t LEFT = CornerTopLeft | CornerBottomLeft;
+  constexpr uint8_t RIGHT = CornerTopRight | CornerBottomRight;
+  return static_cast<uint8_t>(((corners & LEFT) << 1) | ((corners & RIGHT) >> 1));
+}
+}  // namespace
+
+Rect MirroredTarget::screenRect(const Rect rect) const { return mirrorRect(rect, width_); }
+
+// Pixel columns, not edges: column 0 maps to column width - 1.
+Point MirroredTarget::mirror(const Point point) const {
+  return Point{static_cast<int16_t>(width_ - 1 - point.x), point.y};
+}
+
+Rect MirroredTarget::clipRect() const { return screenRect(target_.clipRect()); }
+
+bool MirroredTarget::setClipRect(const Rect rect) { return target_.setClipRect(screenRect(rect)); }
+
+Size MirroredTarget::measureText(const FontId font, const char* text, const TextStyle style) const {
+  return target_.measureText(font, text, style);
+}
+
+int16_t MirroredTarget::lineHeight(const FontId font) const { return target_.lineHeight(font); }
+
+Rect MirroredTarget::inkBounds(const FontId font, const char* text, const TextStyle style) const {
+  return target_.inkBounds(font, text, style);
+}
+
+void MirroredTarget::fill(const Rect rect, const Paint paint, const uint8_t radius, const uint8_t corners) {
+  target_.fill(screenRect(rect), paint, radius, mirrorCorners(corners));
+}
+
+void MirroredTarget::stroke(const Rect rect, const Paint paint, const uint8_t width, const uint8_t radius,
+                            const uint8_t corners) {
+  target_.stroke(screenRect(rect), paint, width, radius, mirrorCorners(corners));
+}
+
+void MirroredTarget::line(const Point from, const Point to, const uint8_t width, const Paint paint) {
+  target_.line(mirror(from), mirror(to), width, paint);
+}
+
+void MirroredTarget::triangle(const Point a, const Point b, const Point c, const Paint paint) {
+  target_.triangle(mirror(a), mirror(b), mirror(c), paint);
+}
+
+void MirroredTarget::text(const Rect rect, const char* text, TextStyle style) {
+  // Rotated text is aligned along the vertical axis, which does not change.
+  if (style.rotation == Rotation::None) {
+    if (style.align == TextAlign::Left) {
+      style.align = TextAlign::Right;
+    } else if (style.align == TextAlign::Right) {
+      style.align = TextAlign::Left;
+    }
+  }
+  target_.text(screenRect(rect), text, style);
+}
+
+void MirroredTarget::bitmap(const Rect rect, const BitmapRef bitmap, const BitmapMode mode, const Paint foreground,
+                            const Rotation rotation) {
+  target_.bitmap(screenRect(rect), bitmap, mode, foreground, rotation);
+}
+
+void mirrorInteraction(Interaction& interaction, const DrawTarget& target) {
+  interaction.rect = target.screenRect(interaction.rect);
+  const uint16_t mask = interaction.inputMask;
+  uint16_t mirrored = static_cast<uint16_t>(mask & ~(InputSwipeLeft | InputSwipeRight));
+  if (mask & InputDrag) mirrored |= InputMirrored;
+  if (mask & InputSwipeLeft) mirrored |= InputSwipeRight;
+  if (mask & InputSwipeRight) mirrored |= InputSwipeLeft;
+  interaction.inputMask = mirrored;
+}
+
+int16_t dragPermilleFor(const Interaction& interaction, const int16_t x) {
+  const Rect& rect = interaction.rect;
+  if (rect.width <= 1) return 0;
+  const int32_t offset = acceptsInput(interaction.inputMask, InputMirrored) ? rect.right() - 1 - x : x - rect.x;
+  return static_cast<int16_t>(std::clamp<int32_t>(offset * 1000 / (rect.width - 1), 0, 1000));
+}
 
 StyleSet defaultButtonStyles() {
   StyleSet styles;

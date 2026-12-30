@@ -1013,6 +1013,28 @@ selection markers alongside fill/outline/pill styles, and `batteryIndicator`
 draws a triangle-built lightning bolt while charging (or an app-supplied icon).
 `testThemePrimitiveParity` in the host suite locks this in.
 
+### Right-to-Left UI
+
+Set `DeviceContext::rtl` and the whole frame is mirrored: `Frame` reflects what
+components draw, their hit rects, the safe area, drag positions and swipe
+directions about the screen's vertical center line, and swaps `Left` and
+`Right` text alignment. Components have no RTL code of their own. Write layout
+as if it were left to right; `x` then means the distance from the edge where
+reading starts. A standalone `GfxRendererFrame` takes `rtl` as its last argument.
+This replaces `ListProps::rtl`.
+
+What stays physical:
+
+- `DeviceContext::safeArea` and `setContentMarginFromScreen()` name real
+  screen edges. `Frame::safeRect()` is already in layout coordinates.
+- Hit rects are stored in screen coordinates, so touch input needs no change.
+- Glyphs and bitmaps are moved, not flipped. For an icon that points
+  somewhere (back, next page), pass the opposite icon.
+- Keyboards and `keyGrid` keep their key order. Use `LtrRegion` for
+  other content that must not be mirrored.
+- A painter callback that draws without the `DrawTarget` it is given must
+  convert its rect with `target.screenRect(rect)`.
+
 ### Rotation and Scaling
 
 Whole-screen rotation is inherited from the renderer: layout happens in
@@ -1453,7 +1475,7 @@ component set:
 
 - **`ListItem::valueIcon`** — a pointer to a `BitmapRef` status mark in the
   value slot, drawn in the row's foreground ink so it inverts when selected.
-  Used only when neither `toggle` nor `value` is set; on the left in RTL lists.
+  Used only when neither `toggle` nor `value` is set.
   The bitmap must outlive the `list()` call.
 - **`flatButtonStyles(radius)`** — the borderless sibling of
   `outlinedButtonStyles`: nothing drawn at rest, a light fill for

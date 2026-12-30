@@ -132,8 +132,12 @@ struct DeviceContext {
   Orientation touchOrientation = Orientation::Portrait;
   bool hasTouch = false;
   bool hasButtons = true;
-  Insets safeArea{};
+  Insets safeArea{};  // physical edges, also when `rtl` is set
   int16_t minTouchSize = 44;
+  // Right-to-left UI. Components are laid out left to right as always; Frame
+  // reflects what they draw and register about the screen's vertical center
+  // line, so none of them needs its own RTL layout.
+  bool rtl = false;
 
   Rect screen() const { return Rect{0, 0, width, height}; }
   Rect safeRect() const { return screen().inset(safeArea); }
@@ -304,6 +308,9 @@ enum InputMask : uint16_t {
   // held, routing dispatches every frame with ActionEvent::dragPermille set to
   // the horizontal position within the element's rect (sliders, scrubbers).
   InputDrag = 1 << 9,
+  // Set by Frame::hit() on a reflected element: dragPermille counts from the
+  // right edge. Not an input kind.
+  InputMirrored = 1 << 15,
   InputDefault = InputTouch | InputFocus | InputConfirm,
 };
 
@@ -743,6 +750,46 @@ public:
   virtual void bitmap(Rect rect, BitmapRef bitmap, BitmapMode mode,
                       Paint foreground = Paint::solid(Color::Black),
                       Rotation rotation = Rotation::None) = 0;
+  // Where `rect` lands on the screen. Painter callbacks that draw around this
+  // target (a cover decoder, a renderer call) must convert their rect with it.
+  // Reflection is its own inverse, so this also maps screen to layout.
+  virtual Rect screenRect(Rect rect) const { return rect; }
+};
+
+// `rect` reflected about the vertical center line of a screen `width` wide.
+inline Rect mirrorRect(const Rect rect, const int16_t width) {
+  return Rect{static_cast<int16_t>(width - rect.x - rect.width), rect.y,
+              rect.width, rect.height};
+}
+
+// Draws into `target` reflected about the screen's vertical center line, with
+// Left and Right text alignment swapped. Glyphs and bitmaps move but are not
+// flipped: an icon that points somewhere needs its opposite passed in.
+class MirroredTarget final : public DrawTarget {
+public:
+  MirroredTarget(DrawTarget &target, int16_t width)
+      : target_(target), width_(width) {}
+
+  Rect clipRect() const override;
+  bool setClipRect(Rect rect) override;
+  Size measureText(FontId font, const char *text,
+                   TextStyle style) const override;
+  int16_t lineHeight(FontId font) const override;
+  Rect inkBounds(FontId font, const char *text, TextStyle style) const override;
+  void fill(Rect rect, Paint paint, uint8_t radius, uint8_t corners) override;
+  void stroke(Rect rect, Paint paint, uint8_t width, uint8_t radius,
+              uint8_t corners) override;
+  void line(Point from, Point to, uint8_t width, Paint paint) override;
+  void triangle(Point a, Point b, Point c, Paint paint) override;
+  void text(Rect rect, const char *text, TextStyle style) override;
+  void bitmap(Rect rect, BitmapRef bitmap, BitmapMode mode, Paint foreground,
+              Rotation rotation) override;
+  Rect screenRect(Rect rect) const override;
+
+private:
+  DrawTarget &target_;
+  int16_t width_;
+  Point mirror(Point point) const;
 };
 
 // UTF-8 horizontal ellipsis, appended to truncated lines.
@@ -950,6 +997,7 @@ public:
 
   Rect clipRect() const override { return inner_.clipRect(); }
   bool setClipRect(Rect rect) override { return inner_.setClipRect(rect); }
+  Rect screenRect(Rect rect) const override { return inner_.screenRect(rect); }
 
   Size measureText(FontId font, const char *text,
                    TextStyle style) const override {
@@ -1042,6 +1090,13 @@ struct Interaction {
   State state = StateNormal;
   uint8_t focusOrder = 0;
 };
+
+// Reflects the hit rect with the element that `target` draws there, along with
+// the drag position and swipe direction that go with it.
+void mirrorInteraction(Interaction &interaction, const DrawTarget &target);
+
+// ActionEvent::dragPermille for a contact at screen column `x`.
+int16_t dragPermilleFor(const Interaction &interaction, int16_t x);
 
 class InteractionSink {
 public:
@@ -1219,17 +1274,6 @@ private:
   ActionId flashAction_ = NO_ACTION; // tap-flash target (see setFlash)
   int16_t flashValue_ = 0;
 
-  static int16_t dragPermilleFor(const Rect &rect, const int16_t x) {
-    if (rect.width <= 1)
-      return 0;
-    int32_t p = (static_cast<int32_t>(x - rect.x) * 1000) / (rect.width - 1);
-    if (p < 0)
-      p = 0;
-    if (p > 1000)
-      p = 1000;
-    return static_cast<int16_t>(p);
-  }
-
   bool focusable(uint8_t slot, int16_t idx) const {
     const Interaction &interaction = interactions_[slot][idx];
     return !hasState(interaction.state, StateDisabled) &&
@@ -1336,7 +1380,7 @@ private:
       if (!hasState(held.state, StateDisabled) &&
           acceptsInput(held.inputMask, InputDrag)) {
         ActionEvent dragged = eventFor(slot, active_);
-        dragged.dragPermille = dragPermilleFor(held.rect, input.touchX);
+        dragged.dragPermille = dragPermilleFor(held, input.touchX);
         lastDragX_ = input.touchX;
         return dragged;
       }
@@ -1354,7 +1398,7 @@ private:
         if (!hasState(held.state, StateDisabled) &&
             acceptsInput(held.inputMask, InputDrag)) {
           ActionEvent released = eventFor(slot, releaseIdx);
-          released.dragPermille = dragPermilleFor(held.rect, lastDragX_);
+          released.dragPermille = dragPermilleFor(held, lastDragX_);
           lastDragX_ = -1;
           return released;
         }
@@ -1370,7 +1414,7 @@ private:
         // A tap on a draggable element is a jump-to-position: carry the spot.
         if (acceptsInput(interactions_[slot][idx].inputMask, InputDrag)) {
           released.dragPermille =
-              dragPermilleFor(interactions_[slot][idx].rect, input.touchX);
+              dragPermilleFor(interactions_[slot][idx], input.touchX);
         }
         return released;
       }
@@ -1519,22 +1563,36 @@ public:
         const InputSnapshot &input,
         InteractionBuffer<MaxInteractions> &interactions,
         AssetResolver *assets = nullptr)
-      : target_(target), device_(device), input_(input),
-        interactions_(interactions), assets_(assets) {
+      : target_(target), mirrored_(target, device.width), device_(device),
+        input_(input), interactions_(interactions), assets_(assets) {
+    if (device.rtl)
+      active_ = &mirrored_;
     interactions_.clear();
   }
+  Frame(const Frame &) = delete; // active_ may point into this object
+  Frame &operator=(const Frame &) = delete;
 
-  DrawTarget &target() { return target_; }
+  // Everything below is in layout coordinates: x grows from the edge reading
+  // starts at. With DeviceContext::rtl that is the right edge of the screen.
+  DrawTarget &target() { return *active_; }
   AssetResolver *assets() { return assets_; }
   const DeviceContext &device() const { return device_; }
   Rect screen() const { return device_.screen(); }
-  Rect safeRect() const { return device_.safeRect(); }
+  Rect safeRect() const {
+    const Rect safe = device_.safeRect();
+    return active_->screenRect(safe);
+  }
 
   bool hit(Rect rect, ActionId action, int16_t value = 0,
            uint16_t inputMask = InputDefault, State state = StateNormal) {
-    return interactions_.addInteraction(
-        Interaction{rect, action, value, inputMask, state, 0});
+    Interaction interaction{rect, action, value, inputMask, state, 0};
+    if (mirrored())
+      mirrorInteraction(interaction, *active_);
+    return interactions_.addInteraction(interaction);
   }
+
+  // True while target() and hit() reflect: `rtl` is set and no LtrRegion is open.
+  bool mirrored() const { return active_ != &target_; }
 
   State stateFor(ActionId action, int16_t value = 0,
                  State base = StateNormal) const {
@@ -1548,11 +1606,34 @@ public:
   ActionEvent finish() { return interactions_.route(input_); }
 
 private:
+  template <size_t> friend class LtrRegion;
+
   DrawTarget &target_;
+  MirroredTarget mirrored_;
+  DrawTarget *active_ = &target_;
   const DeviceContext &device_;
   const InputSnapshot &input_;
   InteractionBuffer<MaxInteractions> &interactions_;
   AssetResolver *assets_ = nullptr;
+};
+
+// Keeps one part of an RTL frame left to right while in scope: keyboards,
+// digit pads, pictures of the screen. The constructor converts `rect` in place
+// to the coordinates that apply inside the scope.
+template <size_t MaxInteractions> class LtrRegion {
+public:
+  LtrRegion(Frame<MaxInteractions> &frame, Rect &rect)
+      : frame_(frame), outer_(frame.active_) {
+    rect = outer_->screenRect(rect);
+    frame.active_ = &frame.target_;
+  }
+  ~LtrRegion() { frame_.active_ = outer_; }
+  LtrRegion(const LtrRegion &) = delete;
+  LtrRegion &operator=(const LtrRegion &) = delete;
+
+private:
+  Frame<MaxInteractions> &frame_;
+  DrawTarget *outer_;
 };
 
 StyleSet defaultButtonStyles();

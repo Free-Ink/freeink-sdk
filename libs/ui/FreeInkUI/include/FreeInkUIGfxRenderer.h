@@ -474,11 +474,11 @@ template <size_t MaxInteractions = 1>
 class GfxRendererFrame {
  public:
   explicit GfxRendererFrame(const GfxRenderer& renderer, const int smallFontId = 0, const int bodyFontId = 0,
-                            const int titleFontId = 0)
+                            const int titleFontId = 0, const bool rtl = false)
       // Frame stores a const DeviceContext&; keep the context as a member so
       // it outlives the frame (a deviceContext() temporary would dangle and
       // corrupt every registered hit rect).
-      : target(renderer), device(target.deviceContext()), frame(target, device, input, interactions) {
+      : target(renderer), device(contextFor(target, rtl)), frame(target, device, input, interactions) {
     target.setFont(GfxRendererTarget::FONT_SMALL, smallFontId);
     target.setFont(GfxRendererTarget::FONT_BODY, bodyFontId);
     target.setFont(GfxRendererTarget::FONT_TITLE, titleFontId);
@@ -490,6 +490,13 @@ class GfxRendererFrame {
   InputSnapshot input{};
   InteractionBuffer<MaxInteractions> interactions;
   Frame<MaxInteractions> frame;
+
+ private:
+  static DeviceContext contextFor(const GfxRendererTarget& target, const bool rtl) {
+    DeviceContext context = target.deviceContext();
+    context.rtl = rtl;
+    return context;
+  }
 };
 
 }  // namespace ui

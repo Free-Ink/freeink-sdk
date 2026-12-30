@@ -590,6 +590,8 @@ template <size_t MaxInteractions, bool BlackFlash = false>
 void keyboard(Frame<MaxInteractions>& frame, Rect rect, const KeyboardProps& props,
               std::integral_constant<bool, BlackFlash> = {}) {
   if (!props.layout || !props.layout->rows || props.layout->rowCount == 0) return;
+  // Keys keep their physical order in every language.
+  const LtrRegion ltr(frame, rect);
   StyleSet styles = props.keyStyles.unset() ? defaultKeyStyles() : props.keyStyles;
   if (props.keyRadius > 0) setStyleRadius(styles, props.keyRadius);
   TextStyle keyText = props.labelText;

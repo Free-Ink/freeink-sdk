@@ -43,13 +43,15 @@ void checkbox(Frame<MaxInteractions>& frame, Rect rect, const CheckboxProps& pro
                         style.borderWidth ? style.borderWidth : 1, style.radius, style.corners);
   if (props.checked) {
     const Paint ink = style.foreground.kind == PaintKind::None ? Paint::solid(Color::Black) : style.foreground;
-    frame.target().line(Point{static_cast<int16_t>(boxRect.x + 3), static_cast<int16_t>(boxRect.y + box / 2)},
-                        Point{static_cast<int16_t>(boxRect.x + box / 2 - 1),
-                              static_cast<int16_t>(boxRect.bottom() - 4)},
+    Rect tick = boxRect;
+    const LtrRegion ltr(frame, tick);  // a tick is never drawn backwards
+    frame.target().line(Point{static_cast<int16_t>(tick.x + 3), static_cast<int16_t>(tick.y + box / 2)},
+                        Point{static_cast<int16_t>(tick.x + box / 2 - 1),
+                              static_cast<int16_t>(tick.bottom() - 4)},
                         2, ink);
-    frame.target().line(Point{static_cast<int16_t>(boxRect.x + box / 2 - 1),
-                              static_cast<int16_t>(boxRect.bottom() - 4)},
-                        Point{static_cast<int16_t>(boxRect.right() - 3), static_cast<int16_t>(boxRect.y + 4)}, 2,
+    frame.target().line(Point{static_cast<int16_t>(tick.x + box / 2 - 1),
+                              static_cast<int16_t>(tick.bottom() - 4)},
+                        Point{static_cast<int16_t>(tick.right() - 3), static_cast<int16_t>(tick.y + 4)}, 2,
                         ink);
   }
   if (props.label) {

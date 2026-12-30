@@ -142,13 +142,6 @@ struct ListProps {
   // behind a bezel). -1 = inherit the theme's listScrollInset.
   int16_t scrollIndicatorInset = -1;
   bool centerSingleLine = false;
-  // Mirrors row layout for RTL languages: icon and label move to the
-  // trailing (right) edge, value/toggle move to the leading (left) edge --
-  // matching BaseTheme::drawList()'s "title right, value left" convention.
-  // Callers must set this themselves (I18N.isRtl()); list() has no built-in
-  // language awareness. Off by default so every existing caller is
-  // unaffected.
-  bool rtl = false;
   // Shrink each row's background/hit area to its label width plus side
   // padding instead of the full rect width (hug-content menu rows).
   bool hugContents = false;
@@ -541,9 +534,7 @@ __attribute__((noinline)) inline void drawListValueSlot(DrawTarget &target, cons
   if (item.toggle) {
     const int16_t togW = props.toggleWidth < 18 ? 18 : props.toggleWidth;
     const int16_t togH = props.toggleHeight < 12 ? 12 : props.toggleHeight;
-    const int16_t togX = props.rtl
-        ? static_cast<int16_t>(band.x + props.valueInset)
-        : static_cast<int16_t>(band.x + band.width - togW - props.valueInset);
+    const int16_t togX = static_cast<int16_t>(band.x + band.width - togW - props.valueInset);
     Rect toggleRect{
         togX,
         static_cast<int16_t>(band.y + (band.height - togH) / 2), togW, togH};
@@ -581,20 +572,16 @@ __attribute__((noinline)) inline void drawListValueSlot(DrawTarget &target, cons
     }
   } else if (item.value) {
     TextStyle valueStyle = textStyleWithForeground(props.valueText, style.foreground);
-    valueStyle.align = props.rtl ? TextAlign::Left : TextAlign::Right;
+    valueStyle.align = TextAlign::Right;
     const int16_t valueW = layout.valueWidth;
-    const int16_t valueX = props.rtl
-        ? static_cast<int16_t>(band.x + props.valueInset)
-        : static_cast<int16_t>(band.x + band.width - valueW - props.valueInset);
+    const int16_t valueX = static_cast<int16_t>(band.x + band.width - valueW - props.valueInset);
     Rect valueRect{valueX, band.y, valueW, band.height};
     target.text(valueRect, item.value, valueStyle);
   } else if (listItemHasValueIcon(item)) {
     const BitmapRef &icon = *item.valueIcon;
     const int16_t iconW = static_cast<int16_t>(icon.width);
     const int16_t iconH = static_cast<int16_t>(icon.height);
-    const int16_t iconX = props.rtl
-        ? static_cast<int16_t>(band.x + props.valueInset)
-        : static_cast<int16_t>(band.x + band.width - iconW - props.valueInset);
+    const int16_t iconX = static_cast<int16_t>(band.x + band.width - iconW - props.valueInset);
     target.bitmap(Rect{iconX, static_cast<int16_t>(band.y + (band.height - iconH) / 2), iconW, iconH},
                   icon, BitmapMode::Contain, style.foreground);
   }
@@ -860,7 +847,8 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
       // The preview takes taps on the part of it that is on screen.
       if (partial)
         hit.height = static_cast<int16_t>(rowArea.bottom() - row.y);
-      frame.hit(hit, props.action, item.actionValue, partial ? InputTouch : props.inputMask, hitState);
+      frame.hit(hit, props.action, item.actionValue,
+                partial ? static_cast<uint16_t>(InputTouch) : props.inputMask, hitState);
       if (revealed)
         frame.hit(actionRect, reveal->action, item.actionValue,
                   InputTouch, StateNormal);
@@ -905,39 +893,23 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
                                    ? props.iconSize
                                    : static_cast<int16_t>(icon.width);
       // Centered on the full row content, not the title band: with a subtitle
-      // the icon belongs to the label+subtitle block as a whole. RTL mirrors
-      // the icon to the row's trailing (right) edge, matching
-      // BaseTheme::drawList's "title anchored right" convention, and shrinks
-      // content from that side instead so the label/value slots below
-      // reflow to the left of it.
-      const int16_t iconX = props.rtl
-          ? static_cast<int16_t>(content.x + content.width - iconSize)
-          : content.x;
+      // the icon belongs to the label+subtitle block as a whole.
       Rect iconRect{
-          iconX,
+          content.x,
           static_cast<int16_t>(content.y + (content.height - iconSize) / 2),
           iconSize, iconSize};
       frame.target().bitmap(iconRect, icon, BitmapMode::Contain,
                             style.foreground);
-      if (!props.rtl)
-        content.x = static_cast<int16_t>(content.x + iconSize + props.textGap);
+      content.x = static_cast<int16_t>(content.x + iconSize + props.textGap);
       content.width =
           static_cast<int16_t>(content.width - iconSize - props.textGap);
       band.x = content.x;
       band.width = content.width;
     }
 
-    // RTL: the value/toggle slot moves to the band's leading (left) edge and
-    // the label fills whatever remains on the trailing (right) edge, next to
-    // the icon -- computed below via labelX once the slot width is known.
     drawListValueSlot(frame.target(), item, props, layout, style, band);
-    int16_t labelX = band.x;
-    int16_t availW = layout.labelWidth;
-    if (props.rtl)
-      labelX = static_cast<int16_t>(band.right() - availW);
-
-    if (props.rtl && !props.centerSingleLine)
-      labelStyle.align = TextAlign::Right;
+    const int16_t labelX = band.x;
+    const int16_t availW = layout.labelWidth;
     if (item.subtitle) {
       frame.target().text(Rect{labelX, band.y, availW, band.height}, item.label,
                           labelStyle);
@@ -956,11 +928,7 @@ void list(Frame<MaxInteractions> &frame, Rect rect, const ListProps &props) {
     if (!partial && props.selectedIndex == static_cast<int16_t>(i) &&
         props.selectionMarker != SelectionMarker::None) {
       if (props.selectionMarker == SelectionMarker::Underline) {
-        // RTL mirrors which edge carries markerInset's extra gap, matching
-        // the label's own trailing/leading swap above.
-        int16_t underlineX = props.rtl
-            ? static_cast<int16_t>(row.x + sidePad)
-            : static_cast<int16_t>(row.x + sidePad + props.markerInset);
+        int16_t underlineX = static_cast<int16_t>(row.x + sidePad + props.markerInset);
         int16_t underlineWidth = static_cast<int16_t>(row.width - sidePad * 2 - props.markerInset);
         if (props.underlineFitsText && item.label && availW > 0) {
           const int16_t textWidth = measureWrappedText(frame.target(), item.label, labelStyle, availW).width;

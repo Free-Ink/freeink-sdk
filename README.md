@@ -957,3 +957,7 @@ you. That said, if FreeInk powers a product you sell, please consider
 help fund ongoing maintenance, new device support, and waveform tuning. It's
 entirely voluntary and always appreciated. Sponsorship or support enquiries:
 hello@freeink.org.
+
+![Exa logo](https://exa.imgix.net/site/brand/exa-mark-email.png)
+
+Sponsored by **Exa**, the search engine for AI. [Try Exa Search →](<https://exa.ai/?utm_source=github&utm_medium=readme&utm_campaign=oss_builder_grant&utm_content=oss_743b6317b03bda169670181e651bd29a>)

@@ -2220,6 +2220,24 @@ static void testUcIdlePowerOff() {
   unsigned pofs = 0;
   for (const auto& w : disp._bus.writes) pofs += w.command == 0x02;
   assert(pofs == 1 && !fd._isScreenOn && !disp.isRefreshPending() && !disp.needsControllerIdle());
+
+  // Waking from idle POF for the next one-pass text-AA page must issue PON
+  // before PSR, LUTs, and CDI so MTP reload on PON cannot revert REG=1.
+  disp._bus.clear();
+  std::memcpy(disp.getFrameBuffer(), next.data(), next.size());
+  assert(disp.displayGrayscaleBase(GrayscaleMode::Overlay, FreeInkDisplay::FAST_REFRESH));
+  disp.writeGrayscalePlaneStrip(FreeInkDisplay::GRAY_PLANE_LSB, zero.data(), 0, 480);
+  disp.writeGrayscalePlaneStrip(FreeInkDisplay::GRAY_PLANE_MSB, zero.data(), 0, 480);
+  disp.displayGrayBuffer(false);
+  int ponIdx = -1, psrIdx = -1, lutIdx = -1, cdiIdx = -1;
+  for (size_t i = 0; i < disp._bus.writes.size(); ++i) {
+    const auto& w = disp._bus.writes[i];
+    if (w.command == 0x04 && ponIdx < 0) ponIdx = static_cast<int>(i);
+    if (w.command == 0x00 && psrIdx < 0) psrIdx = static_cast<int>(i);
+    if (w.command == 0x20 && lutIdx < 0) lutIdx = static_cast<int>(i);
+    if (w.command == 0x50 && cdiIdx < 0) cdiIdx = static_cast<int>(i);
+  }
+  assert(ponIdx >= 0 && psrIdx > ponIdx && lutIdx > ponIdx && cdiIdx > ponIdx);
   disp.releaseBuffers();
   free(fd._grayBase);
 }

@@ -133,8 +133,9 @@ class Uc8179Driver : public PanelDriver {
   TextPagePolicy _textPolicy;
   uint8_t psr1() const { return _s3Stock ? 0x48 : _cfg.psr1; }
   uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }
-  // PON if the panel is off, then the default VCOM_DC if it was overridden.
-  void powerOn(EpdBus& bus, const char* tag);
+  // PON if the panel is off, then the default VCOM_DC if it was overridden,
+  // unless this refresh writes its own (keepVcom).
+  void powerOn(EpdBus& bus, const char* tag, bool keepVcom = false);
   void displayTextPage(EpdBus& bus, bool turnOff);
   void finishTextPage(EpdBus& bus);
   void initController(EpdBus& bus);

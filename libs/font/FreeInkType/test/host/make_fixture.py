@@ -9,6 +9,7 @@ from fontTools.feaLib.builder import addOpenTypeFeaturesFromString
 from fontTools.fontBuilder import FontBuilder
 from fontTools.ttLib import newTable
 from fontTools.pens.t2CharStringPen import T2CharStringPen
+from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 
 source, work = Path(sys.argv[1]), Path(sys.argv[2])
@@ -81,8 +82,27 @@ def joined(features):
 
 
 def tool_glyph():
-    from fontTools.pens.ttGlyphPen import TTGlyphPen
     return TTGlyphPen(None).glyph()
+
+
+def check_opening_quote():
+    face = blank("").font
+    name = face.getBestCmap()[ord("A")]
+    pen = TTGlyphPen(None)
+    pen.moveTo((806, 560))
+    pen.lineTo((806, 840))
+    pen.lineTo((954, 840))
+    pen.closePath()
+    face["glyf"][name] = pen.glyph()
+    face["hmtx"][name] = (1000, 806)
+    path = work / "quote.ttf"
+    face.save(path)
+    advance, units, box, contours = tool.Font(str(path)).glyph(ord("A"))
+    assert (advance, units, box) == (1000, 1, (383, 280, 477, 420))
+    assert min(x for x, _, _ in contours[0]) == 403
+
+
+check_opening_quote()
 
 
 def expect(found, wanted):

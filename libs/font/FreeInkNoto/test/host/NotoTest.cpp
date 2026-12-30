@@ -26,7 +26,7 @@ namespace inktype = freeink::inktype;
 
 // Changes only when a drawing or an advance does.
 static constexpr uint64_t EXPECTED_DIGEST =
-    FREEINK_NOTO_SLIM ? 0x0669bd388524dc0eull : FREEINK_NOTO_PARTIAL ? 0xa18e6759612bad2aull : 0xe3485aa133b5456cull;
+    FREEINK_NOTO_SLIM ? 0x0669bd388524dc0eull : FREEINK_NOTO_PARTIAL ? 0x78a182c587f097d0ull : 0x3dfad7f0a2e711b2ull;
 static uint64_t digest = 1469598103934665603ull;
 static void add(const void* data, size_t bytes) {
   const auto* p = static_cast<const uint8_t*>(data);
@@ -257,12 +257,13 @@ int main() {
 
 #if FREEINK_NOTO_CJK
   next = 0;
-  unsigned dash = 0, previous = 0;
+  unsigned dash = 0, quotes = 0, previous = 0;
   bool seen[noto::symbols::bank.glyphs]{};
   for (const auto& range : noto::symbols::ranges) {
     CHECK(range.first > previous && range.last >= range.first, "symbol range %x", unsigned(range.first));
     previous = range.last;
     if (range.first == 0x2014) dash = noto::symbols::first + range.index;
+    if (range.first == 0x2018 && range.last == 0x2019) quotes = noto::symbols::first + range.index;
     for (auto c = range.first; c <= range.last; ++c) {
       const unsigned index = range.index + c - range.first;
       CHECK(index < noto::symbols::bank.glyphs && !seen[index], "symbol index %u", index);
@@ -272,12 +273,18 @@ int main() {
   }
   CHECK(noto::glyphFor(0x20B9F) == 46617, "Japanese symbol numbers");
   CHECK(next == noto::symbols::bank.glyphs, "symbol ranges");
+  CHECK(quotes && unsigned(noto::glyphFor(0x2018)) < noto::symbols::first &&
+        unsigned(noto::glyphFor(0x2019)) < noto::symbols::first, "separate Latin and Chinese quotes");
   for (const uint16_t size : {17, 29, 46}) {
     const auto font = noto::font(false, noto::Style::Regular, size);
     drawn += drawAll(font, noto::symbols::first, noto::symbols::first + next, region);
     noto::Glyph box{};
     noto::metrics(font, dash, box);
     CHECK(dash && !box.left && box.width * 16 == box.advance, "two dashes join");
+    noto::metrics(font, quotes, box);
+    CHECK(box.advance == size * 16 && box.left > size / 2, "opening quote on the right");
+    noto::metrics(font, quotes + 1, box);
+    CHECK(box.advance == size * 16 && box.left + box.width < size / 2, "closing quote on the left");
   }
 #endif
 

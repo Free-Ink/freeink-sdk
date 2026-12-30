@@ -14,7 +14,7 @@
 //   25627 - 36798  Hangul syllables
 //   37000 - 45194  Indic (layout tables in LayoutData.h) and further scripts
 //   46000 - 46161  phonetic letters and marks (ipa::ranges), one drawing, made heavier for bold
-//   46500 - 46656  CJK signs and extra Han characters (symbols::ranges), one drawing for all styles, as for Han
+//   46500 - 46658  CJK signs and extra Han characters (symbols::ranges), one drawing for all styles, as for Han
 //
 // noto/Text.h has the glyph of every character, ligatures and kerning. Shaping is left to the caller.
 // Include this from one .cpp file. The data is large and only what is used is linked.

@@ -430,6 +430,10 @@ class Font:
                 return advance, 0, (0, 0, 0, 0), []
             xs, ys = ([p[axis] for c in contours for p in c] for axis in (0, 1))
             box = min(xs), min(ys), max(xs), max(ys)
+            # A full-width opening quote can sit entirely to the right of the last encodable left edge.
+            # At half resolution, pad the box inside the em without moving the contour.
+            if units and box[0] > 383 and box[2] <= UNITS // 2:
+                box = (383, *box[1:])
             if len(contours) > 31:
                 raise Unsupported(f"{len(contours)} contours, the limit is 31")
             most = crossings(contours)

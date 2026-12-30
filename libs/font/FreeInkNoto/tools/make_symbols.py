@@ -28,6 +28,7 @@ KANJI = "塡頰\U00020B9F"  # Preserve the existing Joyo glyph numbers.
 ORIGINAL = sorted(map(ord, PUNCTUATION + SIGNS + KANJI))
 CANTONESE = sorted(map(ord, "㗎𠵱𨋢㖞𠺘㨃𥄫"))
 EXTRA = sorted([*map(ord, "“”"), *CANTONESE, *range(0x2474, 0x2488), *range(0x3220, 0x322A)])
+EXTRA.extend(map(ord, "‘’"))
 CHARACTERS = ORIGINAL + EXTRA
 assert len(set(CHARACTERS)) == len(CHARACTERS)
 

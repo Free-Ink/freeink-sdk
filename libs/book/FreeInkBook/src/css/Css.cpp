@@ -180,6 +180,7 @@ void applyDeclaration(CssDecl* decl, const char* prop, uint32_t propLen, const c
     }
   } else if (propIs("display")) {
     if (valueIs("none")) decl->displayNone = 1;
+    else if (valueIs("inline") || valueIs("block")) decl->displayNone = 0;
   } else if (propIs("text-decoration") || propIs("text-decoration-line")) {
     if (valueIs("underline")) decl->underline = 1;
     else if (valueIs("none")) decl->underline = 0;

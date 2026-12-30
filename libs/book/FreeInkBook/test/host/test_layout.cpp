@@ -632,6 +632,10 @@ void testStyledChapter() {
   // Hidden breaks and blocks must leave the surrounding text on one line.
   CHECK(std::strstr(sink.text, "NOBREAK") != nullptr);
   CHECK(std::strstr(sink.text, "ONELINE") != nullptr);
+  // A visible display value can override the same element, but not a hidden ancestor.
+  CHECK(std::strstr(sink.text, "RESTORED") != nullptr);
+  CHECK(std::strstr(sink.text, "SHOWN") != nullptr);
+  CHECK(std::strstr(sink.text, "STILLHIDDEN") == nullptr);
 
   const int16_t rightEdge = params.pageWidth - params.marginRight;
 

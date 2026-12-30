@@ -302,6 +302,7 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
   _isScreenOn = false;
   _vcomDefault = false;
   _grayRefreshedOnce = false;
+  _textAaRestoreOwed = false;
 }
 
 void Uc8279X4Driver::begin(EpdBus& bus) {
@@ -330,10 +331,24 @@ void Uc8279X4Driver::begin(EpdBus& bus) {
   _absoluteGrayPlanes = false;
 }
 
+void Uc8279X4Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
+  if (!_textAaRestoreOwed) return;
+  _textAaRestoreOwed = false;
+  // Full, Half, Direct and a pending full clear rewrite DTM1 themselves.
+  if (!needOldPlane || _needFullClear) return;
+  // Only DTM1 is read: every refresh path rewrites DTM2 before activation.
+  // Ink is the complement of the shown page.
+  bus.waitBusy(" 8279x4 text restore");
+  streamPlane(bus, CMD_DTM1, _textAa.ink(), /*invert=*/true);
+  _oldPlaneValid = true;
+}
+
 void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   // Leaving the reader: the first fast B/W screen after a text AA page runs one
   // clean (Half) refresh, which clears the page's ghost from the new screen.
-  if (mode == RefreshMode::Fast && _textAa.onPanel() && !_readerRefresh) mode = RefreshMode::Half;
+  if (mode == RefreshMode::Fast && (_textAa.onPanel() || _textAaRestoreOwed) && !_readerRefresh)
+    mode = RefreshMode::Half;
+  restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   // Right after a gray overlay, a Fast paint goes through stock's non-flashing
   // prev->current transition instead of a plain DU.
   if (mode == RefreshMode::Fast && _redriveAfterGray && _grayRefreshedOnce && _oldPlaneValid && !_needFullClear) {
@@ -425,7 +440,9 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom
 bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   // Leaving the reader: the first fast B/W screen after a text AA page runs one
   // clean (Half) refresh, which clears the page's ghost from the new screen.
-  if (mode == RefreshMode::Fast && _textAa.onPanel() && !_readerRefresh) mode = RefreshMode::Half;
+  if (mode == RefreshMode::Fast && (_textAa.onPanel() || _textAaRestoreOwed) && !_readerRefresh)
+    mode = RefreshMode::Half;
+  restoreTextAaBaseline(bus, mode == RefreshMode::Fast);
   _textAa.invalidate();
   _grayImagePass = false;
   _absoluteInput = false;
@@ -546,7 +563,7 @@ void Uc8279X4Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t
   const bool alignable = (x % 8 == 0) && (w % 8 == 0);
   const bool inBounds = w > 0 && h > 0 && (uint32_t)x + w <= _w && (uint32_t)y + h <= _h;
   // The first Fast after a gray pass needs display()'s whole-panel re-drive.
-  const bool diffValid = _oldPlaneValid && !_needFullClear && !_redriveAfterGray;
+  const bool diffValid = _oldPlaneValid && !_needFullClear && !_redriveAfterGray && !_textAaRestoreOwed;
   if (!fb || !alignable || !inBounds || !diffValid) {
     display(bus, fb, prev, RefreshMode::Fast, turnOff);
     return;
@@ -588,6 +605,7 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
 
 void Uc8279X4Driver::requestResync(uint8_t settlePasses) {
   _textAa.invalidate();
+  _textAaRestoreOwed = false;
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
@@ -609,6 +627,7 @@ void Uc8279X4Driver::imageGrayLevels(uint8_t levels[4]) const {
 
 void Uc8279X4Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
+  _textAaRestoreOwed = false;
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
@@ -656,6 +675,8 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
     _textAa.begin(fb);
     return;
   }
+  // Read ink before invalidate(); Direct writes both planes itself.
+  restoreTextAaBaseline(bus, mode != GrayscaleMode::Direct && fallback == RefreshMode::Fast);
   _textAa.invalidate();
   _grayImagePass = false;
   _absoluteInput = false;
@@ -754,7 +775,12 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
                            : page == Page::First    ? kTextUc8279First
                            : page == Page::Periodic ? kTextUc8279Periodic
                                                     : kTextUc8279Normal;
-  if (!_textAa.compose(TextPagePolicy::pass(page))) { _textAa.invalidate(); _needFullClear = true; return; }
+  if (!_textAa.compose(TextPagePolicy::pass(page))) {
+    _textAaRestoreOwed = false;
+    _textAa.invalidate();
+    _needFullClear = true;
+    return;
+  }
   bus.waitBusy("8279 text ready");
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(_cfg.psr0);
@@ -776,6 +802,7 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   bus.cmd(0x11);
   streamPlane(bus, CMD_DTM2, _textAa.high());
   bus.cmd(0x11);
+  _textAaRestoreOwed = false;
   powerOnIfNeeded(bus, "8279 text power");
   const uint8_t vcom = TextPagePolicy::defaultVcom(page) ? _vcomDc : TextPagePolicy::textVcom(_vcomDc);
   bus.cmd(CMD_VCOM_DC);
@@ -919,6 +946,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
 
 void Uc8279X4Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
   if (!fb) return;
+  restoreTextAaBaseline(bus, fallback == RefreshMode::Fast);
   // Match the UC8179 sibling: an explicit Full/Half clean, or a
   // state that can't run the non-flashing transition (first AA page / no valid
   // previous / pending full clear), takes a real B/W activation via display().
@@ -1007,17 +1035,18 @@ void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
 }
 
 void Uc8279X4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
-  finishTextPage(bus);  // every branch writes the bus
+  // The text-page branch below only sets a flag, so it may run while that
+  // page's waveform is still in flight; every other branch writes the bus.
+  if (!_textAa.onPanel()) finishTextPage(bus);
   if (_textAa.active()) {
     // A skipped AA pass still owes the caller its deferred B/W page.
     display(bus, bw ? bw : _textAa.base(), nullptr, RefreshMode::Fast, true);
     return;
   }
   if (_textAa.onPanel()) {
-    // The shown page's white mask is ~ink(); high() holds codes (held black is 10).
-    streamPlane(bus, CMD_DTM1, _textAa.ink(), /*invert=*/true);
-    streamPlane(bus, CMD_DTM2, _textAa.ink(), /*invert=*/true);
-    _oldPlaneValid = true;
+    // Both planes still hold text selectors. The next text page overwrites
+    // them, so restore the shown page only before a B/W refresh needs it.
+    _textAaRestoreOwed = true;
     return;
   }
 

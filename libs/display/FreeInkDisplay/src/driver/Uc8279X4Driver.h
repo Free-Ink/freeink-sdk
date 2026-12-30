@@ -140,6 +140,9 @@ class Uc8279X4Driver : public PanelDriver {
   uint8_t pll() const { return _s3Stock ? 0x09 : _cfg.pll; }
   void displayTextPage(EpdBus& bus, bool turnOff);
   void finishTextPage(EpdBus& bus);
+  // Restore the shown text-AA page into DTM1 if cleanup deferred it and the
+  // next refresh reads the old plane. Call before _textAa.invalidate().
+  void restoreTextAaBaseline(EpdBus& bus, bool needOldPlane);
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
   // Stream a framebuffer into a RAM plane: 0xFF padding for gates before the
@@ -172,6 +175,8 @@ class Uc8279X4Driver : public PanelDriver {
   bool _isScreenOn = false;
   bool _needFullClear = true;
   bool _oldPlaneValid = false;
+  // Set when cleanup skipped restoring the shown text-AA page into RAM.
+  bool _textAaRestoreOwed = false;
 
   // Grayscale absolute-plane state (ported from UC8179). `_grayBase` holds the
   // B/W base captured at displayStart; copyGrayscaleLsb folds it into stock's

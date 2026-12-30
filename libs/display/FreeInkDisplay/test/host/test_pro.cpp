@@ -1259,16 +1259,15 @@ static void testOnePassText() {
     bus.clear();
     d.cleanupGrayscaleBuffers(bus, base.data());
     for (const auto& w : bus.writes) assert(w.command != 0x12 && w.command != 0x20);
-    if constexpr (std::is_same_v<Driver, Uc8179Driver>) {
-      // UC8179 cleanup only flags the restore, so the waveform stays in flight.
+    if constexpr (std::is_same_v<Driver, Uc8179Driver> || std::is_same_v<Driver, Uc8279X4Driver>) {
+      // Both UltraChip drivers only flag the restore, so the waveform stays in flight.
       assert(d.grayRefreshInFlight() == !off && bus.writes.empty());
-    } else if constexpr (std::is_same_v<Driver, Uc8279X4Driver>) {
-      assert(!d.grayRefreshInFlight());  // its cleanup writes RAM, so it waited first
     }
     const unsigned waitsBefore = bus.waits;
     d.displayFinish(bus, base.data());
     assert(!d.grayRefreshInFlight());
-    if constexpr (std::is_same_v<Driver, Uc8179Driver>) assert(bus.waits == waitsBefore + (off ? 0 : 1));
+    if constexpr (std::is_same_v<Driver, Uc8179Driver> || std::is_same_v<Driver, Uc8279X4Driver>)
+      assert(bus.waits == waitsBefore + (off ? 0 : 1));
   }
   d.setReaderRefresh(false);
   bus.clear();
@@ -1430,8 +1429,9 @@ static void testStockTextPolicy() {
   std::printf("%s stock 26120701 one-pass text policy passed\n", uc8179 ? "UC8179" : "UC8279");
 }
 
-static void testUc8179DeferredTextRestore() {
-  Uc8179Driver d;
+template <typename Driver>
+static void testUcDeferredTextRestore() {
+  Driver d;
   EpdBus bus;
   d.begin(bus);
   Bytes base(48000, 0xff), lsb(48000, 0), msb(48000, 0);
@@ -2181,7 +2181,8 @@ int main(int argc, char** argv) {
     testSsd1677BlackPulseTextRestore();
     testOnePassText<Uc8179Driver>();
     testUc8179ClearsRecentInk();
-    testUc8179DeferredTextRestore();
+    testUcDeferredTextRestore<Uc8179Driver>();
+    testUcDeferredTextRestore<Uc8279X4Driver>();
     testStockTextPolicy<Uc8179Driver>();
     for (uint8_t id : {0x02, 0x68}) {
       BoardConfig::ACTIVE.displayControllerVariant = id;

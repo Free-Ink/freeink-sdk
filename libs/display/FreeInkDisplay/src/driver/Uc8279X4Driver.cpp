@@ -228,6 +228,19 @@ constexpr uint8_t kReaderTurn[5][7] = {{0x01, 0x0a, 0x01, 0x09, 0x01, 0x01, 0x01
 // absolute planes send dark gray as (DTM1, DTM2) = (0, 1), which selects 0x22.
 constexpr uint8_t kQualityLutReg[5] = {0x20, 0x21, 0x23, 0x22, 0x24};
 
+constexpr uint16_t PLANE_BATCH_BYTES = 512;
+
+void writeFillBurst(EpdBus::Transaction& txn, uint8_t value, uint32_t totalBytes) {
+  if (totalBytes == 0) return;
+  uint8_t batch[PLANE_BATCH_BYTES];
+  memset(batch, value, totalBytes < sizeof(batch) ? totalBytes : sizeof(batch));
+  while (totalBytes > 0) {
+    const uint16_t n = totalBytes < sizeof(batch) ? static_cast<uint16_t>(totalBytes) : sizeof(batch);
+    txn.writeBytes(batch, n);
+    totalBytes -= n;
+  }
+}
+
 }  // namespace
 
 const Uc8279X4Config& uc8279X4DefaultConfig() {
@@ -345,67 +358,126 @@ void Uc8279X4Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
 }
 
 void Uc8279X4Driver::streamPlane(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb, bool invert) {
-  uint8_t row[128];
-  const uint16_t wb = _wb <= sizeof(row) ? _wb : sizeof(row);
   bus.cmd(ramCmd);
   // The OEM driver keeps CS asserted across a plane upload. Preserve our validated
-  // gate offset/orientation, but avoid a new SPI transaction for every row.
+  // gate offset/orientation, and batch writes in 512-byte internal-DRAM bursts
+  // instead of issuing one SPI transfer per row.
   auto txn = bus.beginTxn();
   // Gates before the visible window (the 120-gate offset): white.
-  memset(row, 0xFF, wb);
-  for (uint16_t y = 0; y < _cfg.gateOffset; y++) txn.writeBytes(row, wb);
+  writeFillBurst(txn, 0xFF, static_cast<uint32_t>(_cfg.gateOffset) * _wb);
   // Visible rows, stock convention (hardware-confirmed upright): forward order,
   // bytes as-is. The ROWREV/XMIRROR switches (row reversal / reversed byte order
   // + reversed bits) exist for future panel sub-variants whose scan differs.
   // AA planes are sent bitwise-inverted per the vendor reference.
-  static const uint8_t kBitRev[16] = {0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE, 0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF};
-  for (uint16_t n = 0; n < _h; n++) {
-    const uint16_t y = FREEINK_UC8279X4_ROWREV ? static_cast<uint16_t>(_h - 1 - n) : n;
-    const uint8_t* src = fb + static_cast<uint32_t>(y) * _wb;
-    for (uint16_t i = 0; i < wb; i++) {
-      uint8_t b;
-      if (FREEINK_UC8279X4_XMIRROR) {
-        const uint8_t m = src[wb - 1 - i];
-        b = static_cast<uint8_t>((kBitRev[m & 0x0F] << 4) | kBitRev[m >> 4]);
+  uint8_t batch[PLANE_BATCH_BYTES];
+  if (!FREEINK_UC8279X4_ROWREV && !FREEINK_UC8279X4_XMIRROR) {
+    uint32_t remaining = static_cast<uint32_t>(_h) * _wb;
+    const uint8_t* src = fb;
+    while (remaining > 0) {
+      const uint16_t n = remaining < sizeof(batch) ? static_cast<uint16_t>(remaining) : sizeof(batch);
+      if (invert) {
+        for (uint16_t i = 0; i < n; ++i) batch[i] = static_cast<uint8_t>(~src[i]);
       } else {
-        b = src[i];
+        memcpy(batch, src, n);
       }
-      row[i] = invert ? static_cast<uint8_t>(~b) : b;
+      txn.writeBytes(batch, n);
+      src += n;
+      remaining -= n;
     }
-    txn.writeBytes(row, wb);
+  } else {
+    static const uint8_t kBitRev[16] = {0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE, 0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF};
+    uint16_t filled = 0;
+    for (uint16_t n = 0; n < _h; n++) {
+      const uint16_t y = FREEINK_UC8279X4_ROWREV ? static_cast<uint16_t>(_h - 1 - n) : n;
+      const uint8_t* src = fb + static_cast<uint32_t>(y) * _wb;
+      for (uint16_t offset = 0; offset < _wb;) {
+        if (filled == sizeof(batch)) {
+          txn.writeBytes(batch, filled);
+          filled = 0;
+        }
+        const uint16_t space = static_cast<uint16_t>(sizeof(batch) - filled);
+        const uint16_t chunk =
+            static_cast<uint16_t>(_wb - offset) < space ? static_cast<uint16_t>(_wb - offset) : space;
+        for (uint16_t i = 0; i < chunk; i++) {
+          const uint16_t col = static_cast<uint16_t>(offset + i);
+          uint8_t b;
+          if (FREEINK_UC8279X4_XMIRROR) {
+            const uint8_t m = src[_wb - 1 - col];
+            b = static_cast<uint8_t>((kBitRev[m & 0x0F] << 4) | kBitRev[m >> 4]);
+          } else {
+            b = src[col];
+          }
+          batch[filled++] = invert ? static_cast<uint8_t>(~b) : b;
+        }
+        offset = static_cast<uint16_t>(offset + chunk);
+      }
+    }
+    if (filled > 0) txn.writeBytes(batch, filled);
   }
   // Gates after the visible window: white, up to the addressed gate count.
-  memset(row, 0xFF, wb);
-  for (uint16_t y = _cfg.gateOffset + _h; y < _tresH; y++) txn.writeBytes(row, wb);
+  const uint32_t visibleEnd = static_cast<uint32_t>(_cfg.gateOffset) + _h;
+  if (_tresH > visibleEnd) {
+    writeFillBurst(txn, 0xFF, static_cast<uint32_t>(_tresH - visibleEnd) * _wb);
+  }
 }
 
 // Same geometry/mirroring as streamPlane, but each visible byte is lhs ^ rhs.
 void Uc8279X4Driver::streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* lhs, const uint8_t* rhs, bool invert) {
-  uint8_t row[128];
-  const uint16_t wb = _wb <= sizeof(row) ? _wb : sizeof(row);
   bus.cmd(ramCmd);
   auto txn = bus.beginTxn();
-  memset(row, 0xFF, wb);
-  for (uint16_t y = 0; y < _cfg.gateOffset; y++) txn.writeBytes(row, wb);
-  static const uint8_t kBitRev[16] = {0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE, 0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF};
-  for (uint16_t n = 0; n < _h; n++) {
-    const uint16_t y = FREEINK_UC8279X4_ROWREV ? static_cast<uint16_t>(_h - 1 - n) : n;
-    const uint8_t* a = lhs + static_cast<uint32_t>(y) * _wb;
-    const uint8_t* c = rhs + static_cast<uint32_t>(y) * _wb;
-    for (uint16_t i = 0; i < wb; i++) {
-      uint8_t b;
-      if (FREEINK_UC8279X4_XMIRROR) {
-        const uint8_t m = static_cast<uint8_t>(a[wb - 1 - i] ^ c[wb - 1 - i]);
-        b = static_cast<uint8_t>((kBitRev[m & 0x0F] << 4) | kBitRev[m >> 4]);
+  writeFillBurst(txn, 0xFF, static_cast<uint32_t>(_cfg.gateOffset) * _wb);
+  uint8_t batch[PLANE_BATCH_BYTES];
+  if (!FREEINK_UC8279X4_ROWREV && !FREEINK_UC8279X4_XMIRROR) {
+    uint32_t remaining = static_cast<uint32_t>(_h) * _wb;
+    const uint8_t* a = lhs;
+    const uint8_t* c = rhs;
+    while (remaining > 0) {
+      const uint16_t n = remaining < sizeof(batch) ? static_cast<uint16_t>(remaining) : sizeof(batch);
+      if (invert) {
+        for (uint16_t i = 0; i < n; ++i) batch[i] = static_cast<uint8_t>(~(a[i] ^ c[i]));
       } else {
-        b = static_cast<uint8_t>(a[i] ^ c[i]);
+        for (uint16_t i = 0; i < n; ++i) batch[i] = static_cast<uint8_t>(a[i] ^ c[i]);
       }
-      row[i] = invert ? static_cast<uint8_t>(~b) : b;
+      txn.writeBytes(batch, n);
+      a += n;
+      c += n;
+      remaining -= n;
     }
-    txn.writeBytes(row, wb);
+  } else {
+    static const uint8_t kBitRev[16] = {0x0, 0x8, 0x4, 0xC, 0x2, 0xA, 0x6, 0xE, 0x1, 0x9, 0x5, 0xD, 0x3, 0xB, 0x7, 0xF};
+    uint16_t filled = 0;
+    for (uint16_t n = 0; n < _h; n++) {
+      const uint16_t y = FREEINK_UC8279X4_ROWREV ? static_cast<uint16_t>(_h - 1 - n) : n;
+      const uint8_t* a = lhs + static_cast<uint32_t>(y) * _wb;
+      const uint8_t* c = rhs + static_cast<uint32_t>(y) * _wb;
+      for (uint16_t offset = 0; offset < _wb;) {
+        if (filled == sizeof(batch)) {
+          txn.writeBytes(batch, filled);
+          filled = 0;
+        }
+        const uint16_t space = static_cast<uint16_t>(sizeof(batch) - filled);
+        const uint16_t chunk =
+            static_cast<uint16_t>(_wb - offset) < space ? static_cast<uint16_t>(_wb - offset) : space;
+        for (uint16_t i = 0; i < chunk; i++) {
+          const uint16_t col = static_cast<uint16_t>(offset + i);
+          uint8_t b;
+          if (FREEINK_UC8279X4_XMIRROR) {
+            const uint8_t m = static_cast<uint8_t>(a[_wb - 1 - col] ^ c[_wb - 1 - col]);
+            b = static_cast<uint8_t>((kBitRev[m & 0x0F] << 4) | kBitRev[m >> 4]);
+          } else {
+            b = static_cast<uint8_t>(a[col] ^ c[col]);
+          }
+          batch[filled++] = invert ? static_cast<uint8_t>(~b) : b;
+        }
+        offset = static_cast<uint16_t>(offset + chunk);
+      }
+    }
+    if (filled > 0) txn.writeBytes(batch, filled);
   }
-  memset(row, 0xFF, wb);
-  for (uint16_t y = _cfg.gateOffset + _h; y < _tresH; y++) txn.writeBytes(row, wb);
+  const uint32_t visibleEnd = static_cast<uint32_t>(_cfg.gateOffset) + _h;
+  if (_tresH > visibleEnd) {
+    writeFillBurst(txn, 0xFF, static_cast<uint32_t>(_tresH - visibleEnd) * _wb);
+  }
 }
 
 void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom) {

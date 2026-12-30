@@ -77,6 +77,21 @@ static void testStream(bool reverse, unsigned gateOffset) {
       }
       assert(bus.writes[0].bytes[y * 100 + x] == expected);
     }
+  if constexpr (std::is_same_v<Driver, Uc8279X4Driver>) {
+    bus.clear();
+    d.streamPlaneXor(bus, 0x13, a.data(), b.data(), true);
+    assert(bus.writes.size() == 1 && bus.writes[0].transactions == 1 && bus.writes[0].bytes.size() == 60000);
+    for (unsigned y = 0; y < 600; ++y)
+      for (unsigned x = 0; x < 100; ++x) {
+        uint8_t expected = 0xff;
+        if (y >= gateOffset && y < gateOffset + 480) {
+          unsigned row = y - gateOffset;
+          if (reverse) row = 479 - row;
+          expected = static_cast<uint8_t>(~(a[row * 100 + x] ^ b[row * 100 + x]));
+        }
+        assert(bus.writes[0].bytes[y * 100 + x] == expected);
+      }
+  }
   d._grayRefreshedOnce = true;
   d._oldPlaneValid = true;
   d._needFullClear = false;

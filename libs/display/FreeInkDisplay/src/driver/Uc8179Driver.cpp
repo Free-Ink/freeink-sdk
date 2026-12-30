@@ -117,6 +117,19 @@ const uint8_t kGrayPreBwMid[5][43] = {
     {0x23, 0x55, 0x06, 0x01, 0x06, 0x06, 0x01, 0x50, 0x02, 0x04, 0x00, 0x00, 0x01},
     {0x24, 0x00, 0x06, 0x01, 0x06, 0x06, 0x01, 0x10, 0x02, 0x04, 0x00, 0x00, 0x01},
 };
+
+constexpr uint16_t PLANE_BATCH_BYTES = 512;
+
+void writeFillBurst(EpdBus::Transaction& txn, uint8_t value, uint32_t totalBytes) {
+  if (totalBytes == 0) return;
+  uint8_t batch[PLANE_BATCH_BYTES];
+  memset(batch, value, totalBytes < sizeof(batch) ? totalBytes : sizeof(batch));
+  while (totalBytes > 0) {
+    const uint16_t n = totalBytes < sizeof(batch) ? static_cast<uint16_t>(totalBytes) : sizeof(batch);
+    txn.writeBytes(batch, n);
+    totalBytes -= n;
+  }
+}
 }  // namespace
 
 const Uc8179Config& uc8179DefaultConfig() {
@@ -403,42 +416,55 @@ bool Uc8179Driver::displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, Ref
 // reversal. SHL in PSR handles the horizontal panel direction for FreeInk's
 // framebuffer convention. White padding fills the non-visible gates.
 void Uc8179Driver::streamPlane(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb, bool invert) {
-  uint8_t row[128];
-  const uint16_t wb = _wb <= sizeof(row) ? _wb : sizeof(row);
   bus.cmd(ramCmd);
   auto txn = bus.beginTxn();
+  uint8_t batch[PLANE_BATCH_BYTES];
+  uint16_t filled = 0;
   for (int y = static_cast<int>(_h) - 1; y >= 0; y--) {
     const uint8_t* src = fb + static_cast<uint32_t>(y) * _wb;
-    if (invert) {
-      for (uint16_t offset = 0; offset < _wb;) {
-        const uint16_t n = static_cast<uint16_t>(_wb - offset) < sizeof(row) ? static_cast<uint16_t>(_wb - offset)
-                                                                             : static_cast<uint16_t>(sizeof(row));
-        for (uint16_t x = 0; x < n; x++) row[x] = static_cast<uint8_t>(~src[offset + x]);
-        txn.writeBytes(row, n);
-        offset = static_cast<uint16_t>(offset + n);
+    for (uint16_t offset = 0; offset < _wb;) {
+      if (filled == sizeof(batch)) {
+        txn.writeBytes(batch, filled);
+        filled = 0;
       }
-    } else {
-      txn.writeBytes(src, _wb);
+      const uint16_t space = static_cast<uint16_t>(sizeof(batch) - filled);
+      const uint16_t n = static_cast<uint16_t>(_wb - offset) < space ? static_cast<uint16_t>(_wb - offset) : space;
+      if (invert) {
+        for (uint16_t x = 0; x < n; x++) batch[filled++] = static_cast<uint8_t>(~src[offset + x]);
+      } else {
+        memcpy(batch + filled, src + offset, n);
+        filled = static_cast<uint16_t>(filled + n);
+      }
+      offset = static_cast<uint16_t>(offset + n);
     }
   }
-  // Keep padding in the same burst as the visible plane. Opening a separate
-  // SPI transaction for each of the 120 padding rows adds avoidable overhead.
-  memset(row, 0xFF, wb);
-  for (uint16_t y = _h; y < _tresH; y++) txn.writeBytes(row, wb);
+  if (filled > 0) txn.writeBytes(batch, filled);
+  // Keep padding in the same burst as the visible plane.
+  if (_tresH > _h) writeFillBurst(txn, 0xFF, static_cast<uint32_t>(_tresH - _h) * _wb);
 }
 
 void Uc8179Driver::streamPlaneXor(EpdBus& bus, uint8_t ramCmd, const uint8_t* lhs, const uint8_t* rhs) {
-  uint8_t row[128];
-  const uint16_t wb = _wb <= sizeof(row) ? _wb : sizeof(row);
   bus.cmd(ramCmd);
   auto txn = bus.beginTxn();
+  uint8_t batch[PLANE_BATCH_BYTES];
+  uint16_t filled = 0;
   for (int y = static_cast<int>(_h) - 1; y >= 0; y--) {
-    const uint32_t offset = static_cast<uint32_t>(y) * _wb;
-    for (uint16_t x = 0; x < wb; x++) row[x] = static_cast<uint8_t>(lhs[offset + x] ^ rhs[offset + x]);
-    txn.writeBytes(row, wb);
+    const uint32_t rowOffset = static_cast<uint32_t>(y) * _wb;
+    for (uint16_t offset = 0; offset < _wb;) {
+      if (filled == sizeof(batch)) {
+        txn.writeBytes(batch, filled);
+        filled = 0;
+      }
+      const uint16_t space = static_cast<uint16_t>(sizeof(batch) - filled);
+      const uint16_t n = static_cast<uint16_t>(_wb - offset) < space ? static_cast<uint16_t>(_wb - offset) : space;
+      for (uint16_t x = 0; x < n; x++) {
+        batch[filled++] = static_cast<uint8_t>(lhs[rowOffset + offset + x] ^ rhs[rowOffset + offset + x]);
+      }
+      offset = static_cast<uint16_t>(offset + n);
+    }
   }
-  memset(row, 0xFF, wb);
-  for (uint16_t y = _h; y < _tresH; y++) txn.writeBytes(row, wb);
+  if (filled > 0) txn.writeBytes(batch, filled);
+  if (_tresH > _h) writeFillBurst(txn, 0xFF, static_cast<uint32_t>(_tresH - _h) * _wb);
 }
 
 void Uc8179Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t, uint16_t, uint16_t,

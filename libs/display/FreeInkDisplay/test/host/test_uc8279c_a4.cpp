@@ -5,6 +5,7 @@
 #include <iostream>
 #include <vector>
 
+#include "driver/A4DirectGray.h"
 #include "driver/Uc8279cA4Driver.h"
 #include "driver/UcVcom.h"
 
@@ -14,8 +15,32 @@ extern bool saveOk;
 }  // namespace freeink
 #include "esp_heap_caps.h"
 
+static void checkGraySquares() {
+  using freeink::A4DirectGray;
+  std::vector<uint8_t> mask(A4DirectGray::bytes), expected(mask.size());
+  uint32_t seed = 73;
+  for (auto& byte : mask) {
+    seed = seed * 1664525u + 1013904223u;
+    byte = seed >> 24;
+  }
+  // Unpack one pixel at a time, including squares that span words.
+  auto bit = [](int x) { return 128u >> (x % 8); };
+  auto set = [&](int y, int x) { return mask[96 * y + x / 8] & bit(x); };
+  for (int y = 0; y < 551; ++y) {
+    for (int x = 0; x < 767; ++x) {
+      if (set(y, x) && set(y, x + 1) && set(y + 1, x) && set(y + 1, x + 1)) {
+        for (int row : {y, y + 1})
+          for (int col : {x, x + 1}) expected[96 * row + col / 8] |= bit(col);
+      }
+    }
+  }
+  for (unsigned at = 0; at < mask.size(); at += 4)
+    assert(A4DirectGray::grayField(mask.data(), at) == A4DirectGray::word(expected.data() + at));
+}
+
 int main(int argc, char** argv) {
   assert(argc == 2);
+  checkGraySquares();
   using namespace freeink;
   constexpr size_t bytes = 768 / 8 * 552;
   std::vector<uint8_t> bw(bytes, 0xff), gray(bytes, 0xaa);
@@ -639,8 +664,12 @@ int main(int argc, char** argv) {
     assert(std::count(panel.commands.begin(), panel.commands.end(), 0x10) == 0);
     assert(panel.oldAtRefresh[551 * 96] == 0x80 && panel.newAtRefresh[551 * 96] == 0x40);
     assert(panel.lut22[1] == 0x52 && panel.lut23[1] == 0x43 && panel.lut23[2] == 15);
+    auto* queued = reader.nextGrayPage(bytes);
+    assert(queued);
+    std::fill_n(queued + bytes, bytes, 0x5a);
     reader.controllerIdle(panel);
     assert(panel.lut20s.back()[1] == 6 && panel.lut24[1] == 0x86);
+    assert(std::all_of(queued + bytes, queued + 2 * bytes, [](uint8_t b) { return b == 0x5a; }));
 
     predict();
     edge[0] = 0;

@@ -6,6 +6,15 @@ also carry a family of up to four ordinary faces and optional companion faces.
 The compiler runs on the host. The device can keep the indexes in memory and read
 individual blocks and contours from the card.
 
+The [web converter](https://font.ink/convert/) writes a single TrueType face
+as a version 3 `.inkfont`. The [downloadable outline families](https://font.ink/#outlines)
+use version 4. The `HanCard.h` loader below expects version 4. To add the
+regional bank to a converted face, pass its version 3 file to `--family`.
+
+The neural reader uses optional `.inkpack` families trained from the original
+TTF or OTF faces with the [standalone CLI](https://github.com/Free-Ink/FreeInkType/blob/main/docs/reader.md#train-a-family).
+Changing the extension does not convert between formats.
+
 ## Build from the SDK
 
 Run these commands from `libs/font/FreeInkNoto` with Python 3.10 or newer.
@@ -43,6 +52,10 @@ which tables the application maps.
 | `FreeInkHan.inkfont` | 394,830 | 10,891 keys with regional forms |
 | `FreeInkSans.inkfont` | 1,135,382 | Same bank plus ordinary Sans faces |
 | `FreeInkSerif.inkfont` | 7,319,712 | 42,072 visible characters, including all 11,172 modern Hangul syllables, ten Indic scripts and other companion faces |
+
+The FreeInk Han file used 89% less space than the 3,553,268-byte TrueType
+subset covering the same 10,891 character codes. The regional bank uses
+lossy compression. See the [comparison and method](https://font.ink/#han-formats).
 
 The generator counts 42,788 encoded values in Serif. The reader also handles
 the ideographic space (U+3000) and Hangul filler (U+3164), so 42,790 values

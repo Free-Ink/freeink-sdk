@@ -275,6 +275,8 @@ if __name__ == "__main__":
     cli.add_argument("--region", choices=["sc", "tc", "jp"], default="sc")
     cli.add_argument("--header", type=Path, default=DATA)
     args = cli.parse_args()
+    if args.output.suffix.lower() != ".inkfont":
+        cli.error("Choose an output file ending in .inkfont")
     tables = bank(args.header)
     data = assemble(
         tables,

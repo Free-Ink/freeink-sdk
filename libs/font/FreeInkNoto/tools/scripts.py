@@ -1,6 +1,5 @@
 """Indic and further scripts: outlines, packed metrics, and the OpenType tables for shaping."""
 import struct
-import zlib
 
 import shaping
 from common import Source, array, bounds, header, inktype, pieces, reference, structs
@@ -181,6 +180,8 @@ def fnv(data):
 
 
 def layout_data():
+    import zopfli.zlib
+
     fonts = {name: Source("FreeInk" + name) for name in INDIC}
     ids, _ = numbers(fonts)
     faces, bundles, blocks, pos = [], [], "", 1097545  # Only the sizes and keys of the groups matter
@@ -193,7 +194,9 @@ def layout_data():
             data += font
         packed, offsets = b"", [0]
         for i in range(0, len(data), 4096):
-            packed += zlib.compress(data[i:i + 4096], 9)[2:-4]
+            block = data[i:i + 4096]
+            # The reader inflates each block independently, without the zlib header or checksum.
+            packed += zopfli.zlib.compress(block)[2:-4]
             offsets.append(len(packed))
         assert len(packed) < 65536
         bundles.append((pos, len(data), fnv(data)))

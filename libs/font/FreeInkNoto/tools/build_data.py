@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the font data in include/noto from the fonts in source.
 
-    uv run --with fonttools --with uharfbuzz --with numpy --with scipy tools/build_data.py [NAME...]
+    uv run --with fonttools --with uharfbuzz --with numpy --with scipy --with zopfli==0.4.3 tools/build_data.py [NAME...]
 
 NAME is one or more of latin, marks, compact, rules, anchors, scripts, layout, hangul, han, text and menu. The default is all of them, which
 takes about a minute. Han and menu also need a C++ compiler. ReadyData.h, IpaData.h and SymbolData.h have tools of their

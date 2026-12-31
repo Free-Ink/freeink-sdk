@@ -30,6 +30,12 @@ compile -DFREEINK_NOTO_PARTIAL=1 -DFREEINK_NOTO_LATIN_SERIF=1 "$SCRIPT_DIR/MenuT
 compile -DFREEINK_NOTO_PARTIAL=1 -DFREEINK_NOTO_COMPACT=1 "$SCRIPT_DIR/NotoTest.cpp" -o "$BUILD_DIR/compact-sans"
 "$BUILD_DIR/compact-sans"
 
+if python3 -B "$ROOT/tools/han_file.py" "$BUILD_DIR/Han.inkpack" --region jp 2>"$BUILD_DIR/error"; then
+  echo "The outline compiler accepted a neural family filename" >&2
+  exit 1
+fi
+grep -Fq '.inkfont' "$BUILD_DIR/error"
+test ! -e "$BUILD_DIR/Han.inkpack"
 python3 -B "$ROOT/tools/han_file.py" "$BUILD_DIR/Han.inkfont" --region jp
 compile "$SCRIPT_DIR/CardTest.cpp" -o "$BUILD_DIR/card-test"
 "$BUILD_DIR/card-test" "$BUILD_DIR/Han.inkfont"

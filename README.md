@@ -31,9 +31,10 @@ Start with [PlatformIO integration](#using-freeink-from-platformio), browse the
   exact position anchors, TTF fonts with per-codepoint fallback, image
   dithering, links/footnotes — freestanding, arena-allocated, host-tested
   (see [docs/freeink-book.md](docs/freeink-book.md)).
-- **FreeInkType**, compact outline fonts compiled into firmware from any TTF or
-  OTF: one copy of each letter draws at every size, with no font file and no heap
-  (see [its README](libs/font/FreeInkType/README.md)).
+- **FreeInkType**, scalable outlines [compiled into firmware](libs/font/FreeInkType/README.md)
+  or [stored as `.inkfont` files](libs/font/FreeInkNoto/CARD-FONTS.md).
+  The [standalone CLI](https://github.com/Free-Ink/FreeInkType) builds neural
+  reader models, optional `.inkpack` families and fixed-size watch resources.
 - **FreeInkNoto**, Noto Sans and Serif for FreeInkType, with Chinese, Japanese, Korean,
   Arabic, Indic and other scripts, in about 1.8 MB of flash
   (see [its README](libs/font/FreeInkNoto/README.md)).

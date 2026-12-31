@@ -101,8 +101,10 @@ and the built-in `SymbolData.h` from the same drawings.
 Change a source, then run this from this folder:
 
 ```sh
-uv run --with fonttools --with uharfbuzz --with numpy --with scipy tools/build_data.py
+uv run --with fonttools --with uharfbuzz --with numpy --with scipy --with zopfli==0.4.3 tools/build_data.py
 ```
+
+Only the host that regenerates `layout` needs Zopfli. It emits independent 4 KB DEFLATE blocks for the existing reader decoder.
 
 It takes about a minute. Name some of `latin`, `marks`, `compact`, `rules`, `anchors`, `scripts`, `layout`, `hangul`, `han`, `text` and `menu` to write only those. Then run the test below.
 
@@ -116,7 +118,7 @@ It takes about a minute. Name some of `latin`, `marks`, `compact`, `rules`, `anc
 - Sans and Serif share advances and book kerning. The Sans fonts provide the book kerning classes.
 - A font file cannot map a character to its first glyph. `tools/text.py` lists those four, and the ranges of Chinese, Japanese and Korean.
 - The Indic fonts are plain fonts. `tools/shaping.py` works out the prepared metrics and shaping plans that CrossPoint Reader's shaper expects. If that shaper changes, change it too.
-- The Han packer needs a C++20 host compiler with 128-bit integers. It fits shared components and compares the results with the original outlines. The shaping tables use zlib. Other versions of numpy, scipy or zlib can give slightly different bytes. Every Han drawing is checked against the reader's own decoder in any case.
+- The Han packer needs a C++20 host compiler with 128-bit integers. It fits shared components and compares the results with the original outlines. Zopfli compresses the shaping tables. Other versions of NumPy, SciPy or Zopfli can give slightly different bytes. Every Han drawing is checked against the reader's own decoder in any case.
 - `ReadyData.h`, `IpaData.h` and `SymbolData.h` have tools of their own: `make_ready.py`, `make_ipa.py` and `make_symbols.py`.
 
 ## Black and white menu text

@@ -1,12 +1,21 @@
 # FreeInkType
 
-Compact fonts for firmware. A compiler turns a TTF or OTF into a C++ header of compressed outlines, and the engine draws them straight from flash. Each letter is stored once and draws at any size.
+This SDK library scales compressed outlines. Compile a TTF or OTF into a C++ header
+to draw directly from flash, or load a standalone [`.inkfont` file](../FreeInkNoto/CARD-FONTS.md)
+for a font stored separately. Each drawing scales to any size.
+
+The [standalone CLI](https://github.com/Free-Ink/FreeInkType) builds two neural
+targets. The reader model draws multilingual text on demand and accepts optional
+`.inkpack` families. The watch model reproduces fixed-size system fonts in
+board-specific resources. Neither requires the SDK outline renderer.
+
+## Fonts compiled into a header
 
 - No font file, heap or decompression buffer. Drawing needs one reusable workspace of about 1.9 KB.
 - About 7 KB of code on the ESP32-C3, or 13 KB with hinting, kerning and ligatures, plus the font. A Latin face of 469 characters takes 17 KB to 26 KB, and its kerning often 3 KB to 15 KB more.
 - Output is packed 2-bit gray, ready for an e-paper reader.
 
-Use [FreeInkFont](../FreeInkFont) instead when people load their own font files.
+Use [FreeInkFont](../FreeInkFont) to load TTF or OTF files directly.
 
 ## Compile a font
 

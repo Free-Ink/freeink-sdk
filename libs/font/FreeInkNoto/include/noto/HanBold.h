@@ -2,6 +2,8 @@
 #include "Han.h"
 
 #if FREEINK_NOTO_CJK
+#include "Text.h"
+
 namespace freeink::noto::han::bold {
 namespace detail {
 struct Point {
@@ -70,7 +72,16 @@ inline void apply(Outline& path) {
 }
 }  // namespace detail
 
-constexpr bool supports(unsigned glyph) { return glyph >= first && glyph < firstSign; }
+constexpr bool supports(unsigned glyph) {
+  // The kana ranges share the Han outline format. Other signs keep their regular weight.
+  constexpr unsigned kanaFirst = glyphFor(0x3041), kanaLast = glyphFor(0x30FF);
+  constexpr unsigned doubleHyphen = glyphFor(0x30A0), middleDot = glyphFor(0x30FB);
+  constexpr unsigned smallFirst = glyphFor(0x31F0), smallLast = glyphFor(0x31FF);
+  constexpr unsigned halfFirst = glyphFor(0xFF66), halfLast = glyphFor(0xFF9F);
+  if (glyph >= first && glyph < firstSign) return true;
+  if (glyph >= kanaFirst && glyph <= kanaLast) return glyph != doubleHyphen && glyph != middleDot;
+  return (glyph >= smallFirst && glyph <= smallLast) || (glyph >= halfFirst && glyph <= halfLast);
+}
 
 template <int Rows>
 int draw(unsigned glyph, HanRegion region, unsigned px, int top, int width, int height,

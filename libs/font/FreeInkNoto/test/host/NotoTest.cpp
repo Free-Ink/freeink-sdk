@@ -158,12 +158,15 @@ static void checkBoldHan() {
   inktype::BandWorkspace<2> small;
   inktype::BandWorkspace<12> large;
   CHECK(!han::bold::supports(han::firstSign), "signs");
-  CHECK(!han::bold::supports(noto::glyphFor(0x304B)), "kana");
+  for (unsigned cp : {0x3001u, 0x3002u, 0x30A0u, 0x30FBu, 0x3105u, 0xFF01u, 0xFF65u}) {
+    CHECK(!han::bold::supports(noto::glyphFor(cp)), "non-kana %x", cp);
+  }
   CHECK(!han::bold::supports(noto::glyphFor(0xAC00)), "Hangul");
   for (unsigned px : {17, 29, 46}) {
     const auto font = noto::font(false, noto::Style::Regular, px);
     // Bold U+91C5 needs more than 24 crossings and would fall back to regular.
-    for (unsigned cp : {0x4E2Du, 0x9AA8u, 0x76F4u, 0x9119u, 0x91C5u}) {
+    for (unsigned cp : {0x4E2Du, 0x9AA8u, 0x76F4u, 0x9119u, 0x91C5u, 0x304Bu, 0x304Cu, 0x30ABu,
+                        0x30D1u, 0x30FCu, 0x31F0u, 0xFF76u}) {
       const unsigned glyph = noto::glyphFor(cp);
       noto::Glyph box{};
       noto::metrics(font, glyph, box);

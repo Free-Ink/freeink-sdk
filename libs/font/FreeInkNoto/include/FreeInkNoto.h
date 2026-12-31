@@ -25,6 +25,7 @@
 #include <InkTypeHint.h>
 
 #include "noto/Config.h"
+#include "noto/GlyphNumbering.h"
 #include "noto/Han.h"
 #include "noto/Hangul.h"
 #if FREEINK_NOTO_IPA
@@ -44,9 +45,6 @@
 
 namespace freeink {
 namespace noto {
-
-// Goes up when an existing glyph gets another number. Check it where you map text to glyphs.
-constexpr unsigned glyphNumbering = 1;
 
 constexpr unsigned extensionFirst = 1197;
 constexpr unsigned hintedEnd = 1318;  // Latin, Greek and Cyrillic are hinted

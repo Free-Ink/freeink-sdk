@@ -8,7 +8,7 @@ For optional files, see [building and reading regional .inkfont families](CARD-F
 |---|---|
 | Latin, Greek and Cyrillic | Sans and Serif, each in regular, bold, italic and bold italic |
 | Arabic, Hebrew, Ethiopic and further Latin | regular and bold |
-| Chinese and Japanese | 10,891 Han, kana and related characters with regional forms. Optional bold for Han ideographs. Korean text gets the Japanese forms |
+| Chinese and Japanese | 10,891 Han, kana and related characters with regional forms. Optional bold for Han ideographs and kana. Korean text gets the Japanese forms |
 | Korean | all 11,172 syllables, one weight |
 | Phonetic letters (IPA), for pronunciations in dictionaries | regular, made heavier for bold |
 | Chinese and Japanese signs and extra characters such as ☆ ① ㈱ ⑴ ㈠ 㗎, 157 drawings | regular |
@@ -177,7 +177,7 @@ The firmware does no fitting and needs no card data. The current tables take
 Serialize drawing calls that share it. Each decode is bounded to a single
 drawing and its referenced components in mapped flash.
 
-### Bold Han for gray text
+### Bold Han and kana for gray text
 
 Include `noto/HanBold.h` in a CJK build. If `noto::han::bold::supports(glyph)`
 and the regular drawing exists, call `noto::han::bold::draw(glyph, region, px,

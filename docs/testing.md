@@ -43,12 +43,13 @@ python3 tools/test/build_matrix.py --cxx clang++ --stdlib libc++    # as CI's se
 python3 tools/test/build_matrix.py --list                           # the compiles, without running them
 ```
 
-`tools/test/build_matrix.py` compiles the public headers (`libs/*/*/include/**`) with `-fsyntax-only
--Wall -Wextra -Werror` in the configurations a consumer can pick:
+`tools/test/build_matrix.py` compiles the public headers (`libs/*/*/include/**` and BoardConfig's
+`boards/*/*/include/**`) with `-fsyntax-only -Wall -Wextra -Werror` in the configurations a consumer can
+pick:
 
 - **alone**: each header as the only include of a file, for the X4. A header that uses a class from a header
   it does not include fails here.
-- **device**: all headers together, once per `FREEINK_DEVICE_*` flag `BoardConfig.h` knows.
+- **device**: all headers together, once per `FREEINK_DEVICE_*` flag the board headers define.
 - **env**: the configuration-dependent headers with the `-D` flags of each env in `platformio.sample.ini`.
 - **cap**: the configuration-dependent headers for the X4 and the X4 Pro, with each `FREEINK_CAP_*` forced
   away from that device's default.
@@ -345,3 +346,23 @@ releasing storage ownership.
 
 Real-device checks must include host sleep/resume, clean eject, slow writes and
 SPI/SDMMC card flush failures.
+
+## Firmware builds
+
+```sh
+tools/build-test/build_boards.py sdk --ref HEAD
+tools/build-test/build_boards.py crosspoint --project ../crosspoint-reader --ref HEAD
+```
+
+Needs PlatformIO (or the pioarduino IDE extension). `sdk` builds every env in
+`platformio.sample.ini` the way an external project would; `crosspoint` builds
+one env per board of a CrossPoint checkout, which is copied and not modified.
+The SDK is copied from this checkout, including uncommitted files. With
+`--ref`, each env is also built from that git ref and the firmware is compared
+section by section: a change that should not alter behaviour must report
+`identical`. An env that builds only with this checkout is reported as
+`NOT COMPARED` and the run fails. `sdk` builds the ref from the ref's own sample
+ini, so moved libraries compare; for `crosspoint`, pass a CrossPoint checkout that
+matches the ref with `--ref-project`. `__DATE__` and `__TIME__` are pinned so unchanged code produces
+identical bytes. Builds go to `--work-dir` (default: the system temporary
+directory), which needs several GB.

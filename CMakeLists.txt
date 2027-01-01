@@ -15,6 +15,9 @@ file(GLOB _display_srcs
      "${CMAKE_CURRENT_LIST_DIR}/libs/display/FreeInkDisplay/src/bus/*.cpp"
      "${CMAKE_CURRENT_LIST_DIR}/libs/display/FreeInkDisplay/src/driver/*.cpp")
 
+# Every board's include directory, as board_includes.py adds for PlatformIO.
+file(GLOB _board_includes "${CMAKE_CURRENT_LIST_DIR}/libs/hardware/BoardConfig/boards/*/*/include")
+
 idf_component_register(
   SRCS ${_display_srcs}
        "libs/ui/FreeInkUI/src/FreeInkUI.cpp"
@@ -25,6 +28,7 @@ idf_component_register(
        "idf/src/ArduinoCompat.cpp"
   INCLUDE_DIRS "idf/include"
                "libs/hardware/BoardConfig/include"
+               ${_board_includes}
                "libs/display/FreeInkDisplay/include"
                "libs/ui/FreeInkUI/include"
                "libs/font/FreeInkFont/include"

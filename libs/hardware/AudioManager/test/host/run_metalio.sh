@@ -6,11 +6,13 @@
 # them proves nothing about the other.
 set -eu
 cd "$(dirname "$0")"
+# Same include dirs PlatformIO gets from BoardConfig (board_includes.py).
+BOARD_INC=$(python3 ../../../BoardConfig/test/host/include_flags.py)
 BUILD_DIR=$(mktemp -d "${TMPDIR:-/tmp}/freeink-metalio-audio.XXXXXX")
 trap 'rm -rf "$BUILD_DIR"' EXIT
 
 CXX_FLAGS="-std=c++17 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-private-field"
-INC="-Istubs -I../../../InputManager/test/host/metalio_stubs -I../../../BoardConfig/include"
+INC="-Istubs -I../../../InputManager/test/host/metalio_stubs $BOARD_INC"
 MGR_INC="-I../../include -I../../../Microphone/include"
 SRC="../../src/AudioManager.cpp ../../../Microphone/src/Microphone.cpp"
 

@@ -415,10 +415,8 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
     }
   } else if (p == BusyPolarity::UcIdleHigh) {
     // X4 Pro UC8179/UC8279 production behavior: allow one RTOS tick for the
-    // command to take effect, then wait only for the documented idle level.
-    // There is deliberately no fixed millisecond timeout on this controller
-    // path; issuing the next command while BUSY_N is still LOW can make the UC
-    // controller discard plane or LUT writes.
+    // command to take effect, then wait for the documented idle level, bounded
+    // by a 30-second fault ceiling so a stuck BUSY_N line cannot freeze the reader.
     delay(1);
     while (digitalRead(_pins.busy) == LOW) {
       busyIdle(longWait, LOW, 1);
@@ -429,6 +427,7 @@ void EpdBus::waitBusy(BusyPolarity p, const char* tag) {
           _busyWaitBeginHook();
         }
       }
+      if (millis() - start > 30000) break;
     }
   } else {  // X3TwoPhase: wait for the LOW edge, then wait back to HIGH
     while (digitalRead(_pins.busy) == HIGH) {

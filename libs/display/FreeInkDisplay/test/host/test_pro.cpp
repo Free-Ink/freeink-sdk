@@ -2132,6 +2132,115 @@ static void testWs397() {
   display.releaseBuffers();
 }
 
+template <typename Driver>
+static void testUcPreparePowerOn() {
+  Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes page(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  page[0] = 0x55;
+  d.setReaderRefresh(true);
+  d.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Half, false);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, page.data(), /*turnOff=*/true, nullptr, false);
+  d.cleanupGrayscaleBuffers(bus, page.data());
+  assert(!d._isScreenOn && !d._powerSettling);
+
+  // preparePowerOn sends CMD_POWER_ON once without blocking on BUSY.
+  bus.clear();
+  d.preparePowerOn(bus);
+  assert(d._isScreenOn && d._powerSettling);
+  assert(bus.writes.size() == 1 && bus.writes[0].command == 0x04 && bus.waits == 0);
+  // Idempotent while settling.
+  d.preparePowerOn(bus);
+  assert(bus.writes.size() == 1 && bus.waits == 0);
+
+  // Next text-AA turn settles without sending a second CMD_POWER_ON.
+  for (int i = 0; i < 6; ++i) (void)millis();
+  bus.clear();
+  page[0] = 0xaa;
+  d.beginGrayscale(bus, page.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, page.data(), false, nullptr, false);
+  assert(!d._powerSettling && d._isScreenOn);
+  for (const auto& w : bus.writes) assert(w.command != 0x04);
+  d.cleanupGrayscaleBuffers(bus, page.data());
+
+  // No-op when already powered on.
+  bus.clear();
+  d.preparePowerOn(bus);
+  assert(bus.writes.empty() && bus.waits == 0 && !d._powerSettling);
+
+  // Settling while BUSY still asserted waits before CMD_POWER_OFF in deepSleep().
+  d.display(bus, page.data(), nullptr, RefreshMode::Fast, /*turnOff=*/true);
+  assert(!d._isScreenOn);
+  bus.clear();
+  d.preparePowerOn(bus);
+  assert(d._isScreenOn && d._powerSettling);
+  bus.readBusy = [] { return true; };
+  bus.clear();
+  d.deepSleep(bus);
+  assert(!d._isScreenOn && !d._powerSettling);
+  assert(bus.waits >= 2 && !bus.busyWaitWriteCounts.empty() && bus.busyWaitWriteCounts[0] == 0);
+  free(d._grayBase);
+}
+
+static void testSsd1677PreparePowerOn() {
+  Ssd1677Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes page(48000, 0xff);
+  page[0] = 0x55;
+
+  // Cold-start initial full refresh is not bypassed by preparePowerOn.
+  bus.clear();
+  d.preparePowerOn(bus);
+  assert(bus.writes.empty() && !d._isScreenOn && !d._powerSettling);
+
+  d.display(bus, page.data(), nullptr, RefreshMode::Full, /*turnOff=*/true);
+  assert(!d._isScreenOn && !d._needsInitialFull);
+
+  // preparePowerOn sends CLOCK_ON|ANALOG_ON (0xC0) + MASTER_ACTIVATION without blocking.
+  bus.clear();
+  d.preparePowerOn(bus);
+  assert(d._isScreenOn && d._powerSettling && bus.waits == 0);
+  assert(bus.writes.size() == 2 && bus.writes[0].command == 0x22 && bus.writes[0].bytes.size() == 1 &&
+         bus.writes[0].bytes[0] == 0xc0 && bus.writes[1].command == 0x20);
+  // Idempotent while settling.
+  d.preparePowerOn(bus);
+  assert(bus.writes.size() == 2 && bus.waits == 0);
+
+  // Next fast reader turn settles and reuses powered rails (uses 0xB8, not 0xF8 or 0xC0).
+  for (int i = 0; i < 6; ++i) (void)millis();
+  bus.clear();
+  page[0] = 0xaa;
+  d.setReaderRefresh(true);
+  d.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  assert(!d._powerSettling && d._isScreenOn);
+  bool sawB8 = false;
+  for (const auto& w : bus.writes) {
+    if (w.command == 0x22 && !w.bytes.empty()) {
+      assert(w.bytes[0] != 0xc0 && w.bytes[0] != 0xf8);
+      if (w.bytes[0] == 0xb8) sawB8 = true;
+    }
+  }
+  assert(sawB8);
+
+  // Settling while BUSY still asserted waits before powerOffController in deepSleep().
+  d.display(bus, page.data(), nullptr, RefreshMode::Fast, /*turnOff=*/true);
+  assert(!d._isScreenOn);
+  d.preparePowerOn(bus);
+  assert(d._isScreenOn && d._powerSettling);
+  bus.readBusy = [] { return true; };
+  bus.clear();
+  d.deepSleep(bus);
+  assert(!d._isScreenOn && !d._powerSettling);
+  assert(!bus.busyWaitWriteCounts.empty() && bus.busyWaitWriteCounts[0] == 0);
+  free(d._turnPrev);
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "ws397") == 0) {
     testWs397();
@@ -2194,6 +2303,9 @@ int main(int argc, char** argv) {
     testTextAaAllocationFailure<Uc8279X4Driver>();
     testX4VcomHistory<Uc8179Driver>();
     testX4VcomHistory<Uc8279X4Driver>();
+    testUcPreparePowerOn<Uc8179Driver>();
+    testUcPreparePowerOn<Uc8279X4Driver>();
+    testSsd1677PreparePowerOn();
     for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69, 0x41, 0x42}) {
       BoardConfig::ACTIVE.displayControllerVariant = variant;
       testOnePassText<Uc8279X4Driver>();

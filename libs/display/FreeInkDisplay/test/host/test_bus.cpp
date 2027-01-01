@@ -64,6 +64,12 @@ int main(int argc, char** argv) {
   assert(millis() > 30000 && millis() <= 30011);
   assert(begins == 1 && ends == 1);
 
+  // UC8179/UC8279 UcIdleHigh also bounds a stuck BUSY_N line with balanced hooks.
+  schedule(0, UINT64_MAX, LOW);
+  bus.waitBusy(BusyPolarity::UcIdleHigh);
+  assert(millis() > 30000 && millis() <= 30011);
+  assert(begins == 1 && ends == 1);
+
   // A4 must distinguish a missing pulse from an operation that finished.
   using Result = EpdBus::WaitResult;
   schedule(0, 0);

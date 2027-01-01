@@ -3,12 +3,14 @@
 #if FREEINK_SD_SDMMC
 
 #include <Arduino.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "driver/gpio.h"
 #include "driver/sdmmc_host.h"
 #include "esp_heap_caps.h"
+#include "esp_memory_utils.h"
 #include "sdmmc_cmd.h"
 
 namespace freeink {
@@ -93,13 +95,20 @@ bool SdmmcBlockDevice::begin(const BoardConfig::SdmmcPins& pins) {
     gpio_hold_dis(static_cast<gpio_num_t>(sdPwr));
     pinMode(sdPwr, OUTPUT);
   }
-  // Keep one DMA-capable bounce buffer for all block I/O. SdFat's own cache may
-  // live in PSRAM / at an unaligned address, while native SDMMC requires an
-  // internal-RAM DMA buffer. Limiting each transfer to eight sectors keeps the
-  // buffer bounded at 4 KiB and avoids heap churn in the USB-MSC callbacks.
+  // Keep one DMA-capable bounce buffer for PSRAM/unaligned block I/O and the
+  // single-sector read-ahead window. Prefer 16 KiB (32 sectors) so multi-sector
+  // PSRAM transfers issue 4x fewer SDMMC commands, falling back to the 4 KiB
+  // read-ahead minimum if internal DMA RAM is tight.
+  _dmaBufferSectors = kMaxTransferSectors;
   _dmaBuffer =
-      static_cast<uint8_t*>(heap_caps_malloc(kSectorSize * kMaxTransferSectors, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+      static_cast<uint8_t*>(heap_caps_malloc(kSectorSize * _dmaBufferSectors, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+  if (!_dmaBuffer && _dmaBufferSectors > SectorReadAhead::kSectors) {
+    _dmaBufferSectors = SectorReadAhead::kSectors;
+    _dmaBuffer =
+        static_cast<uint8_t*>(heap_caps_malloc(kSectorSize * _dmaBufferSectors, MALLOC_CAP_DMA | MALLOC_CAP_8BIT));
+  }
   if (!_dmaBuffer) {
+    _dmaBufferSectors = 0;
     free(card);
     sdmmc_host_deinit();
     return false;
@@ -139,6 +148,7 @@ bool SdmmcBlockDevice::begin(const BoardConfig::SdmmcPins& pins) {
     if (Serial) Serial.printf("[%lu] [SD] SDMMC mount failed after retries: %s\n", millis(), esp_err_to_name(mountErr));
     heap_caps_free(_dmaBuffer);
     _dmaBuffer = nullptr;
+    _dmaBufferSectors = 0;
     free(card);
     sdmmc_host_deinit();
     return false;
@@ -159,6 +169,7 @@ void SdmmcBlockDevice::end() {
     heap_caps_free(_dmaBuffer);
     _dmaBuffer = nullptr;
   }
+  _dmaBufferSectors = 0;
 }
 
 // esp-idf SDMMC uses DMA, which requires the transfer buffer to be in DMA-capable
@@ -179,9 +190,24 @@ bool SdmmcBlockDevice::readSectors(Sector_t sector, uint8_t* dst, size_t ns) {
     if (!ok) _readError = true;
     return ok;
   }
+  if (esp_ptr_dma_capable(dst) && (reinterpret_cast<uintptr_t>(dst) & 3u) == 0) {
+    // Word-aligned internal DMA RAM can stream straight from SDMMC without
+    // bouncing through _dmaBuffer (and leaves the single-sector read-ahead intact).
+    while (ns > 0) {
+      const size_t count = ns > kMaxDirectDmaSectors ? kMaxDirectDmaSectors : ns;
+      if (sdmmc_read_sectors(static_cast<sdmmc_card_t*>(_card), dst, sector, count) != ESP_OK) {
+        _readError = true;
+        return false;
+      }
+      sector += count;
+      dst += count * kSectorSize;
+      ns -= count;
+    }
+    return true;
+  }
   _readAhead.invalidate();  // the loop below reuses the buffer the window is kept in
   while (ns > 0) {
-    const size_t count = ns > kMaxTransferSectors ? kMaxTransferSectors : ns;
+    const size_t count = ns > _dmaBufferSectors ? _dmaBufferSectors : ns;
     const size_t bytes = count * kSectorSize;
     if (sdmmc_read_sectors(static_cast<sdmmc_card_t*>(_card), _dmaBuffer, sector, count) != ESP_OK) {
       _readError = true;
@@ -198,8 +224,18 @@ bool SdmmcBlockDevice::readSectors(Sector_t sector, uint8_t* dst, size_t ns) {
 bool SdmmcBlockDevice::writeSectors(Sector_t sector, const uint8_t* src, size_t ns) {
   if (!_card || !_dmaBuffer || !src || ns == 0) return false;
   _readAhead.invalidate();  // the buffer is reused, and the sectors written may be in the window
+  if (ns > 1 && esp_ptr_dma_capable(src) && (reinterpret_cast<uintptr_t>(src) & 3u) == 0) {
+    while (ns > 0) {
+      const size_t count = ns > kMaxDirectDmaSectors ? kMaxDirectDmaSectors : ns;
+      if (sdmmc_write_sectors(static_cast<sdmmc_card_t*>(_card), src, sector, count) != ESP_OK) return false;
+      sector += count;
+      src += count * kSectorSize;
+      ns -= count;
+    }
+    return true;
+  }
   while (ns > 0) {
-    const size_t count = ns > kMaxTransferSectors ? kMaxTransferSectors : ns;
+    const size_t count = ns > _dmaBufferSectors ? _dmaBufferSectors : ns;
     const size_t bytes = count * kSectorSize;
     memcpy(_dmaBuffer, src, bytes);
     if (sdmmc_write_sectors(static_cast<sdmmc_card_t*>(_card), _dmaBuffer, sector, count) != ESP_OK) return false;

@@ -29,7 +29,7 @@ struct BoxStyleOverride {
 };
 
 struct TextStyleOverride {
-  enum Field : uint8_t { Font = 1, Alignment = 2, Ink = 4, Lines = 8, Bold = 16, Inverted = 32 };
+  enum Field : uint8_t { Font = 1, Alignment = 2, Ink = 4, Lines = 8, Bold = 16, Inverted = 32, Italic = 64 };
   uint8_t fields = 0;
   TextStyle value{};
   void apply(TextStyle& text) const {
@@ -38,6 +38,7 @@ struct TextStyleOverride {
     if (fields & Ink) text.color = value.color;
     if (fields & Lines) text.maxLines = value.maxLines;
     if (fields & Bold) text.bold = value.bold;
+    if (fields & Italic) text.italic = value.italic;
     if (fields & Inverted) text.inverted = value.inverted;
   }
 };

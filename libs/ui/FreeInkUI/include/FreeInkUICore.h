@@ -539,9 +539,16 @@ struct TextStyle {
   bool bold = false;
   bool inverted = false;
   // Rotated text is single-line; the rect is interpreted in screen space and
-  // the text flows along the rotated axis.
-  Rotation rotation = Rotation::None;
+  // the text flows along the rotated axis. Packed with `italic` to keep
+  // TextStyle at 8 bytes (two 32-bit registers by value on ESP32).
+  Rotation rotation : 2;
+  bool italic : 1;
+  uint8_t : 5;
+
+  constexpr TextStyle(FontId f = 0)
+      : font(f), rotation(Rotation::None), italic(false) {}
 };
+static_assert(sizeof(TextStyle) == 8, "TextStyle must remain 8 bytes");
 
 // True when `s` is entirely default-constructed. Screen's themed substitution
 // uses this instead of `font == 0`: FONT_SLOT_SMALL is 0, so the font alone
@@ -549,7 +556,7 @@ struct TextStyle {
 // field (maxLines, align, bold, ...) marks the style as caller-owned.
 inline bool textStyleUnset(const TextStyle &s) {
   return s.font == 0 && s.align == TextAlign::Left && s.color == Color::Black &&
-         s.maxLines == 1 && !s.bold && !s.inverted &&
+         s.maxLines == 1 && !s.bold && !s.italic && !s.inverted &&
          s.rotation == Rotation::None;
 }
 

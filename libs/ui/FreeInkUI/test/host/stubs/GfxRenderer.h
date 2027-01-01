@@ -9,7 +9,7 @@
 enum class Color { Clear, White, LightGray, DarkGray, Black };
 
 struct EpdFontFamily {
-  enum Style { REGULAR = 0, BOLD = 1, SUP = 2, SUB = 4 };
+  enum Style { REGULAR = 0, BOLD = 1, ITALIC = 2, BOLD_ITALIC = 3, SUP = 4, SUB = 8 };
   struct Glyph {
     int width, height, left, top;
   };
@@ -23,17 +23,23 @@ struct EpdFontFamily {
 class GfxRenderer {
  public:
   struct Run {
+    int fontId;
     int x, y;
     std::string text;
+    EpdFontFamily::Style style;
   };
   mutable std::vector<Run> runs;
+  std::map<int, int> lineHeights;
 
   int getScreenWidth() const { return 480; }
   int getScreenHeight() const { return 800; }
   int getOrientation() const { return 0; }
   void getOrientedViewableTRBL(int* t, int* r, int* b, int* l) const { *t = *r = *b = *l = 0; }
   const std::map<int, EpdFontFamily>& getFontMap() const { return fonts; }
-  int getLineHeight(int) const { return 20; }
+  int getLineHeight(int fontId) const {
+    const auto it = lineHeights.find(fontId);
+    return it != lineHeights.end() ? it->second : 20;
+  }
   int getFontAscenderSize(int) const { return 15; }
 
   int getTextWidth(int, const char* text, EpdFontFamily::Style = EpdFontFamily::REGULAR) const {
@@ -41,9 +47,9 @@ class GfxRenderer {
     for (; *text; ++text) n += (*text & 0xC0) != 0x80;
     return n * 10;
   }
-  void drawText(int, int x, int y, const char* text, bool = true,
-                EpdFontFamily::Style = EpdFontFamily::REGULAR) const {
-    runs.push_back({x, y, text});
+  void drawText(int fontId, int x, int y, const char* text, bool = true,
+                EpdFontFamily::Style style = EpdFontFamily::REGULAR) const {
+    runs.push_back({fontId, x, y, text, style});
   }
   void drawTextRotated90CW(int, int, int, const char*, bool = true,
                            EpdFontFamily::Style = EpdFontFamily::REGULAR) const {}

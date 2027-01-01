@@ -6739,6 +6739,19 @@ void testComponentStyleOverrides() {
   CHECK(!text.bold);
   CHECK_EQ(text.maxLines, 3);
   CHECK(text.align == TextAlign::Center);
+  {
+    static_assert(sizeof(TextStyle) == 8, "TextStyle must remain 8 bytes");
+    static_assert(std::is_trivially_copyable<TextStyle>::value, "TextStyle must stay trivially copyable");
+    TextStyle italicText;
+    CHECK(textStyleUnset(italicText));
+    italicText.italic = true;
+    CHECK(!textStyleUnset(italicText));
+    TextStyleOverride ov;
+    ov.fields = TextStyleOverride::Italic;
+    ov.value.italic = false;
+    ov.apply(italicText);
+    CHECK(!italicText.italic);
+  }
   StyleSet styles = defaultListRowStyles();
   styles.selected.borderWidth = 3;
   style.apply(styles);

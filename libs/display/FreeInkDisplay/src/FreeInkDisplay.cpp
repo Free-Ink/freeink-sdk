@@ -24,6 +24,9 @@
 // A build links the drivers it can reach and selects among them at runtime
 // (X3 + X4 both link in the generic C3 build; setDisplayX3() picks at runtime).
 
+#if FREEINK_DRIVER_GDEH0576T81
+#include "driver/Gdeh0576t81Driver.h"
+#endif
 #if FREEINK_DRIVER_SSD1677
 #include "driver/Ssd1677Driver.h"
 #endif
@@ -198,6 +201,12 @@ void FreeInkDisplay::selectDriver() {
 #endif
     case PanelSel::X4:
     default:
+#if FREEINK_DRIVER_GDEH0576T81
+      if (BoardConfig::ACTIVE.displayController == BoardConfig::DisplayController::SSD2677) {
+        _driver = &gdeh0576t81Driver();
+        break;
+      }
+#endif
 #if FREEINK_DRIVER_UC8179
       // Newer X4 / X4 Pro batches swap the SSD1677 for an UltraChip part.
       // Which silicon a unit carries is decided before begin() by the boot-time

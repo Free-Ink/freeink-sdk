@@ -645,9 +645,13 @@ uint8_t InputManager::getDigitalState() const {
 #endif
 
   if (BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalConfirmBackHold &&
-      BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalConfirmPowerHold) {
-    if (isDigitalPressed(BoardConfig::ACTIVE.input.back)) state |= (1 << BTN_BACK);
-    if (isDigitalPressed(BoardConfig::ACTIVE.input.confirm)) state |= (1 << BTN_CONFIRM);
+      isDigitalPressed(BoardConfig::ACTIVE.input.back)) {
+    state |= (1 << BTN_BACK);
+  }
+  if (BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalConfirmBackHold &&
+      BoardConfig::ACTIVE.inputStyle != BoardConfig::InputStyle::DigitalConfirmPowerHold &&
+      isDigitalPressed(BoardConfig::ACTIVE.input.confirm)) {
+    state |= (1 << BTN_CONFIRM);
   }
 
   if (isDigitalPressed(BoardConfig::ACTIVE.input.left)) state |= (1 << BTN_LEFT);
@@ -730,7 +734,20 @@ void InputManager::updateConfirmBackHold(const unsigned long currentTime) {
 void InputManager::updateConfirmPowerHold(const unsigned long currentTime) {
   const int8_t sharedPin =
       BoardConfig::ACTIVE.input.confirm >= 0 ? BoardConfig::ACTIVE.input.confirm : BoardConfig::ACTIVE.input.power;
-  const bool pressed = isDigitalPressed(sharedPin);
+  bool pressed = isDigitalPressed(sharedPin);
+#if FREEINK_DEVICE_GRAYREADER
+  if (BoardConfig::ACTIVE.board == BoardConfig::Board::GrayReader) {
+    // Confirm is emitted as a complete click on release, so downstream
+    // level debounce can't undo contact bounce once it becomes a click.
+    if (pressed != confirmPowerRawPressed) {
+      confirmPowerRawPressed = pressed;
+      confirmPowerRawChangedAt = currentTime;
+    }
+    if (currentTime - confirmPowerRawChangedAt < GRAYREADER_CONFIRM_DEBOUNCE_MS) {
+      pressed = confirmPowerPhysicalPressed;
+    }
+  }
+#endif
   uint8_t nonSharedState = getDigitalState();
   nonSharedState |= serviceTouch();
   if (s_buttonHook) nonSharedState |= s_buttonHook();

@@ -299,14 +299,36 @@ constexpr uint8_t CW2017_MODE_DEFAULT = 0xF0;
 constexpr uint8_t CW2017_UPDATE_FLAG = 0x80;
 constexpr unsigned long CW2017_INIT_RETRY_MS = 1000;
 
-// The exact BATINFO profile the OEM uploads (app1 table @ DROM 0x3c5d8d00). This is
-// battery-model-specific; it is the profile for the X4 Pro's cell.
-constexpr uint8_t CW2017_BATINFO[80] = {
+constexpr size_t CW2017_BATINFO_SIZE = 80;
+
+// The exact BATINFO profile the X4 Pro's OEM firmware uploads (app1 table @ DROM
+// 0x3c5d8d00; unchanged up to its 26121201 release).
+constexpr uint8_t CW2017_BATINFO_X4PRO[CW2017_BATINFO_SIZE] = {
     0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xaa, 0xbf, 0xb5, 0xb4, 0xa4, 0x9c, 0xeb, 0xe2,
     0xdf, 0xe5, 0xca, 0xa0, 0x8a, 0x62, 0x53, 0x48, 0x40, 0x3a, 0x32, 0xb1, 0xae, 0xda, 0xb5, 0xff,
     0xff, 0xff, 0xe8, 0xdb, 0xd9, 0xd6, 0xd4, 0xd2, 0xd0, 0xcb, 0xc3, 0xbc, 0x9e, 0x87, 0x7b, 0x71,
     0x72, 0x7c, 0x8c, 0xa3, 0xb7, 0xc8, 0xa5, 0x4f, 0x00, 0x00, 0xab, 0x02, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x23};
+
+// The X4 Classic's, identical in its OEM firmware 20261124 and 20261212 (there: table @ DROM
+// 0x3c680ae4, compared with and written to registers 0x10..0x5F at IROM 0x422f1a4a). Its
+// factory release of 2026-10-21 still uploaded the X4 Pro's profile.
+constexpr uint8_t CW2017_BATINFO_X4CLASSIC[CW2017_BATINFO_SIZE] = {
+    0x50, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xb7, 0xc3, 0xc6, 0xc2, 0xba, 0xac, 0xc6, 0xa5,
+    0x93, 0xff, 0xe0, 0xab, 0x8d, 0x67, 0x57, 0x4b, 0x41, 0x38, 0x2c, 0x71, 0x4e, 0xd9, 0x8d, 0xd1,
+    0xce, 0xcc, 0xcb, 0xc9, 0xc7, 0xc4, 0xc1, 0xbb, 0xb9, 0xbd, 0xc2, 0x9d, 0x8e, 0x84, 0x7c, 0x73,
+    0x6b, 0x71, 0x82, 0x8f, 0xa2, 0x93, 0x58, 0x8c, 0x00, 0x00, 0xab, 0x02, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x64, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc2};
+
+const uint8_t* cw2017Batinfo() {
+  switch (BoardConfig::ACTIVE.batteryGauge.cw2017Cell) {
+    case BoardConfig::Cw2017Cell::X4Classic:
+      return CW2017_BATINFO_X4CLASSIC;
+    case BoardConfig::Cw2017Cell::X4Pro:
+      break;
+  }
+  return CW2017_BATINFO_X4PRO;
+}
 
 bool cw2017VersionIsRunning(const uint8_t version) { return (version & 0xFD) == 0x0D; }
 
@@ -355,10 +377,11 @@ bool cw2017ProfileMatches(const uint8_t addr, bool& matches) {
     return true;
   }
 
-  for (uint8_t i = 0; i < sizeof(CW2017_BATINFO); ++i) {
+  const uint8_t* const batinfo = cw2017Batinfo();
+  for (uint8_t i = 0; i < CW2017_BATINFO_SIZE; ++i) {
     uint8_t stored = 0;
     if (!readReg8(addr, static_cast<uint8_t>(CW2017_REG_BATINFO + i), stored)) return false;
-    if (stored != CW2017_BATINFO[i]) {
+    if (stored != batinfo[i]) {
       matches = false;
       return true;
     }
@@ -383,8 +406,9 @@ bool cw2017EnsureProfile(const uint8_t addr) {
 
   bool restartRequired = mode != CW2017_MODE_NORMAL || !cw2017VersionIsRunning(version);
   if (!profileMatches) {
-    for (uint8_t i = 0; i < sizeof(CW2017_BATINFO); ++i) {
-      if (!writeReg8(addr, static_cast<uint8_t>(CW2017_REG_BATINFO + i), CW2017_BATINFO[i])) return false;
+    const uint8_t* const batinfo = cw2017Batinfo();
+    for (uint8_t i = 0; i < CW2017_BATINFO_SIZE; ++i) {
+      if (!writeReg8(addr, static_cast<uint8_t>(CW2017_REG_BATINFO + i), batinfo[i])) return false;
     }
     if (!writeReg8(addr, CW2017_REG_SOC_ALERT, CW2017_UPDATE_FLAG)) return false;
     delay(20);

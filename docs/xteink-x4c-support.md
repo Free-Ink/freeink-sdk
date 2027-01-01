@@ -86,7 +86,11 @@ One shared master bus carries three devices:
 
 - **RTC:** BM8563 (PCF8563-register-compatible) at 0x51.
 - **Battery gauge:** CW2017 at 0x63. The gauge needs its 80-byte BATINFO profile
-  uploaded before it reports SoC; `BatteryMonitor` handles this.
+  uploaded before it reports SoC; `BatteryMonitor` handles this. The profile is the X4
+  Classic's own (`Cw2017Cell::X4Classic`), as the OEM firmware 20261124 and 20261212
+  load it; 49 of its bytes differ from the X4 Pro's, which the factory release of
+  2026-10-21 still used. A gauge that holds another profile is rewritten at the first
+  battery read and restarts its estimate.
 - **IMU:** QMI8658 six-axis accelerometer/gyro at 0x6B (WHO_AM_I = 0x05), no
   interrupt line. Profile: `ImuType::Qmi8658`.
 

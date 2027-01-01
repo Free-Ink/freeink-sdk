@@ -673,14 +673,24 @@ void Uc8279cA4Driver::uploadDirectGray(EpdBus& bus, const uint8_t* base, const u
   settlePower(bus);
   // Keep the scratch mask intact until BUSY confirms this refresh. In
   // particular an interrupted erase can still be owed on the next page.
+  // A preview has already folded the prediction's LSB into its edge mask.
+  // Only the base and edge are needed to check a hit. A refinement can
+  // still have a queued prediction, so leave its three planes untouched.
+  auto* lowPlane = refining ? nullptr : _direct->planes + A4DirectGray::bytes;
   for (bool low : {false, true}) {
     bus.cmd(low ? CMD_DTM2 : CMD_DTM1);
     auto txn = bus.beginTxn();
     uint8_t row[96];
     for (int y = _height - 1; y >= 0; --y) {
-      for (unsigned x = 0; x < sizeof(row); x += 4) {
-        const auto bits = _direct->plan({base, edge}, {_gray3White, _gray3Middle, _gray3Code}, 96 * y + x, refining);
-        memcpy(row + x, low ? &bits.low : &bits.high, 4);
+      if (low && lowPlane) {
+        memcpy(row, lowPlane + 96 * y, sizeof(row));
+      } else {
+        for (unsigned x = 0; x < sizeof(row); x += 4) {
+          const auto at = 96 * y + x;
+          const auto bits = _direct->plan({base, edge}, {_gray3White, _gray3Middle, _gray3Code}, at, refining);
+          if (lowPlane) memcpy(lowPlane + at, &bits.low, 4);
+          memcpy(row + x, low ? &bits.low : &bits.high, 4);
+        }
       }
       txn.writeBytes(row, sizeof(row));
     }

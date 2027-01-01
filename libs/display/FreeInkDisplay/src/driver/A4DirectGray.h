@@ -119,21 +119,21 @@ struct A4DirectGray {
   // A solid gray field contains 2x2 squares. Keep the field and
   // its boundary together even when the square crosses a byte seam.
   static uint32_t grayField(const uint8_t* edges, unsigned at) {
-    auto pairs = [&](unsigned pos, unsigned other) {
-      uint8_t b = edges[pos] & edges[other];
-      if (!b) return uint8_t(0);
-      uint8_t beside = (b << 1) | (b >> 1);
-      if (pos % 96) beside |= (edges[pos - 1] & edges[other - 1]) << 7;
-      if (pos % 96 != 95) beside |= (edges[pos + 1] & edges[other + 1]) >> 7;
-      return uint8_t(b & beside);
+    const uint32_t current = word(edges + at);
+    auto pairs = [&](unsigned other) {
+      const uint32_t shared = current & word(edges + other);
+      if (!shared) return uint32_t(0);
+      // Words are little-endian with MSB-first pixels in each byte.
+      // Adjacent pixels spanning a byte boundary are 15 bits apart.
+      uint32_t beside = ((shared << 1) & 0xfefefefeu) | ((shared >> 1) & 0x7f7f7f7fu);
+      beside |= ((shared << 15) & 0x80808080u) | ((shared >> 15) & 0x01010101u);
+      if (at % 96) beside |= uint32_t(edges[at - 1] & edges[other - 1] & 1) << 7;
+      if (at % 96 != 92) beside |= uint32_t(edges[at + 4] & edges[other + 4] & 128) << 17;
+      return shared & beside;
     };
-    uint8_t field[4];
-    for (unsigned i = 0; i < 4; ++i) {
-      unsigned pos = at + i;
-      field[i] = pos >= 96 ? pairs(pos, pos - 96) : 0;
-      if (pos + 96 < bytes) field[i] |= pairs(pos, pos + 96);
-    }
-    return word(field);
+    uint32_t field = at >= 96 ? pairs(at - 96) : 0;
+    if (at + 96 < bytes) field |= pairs(at + 96);
+    return field;
   }
 
   struct Plan {
@@ -166,16 +166,24 @@ struct A4DirectGray {
   }
 
   void commit(Target page, History history, bool refining) {
+    if (refining) {
+      // The confirmed preview already published white. Its finishing
+      // pass settles every edge and pays all outstanding paper erases.
+      std::memcpy(history.middle, page.edge, bytes);
+      std::memset(history.erasing, 0, bytes);
+      pending = false;
+      return;
+    }
     uint32_t remaining = 0;
     for (unsigned at = 0; at < bytes; at += 4) {
-      auto bits = plan(page, history, at, refining);
+      auto bits = plan(page, history, at, false);
       remaining |= bits.erasing | (~bits.white & ~bits.middle);
       std::memcpy(history.white + at, &bits.white, 4);
       std::memcpy(history.middle + at, &bits.middle, 4);
       std::memcpy(history.erasing + at, &bits.erasing, 4);
     }
-    pending = !refining && remaining;
-    if (!refining) record(page);
+    pending = remaining != 0;
+    record(page);
   }
 };
 }  // namespace freeink

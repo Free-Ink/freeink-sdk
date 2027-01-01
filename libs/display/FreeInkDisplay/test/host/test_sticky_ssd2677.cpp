@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 #include <vector>
 #define private public
 #include "FreeInkDisplay.h"
@@ -127,11 +128,19 @@ int main(int argc, char** argv) {
     assert(t.grayscaleCapabilities(GrayscaleMode::Overlay).base == GrayscaleBase::Combined);
     for (int page = 0; page < 2; ++page) {
       bus.clear();
+      if (page) bus.readBusy = [] { return true; };  // previous power-off still active
       t.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+      assert(bus.writes.back().command == 0x04 && t._powerSettling);
+      if (page) assert(bus.busyWaitWriteCounts == std::vector<size_t>{0});
+      const auto prepared = bus.writes.size();
       t.copyGrayscaleLsb(bus, lsb.data());
       t.copyGrayscaleMsb(bus, msb.data());
-      assert(bus.writes.empty() && "no separate B/W base");
+      assert(bus.writes.size() == prepared && !count(bus, 0x12) && "no separate B/W base");
+      bus.readBusy = [first = true]() mutable { return std::exchange(first, false); };
       t.displayGray(bus, base.data(), false, nullptr, false);
+      bus.readBusy = {};
+      assert(bus.busyWaitWriteCounts.back() == prepared && bus.writes[prepared].command == 0x10);
+      assert(count(bus, 0x04) == 1 && t._powerSettling && t._needsPowerOn);
       assert(!t._lsb && t._old[0] == 0x1f && t.canUpdateGrayscaleWindow());
       // Reset + init only when an OTP waveform was latched; never an OTP latch here.
       assert(count(bus, 0x00) == (page == 0) && count(bus, 0xE6) == 0 && count(bus, 0x12) == 1);
@@ -146,10 +155,42 @@ int main(int argc, char** argv) {
     t.cleanupGrayscaleBuffers(bus, base.data());
     t.setReaderRefresh(false);
     bus.clear();
+    bus.readBusy = [] { return true; };
     t.display(bus, next.data(), nullptr, RefreshMode::Fast, false);
+    bus.readBusy = {};
+    assert(bus.busyWaitWriteCounts.at(0) == 0 && bus.busyWaitWriteCounts.at(1) == 0);  // settle, then reset
     assert(count(bus, 0x00) == 1 && *lastData(bus, 0xE6) == Bytes({0x19}) && "re-init, then the OTP partial");
     const Bytes* data = lastData(bus, 0x10);
     assert(data && (*data)[row0] == 0x55 && (*data)[row0 + 1] == 0x7F && "black and gray both driven white");
+
+    // An explicit shutdown still waits, even on a reader page.
+    t.setReaderRefresh(true);
+    bus.clear();
+    t.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    t.copyGrayscaleLsb(bus, lsb.data());
+    t.copyGrayscaleMsb(bus, msb.data());
+    t.displayGray(bus, base.data(), true, nullptr, false);
+    assert(bus.writes.back().command == 0x02 && bus.busyWaitWriteCounts.back() == bus.writes.size());
+    assert(!t._powerSettling && t._needsPowerOn);
+
+    bus.clear();
+    assert(t.displayGrayscaleWindow(bus, next.data(), 0, 0, 8, 1));
+    Bytes commands;
+    for (const auto& w : bus.writes) commands.push_back(w.command);
+    assert((commands == Bytes{0x10, 0x20, 0x04, 0x12, 0x02}));
+    assert(bus.busyWaitWriteCounts.back() == bus.writes.size());
+
+    // Missing planes: shut down the prepared panel without starting a refresh.
+    bus.clear();
+    t.preparePowerOn(bus);
+    t.beginGrayscale(bus, base.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    t.displayGray(bus, base.data(), false, nullptr, false);
+    assert(bus.writes.size() == 2 && bus.writes[0].command == 0x04 && bus.writes[1].command == 0x02);
+    bus.clear();
+    bus.readBusy = [] { return true; };
+    t.deepSleep(bus);
+    assert(bus.busyWaitWriteCounts == std::vector<size_t>{0});
+    assert(bus.writes.size() == 1 && bus.writes.front().command == 0x07);
     std::puts("Sticky SSD2677: one-pass text AA passed");
     return 0;
   }
@@ -215,6 +256,21 @@ int main(int argc, char** argv) {
   bus.clear();
   s.display(bus, white.data(), nullptr, RefreshMode::Fast, false);
   assert(count(bus, 0x00) == 0 && *lastData(bus, 0xE6) == Bytes({0x19}));
+
+  // A prepared power-on must settle before even the first OTP command.
+  s.setReaderRefresh(true);
+  s.display(bus, white.data(), nullptr, RefreshMode::Fast, true);
+  assert(bus.writes.back().command == 0x02 && bus.busyWaitWriteCounts.back() == bus.writes.size());
+  bus.clear();
+  s.preparePowerOn(bus);
+  s.preparePowerOn(bus);
+  assert(bus.writes.size() == 1 && bus.writes.front().command == 0x04 && bus.waits == 0);
+  bus.readBusy = [] { return true; };
+  s.display(bus, white.data(), nullptr, RefreshMode::Fast, false);
+  bus.readBusy = {};
+  assert(bus.busyWaitWriteCounts.front() == 1 && bus.writes[1].command == 0xE0);
+  assert(count(bus, 0x04) == 1 && count(bus, 0x02) == 0 && "fast reader turns keep the rails on");
+  s.setReaderRefresh(false);
 
   // Absolute gray (stock gray4): no B/W base; the OTP gray waveform gets the
   // level index per pixel (00 black, 01 dark, 10 light, 11 white), then power

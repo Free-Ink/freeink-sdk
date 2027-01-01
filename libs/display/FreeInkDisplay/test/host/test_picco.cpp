@@ -451,8 +451,46 @@ static void expectDarkGray2677(Ssd2677Driver& s) {
   s.display(bus, base.data(), nullptr, RefreshMode::Full, false);
 }
 
-// SE0400 reader pages: base and gray in one activation with the panel's text
-// table; leaving the reader drives the gray pixels to the next frame.
+static void expectPreparedPower2677(Ssd2677Driver& s) {
+  EpdBus bus;
+  Bytes page(48000, 0xff);
+  s.preparePowerOn(bus);
+  assert(bus.writes.empty());  // first paint must clean the panel
+  s.display(bus, page.data(), nullptr, RefreshMode::Full, false);
+  s.setReaderRefresh(true);
+  bus.clear();
+  bus.readBusy = [] { return true; };
+  s.preparePowerOn(bus);
+  s.preparePowerOn(bus);
+  assert(bus.waits == 0 && bus.writes.size() == 1 && bus.writes.front().command == 0x04);
+  s.display(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  assert(bus.busyWaitWriteCounts == std::vector<size_t>({1}));  // before CMD_DATA
+  Bytes commands;
+  for (const auto& w : bus.writes) commands.push_back(w.command);
+  assert((commands == Bytes{0x04, 0x10, 0x20, 0x12, 0x02}));
+
+  // Neither the assertion grace nor a busy power-off should delay composition.
+  bus.clear();
+  bus.readBusy = {};
+  s.preparePowerOn(bus);
+  assert(bus.writes.empty() && bus.waits == 0);
+  s._powerCommandMs = millis() - 20;
+  bus.readBusy = [] { return true; };
+  s.preparePowerOn(bus);
+  assert(bus.writes.empty() && bus.waits == 0);
+  bus.readBusy = {};
+  s.preparePowerOn(bus);
+  assert(bus.writes.size() == 1 && bus.writes.front().command == 0x04 && bus.waits == 0);
+
+  // An abandoned preparation can be settled and powered down without a frame.
+  bus.readBusy = [] { return true; };
+  s.powerOffBetweenFrames(bus);
+  assert(bus.writes.size() == 2 && bus.writes.back().command == 0x02);
+  assert((bus.busyWaitWriteCounts == std::vector<size_t>{1, 2}));
+  s.setReaderRefresh(false);
+  s.begin(bus);
+}
+
 static void expectSharedGrayPlane(Ssd2677Driver& s) {
   EpdBus bus;
   Bytes white(48000, 0xff), empty(48000, 0), gray(48000, 0);
@@ -467,7 +505,11 @@ static void expectSharedGrayPlane(Ssd2677Driver& s) {
     s.copyGrayscaleMsb(bus, gray.data());
     s.displayGray(bus, gray.data(), true, nullptr, false);
     assert(s._grayHistory == Ssd2677Driver::GrayHistory::Overlay);
+    bus.clear();
+    s.preparePowerOn(bus);
     s.beginGrayscale(bus, white.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+    assert(bus.writes.size() == 1 && bus.writes.front().command == 0x04 && bus.waits == 0);
+    assert(s._powerSettling);
     s.copyGrayscaleLsb(bus, empty.data());
     s.copyGrayscaleMsb(bus, empty.data());
     assert(s._lsb[0] == 0xf0);
@@ -785,6 +827,7 @@ int main(int argc, char** argv) {
     EpdBus bus;
     s.begin(bus);
     expectPackedPairs(s);
+    expectPreparedPower2677(s);
     assert(lastRegister(bus, 0x00) == 0x27 && lastRegister(bus, 0xE9) == 0x01);
     if (argc > 2 && !strcmp(argv[2], "textaa")) {
       assert(fakeLargestHeapCapsRequest == 13 * 48000);
@@ -851,10 +894,30 @@ int main(int argc, char** argv) {
     }
     // Reader mode retains unchanged pixels without the UI black top-up.
     assert(data && data->size() == 96000 && (*data)[0] == 0x00 && (*data)[1] == 0xFF);
-    // Reader refreshes power down even when the host requests retention.
+    // Explicit shutdown and cleaning refreshes still wait for power-off.
+    assert(!s._powerSettling && bus.busyWaitWriteCounts.back() == bus.writes.size());
+    for (auto mode : {RefreshMode::Half, RefreshMode::Full}) {
+      bus.clear();
+      s.display(bus, newFb.data(), nullptr, mode, false);
+      assert(bus.writes.back().command == 0x02 && !s._powerSettling);
+      assert(bus.busyWaitWriteCounts.back() == bus.writes.size());
+    }
+    // A normal turn waits for refresh and sends power-off, but returns before it settles.
     bus.clear();
     s.display(bus, newFb.data(), nullptr, RefreshMode::Fast, false);
-    assert(lastRegister(bus, 0x02) == 0 && s._needsPowerOn);
+    assert(bus.writes.back().command == 0x02 && lastRegister(bus, 0x02) == 0);
+    assert(s._needsPowerOn && s._powerSettling && bus.waits == 2);  // power-on and refresh
+    // A rapid turn must settle the previous power-off before writing panel RAM.
+    bus.clear();
+    bus.readBusy = [] { return true; };
+    s.display(bus, newFb.data(), nullptr, RefreshMode::Fast, false);
+    assert(bus.busyWaitWriteCounts.front() == 0 && bus.writes.front().command == 0x10);
+    assert(s._powerSettling && bus.writes.back().command == 0x02);
+    bus.clear();
+    s.powerOffBetweenFrames(bus);
+    assert(bus.waits == 1 && bus.writes.empty() && !s._powerSettling);
+    bus.readBusy = {};
+    s.display(bus, newFb.data(), nullptr, RefreshMode::Fast, false);
     s.setReaderRefresh(false);
     assert(lastRegister(bus, 0x02) == 0x00);
     for (unsigned uiFrame = 0; uiFrame < 2; ++uiFrame) {
@@ -871,6 +934,7 @@ int main(int argc, char** argv) {
       assert(lut && *lut == Bytes(expected, expected + 535));
       assert(data && data->size() == 96000 && (*data)[1] == 0xFF);
       assert(s._needsPowerOn == (uiFrame == 0));
+      assert(!s._powerSettling);
     }
 
     // Exactly 1/8 changed bytes keeps mode 3; one more selects the redraw LUT,
@@ -1051,7 +1115,15 @@ int main(int argc, char** argv) {
       activations += w.command == 0x12;
     }
     assert(activations == 1 && s._grayHistory == Ssd2677Driver::GrayHistory::None);
+    s.setReaderRefresh(true);
+    s.display(bus, grayBase.data(), nullptr, RefreshMode::Fast, false);
+    s.setReaderRefresh(false);
+    assert(s._powerSettling);
+    bus.clear();
+    bus.readBusy = [] { return true; };
     s.deepSleep(bus);
+    assert(bus.busyWaitWriteCounts == std::vector<size_t>({0}) && bus.writes.size() == 1);
+    bus.readBusy = {};
     assert(lastRegister(bus, 0x07) == 0xA5);
     Ssd2677Driver noHistory;
     fakeHeapCapsFail = true;

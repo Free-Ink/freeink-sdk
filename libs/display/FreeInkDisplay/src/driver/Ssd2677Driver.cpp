@@ -15,6 +15,8 @@
 namespace freeink {
 namespace {
 
+constexpr unsigned long kPowerBusyGraceMs = 10;
+
 struct InitCmd {
   uint8_t cmd;
   uint8_t len;
@@ -229,6 +231,8 @@ void Ssd2677Driver::initPanel(EpdBus& bus) {
 // ssd2677_latch_*_waveform). Stock re-runs reset + init whenever the waveform
 // changes, then latches it before the frame data.
 void Ssd2677Driver::latchOtpWaveform(EpdBus& bus, uint8_t code) {
+  // The latch precedes sendPacked(), even when no reset is needed.
+  settlePower(bus);
   if (_latchedWaveform != 0 && _latchedWaveform != code) initPanel(bus);
   bus.cmd(0xE0);
   bus.data(0x12);
@@ -290,7 +294,7 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   if (isSticky()) {
     // OTP waveforms: a full refresh sends old == new (every pixel driven to its
     // level) and powers off; a fast one diffs against the retained old plane
-    // and keeps the rails on (stock).
+    // and keeps the rails on (stock). There is no power-off wait to defer.
     // Differential refresh needs a real previous frame. On allocation failure,
     // send old == new with the full waveform so black pixels can still clear.
     const bool fast = mode == RefreshMode::Fast && _old != nullptr;
@@ -349,7 +353,11 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   sendPacked(bus, _old, fb);
   const auto* fastLut = redraw ? lut_picco_se0400_fast : lut_picco_se0400_mode3;
   const bool keepPower = mode == RefreshMode::Fast && !redraw;
-  refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower, fb);
+  // Like text AA, a fast reader page can return while power-off settles.
+  // The first UI frame also uses the reader LUT, but still waits for power-off.
+  const bool deferOff = mode == RefreshMode::Fast && _readerRefresh && !turnOff;
+  refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower && !deferOff, fb);
+  if (deferOff) powerOffLater(bus);
   _needsInitialFull = false;
 }
 
@@ -376,7 +384,7 @@ void Ssd2677Driver::settlePower(EpdBus& bus) {
   // BUSY needs a moment to assert after the command. Once it has had that, an
   // idle line means the command finished; waitBusy would spend 100 ms looking
   // for an assertion that already came and went.
-  while (millis() - _powerCommandMs < 10) delay(1);
+  while (millis() - _powerCommandMs < kPowerBusyGraceMs) delay(1);
   if (bus.isBusy()) bus.waitBusy(" SSD2677 power settle");
 }
 
@@ -400,16 +408,23 @@ void Ssd2677Driver::powerOffLater(EpdBus& bus) {
   _needsPowerOn = true;
 }
 
-void Ssd2677Driver::powerOn(EpdBus& bus, bool wait) {
+void Ssd2677Driver::preparePowerOn(EpdBus& bus) {
+  if (_needsInitialFull || !_needsPowerOn) return;
+  // A speculative request must not stall composition behind the last power-off.
+  // Observe the same BUSY assertion grace as settlePower(). If still pending,
+  // leave it for the normal display path.
+  if (_powerSettling && (millis() - _powerCommandMs < kPowerBusyGraceMs || bus.isBusy())) return;
+  bus.cmd(CMD_POWER_ON);
+  _powerCommandMs = millis();
+  _powerSettling = true;
+  _needsPowerOn = false;
+}
+
+void Ssd2677Driver::powerOn(EpdBus& bus) {
   settlePower(bus);
   if (_needsPowerOn) {
     bus.cmd(CMD_POWER_ON);
-    if (wait) {
-      bus.waitBusy(" SSD2677 power on");
-    } else {
-      _powerCommandMs = millis();
-      _powerSettling = true;
-    }
+    bus.waitBusy(" SSD2677 power on");
     _needsPowerOn = false;
   }
 }
@@ -462,8 +477,15 @@ void Ssd2677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode
     if (fallback != RefreshMode::Fast || _needsInitialFull) display(bus, fb, nullptr, fallback, false);
     _absoluteGray = false;
     _textAa.begin(fb);
-    // The Picco's power-on runs while the caller renders the gray planes.
-    if (!isSticky()) powerOn(bus, /*wait=*/false);
+    // Sticky must clear a latched OTP waveform before using the RAM text
+    // table. Reset before preparing power so it doesn't undo the power-on.
+    if (isSticky() && _latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
+    // AA commits to the turn: finish any preceding power-off, but leave an
+    // already prepared power-on running while the caller renders the planes.
+    if (_needsPowerOn) {
+      settlePower(bus);
+      preparePowerOn(bus);
+    }
     return;
   }
   _textAa.invalidate();
@@ -536,14 +558,13 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     if (!_textAa.compose()) {
       _textAa.invalidate();
       _needsInitialFull = true;
-      if (!isSticky()) powerOffLater(bus);  // beginGrayscale started the power-on
+      powerOffLater(bus);  // beginGrayscale started the power-on
       return;
     }
     // Text codes: white plane in the high bit, gray / driven-white plane in the low bit.
-    // Sticky: a latched OTP waveform is cleared by reset + init before a RAM
-    // table runs, as for its overlay AA. The Picco powers on before the upload.
+    // sendPacked settles a prepared power-on. Sticky window updates skip
+    // beginGrayscale and still power on in startRefresh after the upload.
     if (!isSticky()) powerOn(bus);
-    else if (_latchedWaveform != 0 && _latchedWaveform != LATCH_REINIT) initPanel(bus);
     sendPacked(bus, _textAa.high(), _textAa.low());
     const auto* text = lut_picco_se0400_text;
     startRefresh(bus, text);
@@ -564,8 +585,8 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
       return;
     }
     if (isSticky()) _latchedWaveform = LATCH_REINIT;
-    // Stock reader pages power off. The Picco does not wait for it here.
-    if (isSticky()) powerOffBetweenFrames(bus);
+    // Preserve Sticky's blocking shutdown for explicit requests and window updates.
+    if (isSticky() && (turnOff || !_readerRefresh)) powerOffBetweenFrames(bus);
     else powerOffLater(bus);
     // finish() and beginWindow() maintain _old and ink together. Staging
     // another page leaves both intact, even if the caller cancels it.

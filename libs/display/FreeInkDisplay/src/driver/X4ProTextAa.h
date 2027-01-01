@@ -200,7 +200,11 @@ public:
       forEachWindowByte([&](uint32_t i, uint8_t mask) { output[i] &= ~mask; });
       return;
     }
-    for (uint32_t i = 0; i < _size; ++i) output[i] = low()[i] & ~high()[i];
+    const auto* lo = low();
+    const auto* hi = high();
+    uint32_t i = 0;
+    for (; i + 4 <= _size; i += 4) storeWord(output + i, loadWord(lo + i) & ~loadWord(hi + i));
+    for (; i < _size; ++i) output[i] = static_cast<uint8_t>(lo[i] & ~hi[i]);
   }
 
   bool compose(TextPass pass = TextPass::Normal) {
@@ -216,15 +220,34 @@ public:
     const auto *hot = _storage + _size * 12;
     const auto *wasGray = _storage + _size * 4;
     auto *nowGray = _storage + _size * 5;
-    for (uint32_t i = 0; i < _size; ++i) {
+    const bool onPanel = _onPanel;
+    const bool holdGray = _holdGray;
+    const bool useHot = !holdGray && _chargeValid;
+    uint32_t i = 0;
+    for (; i + 4 <= _size; i += 4) {
+      const uint32_t gray = loadWord(lo + i) | loadWord(hi + i);
+      const uint32_t white = loadWord(_storage + i) & ~gray;
+      uint32_t hold = onPanel ? (white & ~loadWord(ink + i)) : 0u;
+      uint32_t grayHold = 0u;
+      if (holdGray) {
+        if (onPanel) grayHold = gray & loadWord(wasGray + i);
+        storeWord(nowGray + i, gray);
+      } else if (useHot) {
+        hold &= ~loadWord(hot + i);
+      }
+      // Codes (high, low): 00 black, 01 gray, 10 hold, 11 white.
+      storeWord(lo + i, (gray & ~grayHold) | (white & ~hold));
+      storeWord(hi + i, white | grayHold);
+    }
+    for (; i < _size; ++i) {
       const uint8_t gray = lo[i] | hi[i];
       const uint8_t white = _storage[i] & ~gray;
-      uint8_t hold = _onPanel ? static_cast<uint8_t>(white & ~ink[i]) : 0;
+      uint8_t hold = onPanel ? static_cast<uint8_t>(white & ~ink[i]) : 0;
       uint8_t grayHold = 0;
-      if (_holdGray) {
-        if (_onPanel) grayHold = static_cast<uint8_t>(gray & wasGray[i]);
+      if (holdGray) {
+        if (onPanel) grayHold = static_cast<uint8_t>(gray & wasGray[i]);
         nowGray[i] = gray;
-      } else if (_chargeValid) {
+      } else if (useHot) {
         hold &= static_cast<uint8_t>(~hot[i]);
       }
       // Codes (high, low): 00 black, 01 gray, 10 hold, 11 white.
@@ -328,6 +351,14 @@ public:
   }
 
 private:
+  // Strict-aliasing-safe 32-bit helpers for word-wide plane operations over PSRAM.
+  static uint32_t loadWord(const uint8_t* p) {
+    uint32_t v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+  }
+  static void storeWord(uint8_t* p, uint32_t v) { memcpy(p, &v, sizeof(v)); }
+
   // compose() for the non-Normal passes. Codes (high, low): 00 black,
   // 01 gray, 10 hold, 11 white.
   bool composePass(TextPass pass) {
@@ -341,7 +372,23 @@ private:
     const bool holdBlack = _onPanel && _pageValid && pass == TextPass::HoldBlack;
     const bool useHot = _chargeValid && pass == TextPass::HoldBlack;
     const bool holdGray = holdBlack && _passHoldsGray;
-    for (uint32_t i = 0; i < _size; ++i) {
+    uint32_t i = 0;
+    for (; i + 4 <= _size; i += 4) {
+      const uint32_t baseW = loadWord(_storage + i);
+      const uint32_t gray = loadWord(lo + i) | loadWord(hi + i);
+      const uint32_t white = baseW & ~gray;
+      const uint32_t black = ~(baseW | gray);
+      uint32_t hold = holdWhite ? (white & ~loadWord(ink + i)) : 0u;
+      if (useHot) hold &= ~loadWord(hot + i);
+      const uint32_t blackHold = holdBlack ? (black & loadWord(pageBlack + i)) : 0u;
+      // The shown page's gray is what was neither white nor black.
+      const uint32_t grayHold = holdGray ? (gray & ~(loadWord(pageWhite + i) | loadWord(pageBlack + i))) : 0u;
+      storeWord(lo + i, (gray & ~grayHold) | (white & ~hold));
+      storeWord(hi + i, white | blackHold | grayHold);
+      storeWord(pageWhite + i, white);
+      storeWord(pageBlack + i, black);
+    }
+    for (; i < _size; ++i) {
       const uint8_t gray = lo[i] | hi[i];
       const uint8_t white = static_cast<uint8_t>(_storage[i] & ~gray);
       const uint8_t black = static_cast<uint8_t>(~(_storage[i] | gray));
@@ -361,21 +408,32 @@ private:
 
   // finish() for setHoldGray(true): record the page now on the panel; no charge.
   void finishHoldGray(uint8_t* ink, uint8_t* whitePlane) {
-    auto* wasGray = _storage + _size * 4;
-    const auto* nowGray = _storage + _size * 5;
-    for (uint32_t i = 0; i < _size; ++i) {
-      if (_window.endRow != 0) {
-        whitePlane[i] = ~ink[i];  // B/W cleanup needs the whole shown baseline.
-        continue;
+    if (_window.endRow != 0) {
+      uint32_t i = 0;
+      for (; i + 4 <= _size; i += 4) storeWord(whitePlane + i, ~loadWord(ink + i));
+      for (; i < _size; ++i) whitePlane[i] = static_cast<uint8_t>(~ink[i]);
+    } else {
+      auto* wasGray = _storage + _size * 4;
+      const auto* nowGray = _storage + _size * 5;
+      uint32_t i = 0;
+      for (; i + 4 <= _size; i += 4) {
+        const uint32_t gray = loadWord(nowGray + i);
+        const uint32_t white = loadWord(whitePlane + i) & ~gray;
+        storeWord(ink + i, ~white);
+        storeWord(_shownBase + i, white | gray);  // the B/W baseline treats gray as white
+        storeWord(wasGray + i, gray);
+        // The planes are already sent: high() goes back to the shown page's white
+        // mask, which a later B/W refresh restores as its old plane.
+        storeWord(whitePlane + i, white);
       }
-      const uint8_t gray = nowGray[i];
-      const uint8_t white = static_cast<uint8_t>(whitePlane[i] & ~gray);
-      ink[i] = static_cast<uint8_t>(~white);
-      _shownBase[i] = static_cast<uint8_t>(white | gray);  // the B/W baseline treats gray as white
-      wasGray[i] = gray;
-      // The planes are already sent: high() goes back to the shown page's white
-      // mask, which a later B/W refresh restores as its old plane.
-      whitePlane[i] = white;
+      for (; i < _size; ++i) {
+        const uint8_t gray = nowGray[i];
+        const uint8_t white = static_cast<uint8_t>(whitePlane[i] & ~gray);
+        ink[i] = static_cast<uint8_t>(~white);
+        _shownBase[i] = static_cast<uint8_t>(white | gray);  // the B/W baseline treats gray as white
+        wasGray[i] = gray;
+        whitePlane[i] = white;
+      }
     }
     _active = false;
     _onPanel = true;

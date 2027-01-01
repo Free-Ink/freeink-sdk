@@ -1379,7 +1379,9 @@ void FreeInkDisplay::runMaintenance() {
 bool FreeInkDisplay::hasPendingMaintenance() const { return _driver && _driver->hasPendingMaintenance(); }
 
 bool FreeInkDisplay::needsControllerIdle() const {
-  return _driver && !_refreshPending && _driver->needsControllerIdle();
+  if (!_driver) return false;
+  if (_refreshPending && !(_driver->grayRefreshInFlight() && !_bus.isBusy())) return false;
+  return _driver->needsControllerIdle();
 }
 
 void FreeInkDisplay::controllerIdle() {

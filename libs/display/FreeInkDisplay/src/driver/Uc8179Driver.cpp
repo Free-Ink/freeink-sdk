@@ -205,6 +205,7 @@ void Uc8179Driver::initController(EpdBus& bus) {
 
   _isScreenOn = false;
   _vcomDefault = false;
+  _lastRefreshMs = 0;
   _grayRefreshedOnce = false;
   _bwPlanesSynced = false;
   _textAaRestoreOwed = false;
@@ -257,14 +258,15 @@ void Uc8179Driver::restoreBwConfiguration(EpdBus& bus) {
   _redriveAfterGray = false;
 }
 
-void Uc8179Driver::powerOn(EpdBus& bus, const char* tag) {
+void Uc8179Driver::powerOn(EpdBus& bus, const char* tag, bool keepVcom) {
   if (!_isScreenOn) {
     bus.cmd(CMD_POWER_ON);
     bus.waitBusy(tag);
     _isScreenOn = true;
     _vcomDefault = false;
+    _lastRefreshMs = millis();
   }
-  if (_s3Stock && !_vcomDefault) {
+  if (_s3Stock && !_vcomDefault && !keepVcom) {
     bus.cmd(CMD_VCOM_DC);
     bus.data(_vcomDc);
     _vcomDefault = true;
@@ -356,11 +358,13 @@ void Uc8179Driver::transitionGrayscaleBaseFinish(EpdBus& bus, const uint8_t* fb,
   _bwPlanesSynced = true;
   _redriveAfterGray = false;
   _needFullClear = false;
+  _lastRefreshMs = millis();
 
   if (turnOff && _isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8179_gray_base_POF");
     _isScreenOn = false;
+    _vcomDefault = false;
   }
 }
 
@@ -502,6 +506,10 @@ bool Uc8179Driver::startBw(EpdBus& bus, const uint8_t* fb, RefreshMode mode, boo
 }
 
 void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast, bool window) {
+  // Power on before programming PSR/LUTs/CDI so MTP reload on PON cannot
+  // clobber external-LUT mode or active border settings after idle POF.
+  powerOn(bus, " 8179_PON");
+
   // --- Refresh setup (exact OEM order) -----------------------------------------
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
   bus.data(_cfg.cdiActive);  // 0x29
@@ -535,8 +543,6 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast, bool window) {
     bus.cmd(0x24);
     bus.data(held, sizeof(held));
   }
-
-  powerOn(bus, " 8179_PON");
 
   if (fast) bus.cmd(CMD_PARTIAL_IN);  // PTIN — whole-panel partial (no 0x90 window)
   bus.cmd(CMD_DISPLAY_REFRESH);
@@ -574,11 +580,13 @@ void Uc8179Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   _oldPlaneValid = true;
   _bwPlanesSynced = true;
   _needFullClear = false;
+  _lastRefreshMs = millis();
 
   if (_pendingTurnOff) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8179_POF");
     _isScreenOn = false;
+    _vcomDefault = false;
   }
 }
 
@@ -602,13 +610,31 @@ void Uc8179Driver::deepSleep(EpdBus& bus) {
   _directGrayPlanes = 0;
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
+  _lastRefreshMs = 0;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8179 power-down");
     _isScreenOn = false;
+    _vcomDefault = false;
   }
   bus.cmd(CMD_DEEP_SLEEP);
   bus.data(0xA5);
+}
+
+bool Uc8179Driver::needsControllerIdle() const {
+  constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
+  return _isScreenOn && !_pendingRefresh && !_pendingGrayBase && !_textAa.active() && !_directGrayPass &&
+         !_absoluteGrayPlanes && !_absoluteInput && millis() - _lastRefreshMs >= IDLE_POWER_OFF_MS;
+}
+
+void Uc8179Driver::controllerIdle(EpdBus& bus) {
+  if (!needsControllerIdle()) return;
+  finishTextPage(bus);
+  if (!_isScreenOn) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" 8179_IDLE_POF");
+  _isScreenOn = false;
+  _vcomDefault = false;
 }
 
 // --- 4-level grayscale (anti-aliasing) --------------------------------------
@@ -626,6 +652,7 @@ bool Uc8179Driver::startGrayscalePrecondition(EpdBus& bus) {
   if (!_oldPlaneValid || !_grayRefreshedOnce) return false;
 
   bus.waitBusy(" 8179_gray_pre_ready");
+  powerOn(bus, " 8179_gray_pre_PON");
   bus.cmd(CMD_PARTIAL_IN);
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
   const uint16_t yEnd = static_cast<uint16_t>(_h - 1);
@@ -652,7 +679,6 @@ bool Uc8179Driver::startGrayscalePrecondition(EpdBus& bus) {
     bus.data(&l[1], GRAY_LUT_LEN);
   }
 
-  powerOn(bus, " 8179_gray_pre_PON");
   bus.cmd(CMD_DISPLAY_REFRESH);
   return true;
 }
@@ -827,6 +853,9 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
     return;
   }
   bus.waitBusy("8179 text ready");
+  // Power on before uploading PSR/LUTs/CDI so PON MTP reload cannot reset
+  // REG=1 back to OTP mode after idle POF.
+  powerOn(bus, "8179 text power", /*keepVcom=*/true);
   streamPlane(bus, CMD_DTM1, _textAa.low());
   streamPlane(bus, CMD_DTM2, _textAa.high());
   _textAaRestoreOwed = false;
@@ -850,11 +879,11 @@ void Uc8179Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
   bus.data(0x29);
   bus.data(7);
-  powerOn(bus, "8179 text power");
   bus.cmd(CMD_VCOM_DC);
   bus.data(vcom);
   _vcomDefault = vcom == _vcomDc;
   bus.cmd(CMD_DISPLAY_REFRESH);
+  _lastRefreshMs = millis();
   // Like stock, update the charge history while the waveform runs. Both
   // planes are already in controller RAM; a failed refresh discards it.
   int doses[4];
@@ -909,6 +938,7 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     }
     bus.cmd(CMD_DISPLAY_REFRESH);
     bus.waitBusy(" 8179_DIRECT_GRAY_DRF");
+    _lastRefreshMs = millis();
     _directGrayPass = false;
     _directGrayPlanes = 0;
     _absoluteInput = false;
@@ -926,11 +956,12 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
   _bwPlanesSynced = false;
 
   // Custom-LUT grayscale uses the stock gray_aa sequence (FUN_4214ec2c),
-  // with a separate dark-gray table and FreeInk's SHL bit: PSR 0x3F (REG bit5=1
-  // custom LUT; the B/W path masks to 0x1F/OTP) -> upload the 5 short LUTs
-  // separately, 42 data bytes each) -> CDI 0x29/07 -> PON -> DRF. Unlike the
-  // gray_full path, Factory.bin's gray_aa function sends no POF afterward. It
-  // also sends no E0/E5/booster here; those belong to prebw/gray_full.
+  // with a separate dark-gray table and FreeInk's SHL bit: PON -> PSR 0x3F
+  // (REG bit5=1 custom LUT; the B/W path masks to 0x1F/OTP) -> upload the 5
+  // short LUTs separately (42 data bytes each) -> CDI 0x29/07 -> DRF. Unlike
+  // the gray_full path, Factory.bin's gray_aa function sends no POF afterward.
+  // It also sends no E0/E5/booster here; those belong to prebw/gray_full.
+  powerOn(bus, " 8179_gray_PON");
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(_cfg.psr0);  // 0x3F: REG=1 (custom LUT) + KW + SHL
   bus.data(psr1());
@@ -955,9 +986,9 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     bus.data(PLL_40_HZ);
   }
 
-  powerOn(bus, " 8179_gray_PON");
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy(" 8179_gray_split_DRF");
+  _lastRefreshMs = millis();
   if (slowerImageWaveform) {
     bus.cmd(CMD_PLL_CONTROL);
     bus.data(PLL_50_HZ);

@@ -301,6 +301,7 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
 
   _isScreenOn = false;
   _vcomDefault = false;
+  _lastRefreshMs = 0;
   _grayRefreshedOnce = false;
 }
 
@@ -414,6 +415,7 @@ void Uc8279X4Driver::powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom
     bus.waitBusy(tag);
     _isScreenOn = true;
     _vcomDefault = false;
+    _lastRefreshMs = millis();
   }
   if (_s3Stock && !_vcomDefault && !keepVcom) {
     bus.cmd(CMD_VCOM_DC);
@@ -462,11 +464,13 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
 }
 
 void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
-  // Built-in refresh setup, byte-for-byte the stock FW trigger order (RE of
-  // Factory.bin FUN_4214d050 partial / FUN_4214cfe8 full): CDI first — stock
-  // writes the 1-byte CDI on EVERY refresh, 0x97 full / 0xD7 partial — then
-  // CCSET/TSSET (+ PFS/gate-scan on partial), PON, the partial window, and a
-  // PSR rewrite between PON and DRF (same latch behavior as the AA path).
+  // Power on before programming CDI/CCSET/TSSET/LUTs so MTP reload on PON
+  // cannot clobber settings or custom turn tables after idle POF.
+  powerOnIfNeeded(bus, " 8279x4_PON");
+
+  // Built-in refresh setup: CDI (0x97 full / 0xD7 partial), CCSET/TSSET
+  // (+ PFS/gate-scan on partial), optional turn tables, partial window, and
+  // PSR before DRF.
   bus.cmd(CMD_VCOM_DATA_INTERVAL);
   bus.data(fast ? _cfg.cdiBwFast : _cfg.cdiBwFull);
   bus.cmd(CMD_CCSET);
@@ -492,8 +496,6 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
       bus.data(table, GRAY_LUT_LEN);
     }
   }
-
-  powerOnIfNeeded(bus, " 8279x4_PON");
 
   if (fast) {
     // Stock NEVER issues PTIN without a PTL (0x90) window — with PTL unset the
@@ -578,11 +580,13 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   streamPlane(bus, CMD_DTM1, fb);
   _oldPlaneValid = true;
   _needFullClear = false;
+  _lastRefreshMs = millis();
 
   if (_pendingTurnOff) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8279x4_POF");
     _isScreenOn = false;
+    _vcomDefault = false;
   }
 }
 
@@ -612,13 +616,31 @@ void Uc8279X4Driver::deepSleep(EpdBus& bus) {
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
+  _lastRefreshMs = 0;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8279x4 power-down");
     _isScreenOn = false;
+    _vcomDefault = false;
   }
   bus.cmd(CMD_DEEP_SLEEP);
   bus.data(0xA5);
+}
+
+bool Uc8279X4Driver::needsControllerIdle() const {
+  constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
+  return _isScreenOn && !_pendingRefresh && !_textAa.active() && !_directGrayPass && !_absoluteGrayPlanes &&
+         !_absoluteInput && millis() - _lastRefreshMs >= IDLE_POWER_OFF_MS;
+}
+
+void Uc8279X4Driver::controllerIdle(EpdBus& bus) {
+  if (!needsControllerIdle()) return;
+  finishTextPage(bus);
+  if (!_isScreenOn) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" 8279x4_IDLE_POF");
+  _isScreenOn = false;
+  _vcomDefault = false;
 }
 
 // --- 4-level grayscale (anti-aliasing) --------------------------------------
@@ -756,6 +778,9 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
                                                     : kTextUc8279Normal;
   if (!_textAa.compose(TextPagePolicy::pass(page))) { _textAa.invalidate(); _needFullClear = true; return; }
   bus.waitBusy("8279 text ready");
+  // Power on before uploading registers, LUTs, CDI, and RAM planes so PON MTP
+  // reload cannot clobber them after idle POF.
+  powerOnIfNeeded(bus, "8279 text power", /*keepVcom=*/true);
   bus.cmd(CMD_PANEL_SETTING);
   bus.data(_cfg.psr0);
   bus.data(psr1());
@@ -776,7 +801,6 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   bus.cmd(0x11);
   streamPlane(bus, CMD_DTM2, _textAa.high());
   bus.cmd(0x11);
-  powerOnIfNeeded(bus, "8279 text power");
   const uint8_t vcom = TextPagePolicy::defaultVcom(page) ? _vcomDc : TextPagePolicy::textVcom(_vcomDc);
   bus.cmd(CMD_VCOM_DC);
   bus.data(vcom);
@@ -785,6 +809,7 @@ void Uc8279X4Driver::displayTextPage(EpdBus& bus, bool turnOff) {
   bus.data(_cfg.psr0);
   bus.data(psr1());
   bus.cmd(CMD_DISPLAY_REFRESH);
+  _lastRefreshMs = millis();
   // Like stock, update the charge history while the waveform runs and return;
   // displayFinish() waits it out. A failed refresh discards the history.
   _grayRefreshedOnce = true;
@@ -877,6 +902,7 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
 
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy((_directGrayPass ? " 8279x4_DIRECT_GRAY_DRF" : " 8279x4_gray"));
+  _lastRefreshMs = millis();
   if (imagePacket) {
     bus.cmd(CMD_PLL);
     bus.data(pll());
@@ -966,6 +992,7 @@ void Uc8279X4Driver::transitionGrayscaleBase(EpdBus& bus, const uint8_t* fb, boo
 void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
   if (!_oldPlaneValid || !_grayRefreshedOnce) return;
   bus.waitBusy(" 8279x4_gray_pre_ready");
+  powerOnIfNeeded(bus, " 8279x4_gray_pre_PON");
 
   const uint16_t xEnd = static_cast<uint16_t>(_w - 1);
   const uint16_t yStart = _cfg.gateOffset;
@@ -1000,10 +1027,10 @@ void Uc8279X4Driver::runGrayscalePrecondition(EpdBus& bus) {
     bus.data(&l[1], PREBW_LUT_LEN);
   }
 
-  powerOnIfNeeded(bus, " 8279x4_gray_pre_PON");
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy(" 8279x4_gray_pre_DRF");
   bus.cmd(CMD_PARTIAL_OUT);
+  _lastRefreshMs = millis();
 }
 
 void Uc8279X4Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {

@@ -70,6 +70,8 @@ class Uc8179Driver : public PanelDriver {
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  bool needsControllerIdle() const override;
+  void controllerIdle(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
   // Measured on an X4 Pro with a gray chart through the sleep image path: dark
   // and light gray at 0.24 and 0.70 of the way from black to white.
@@ -131,8 +133,9 @@ class Uc8179Driver : public PanelDriver {
   TextPagePolicy _textPolicy;
   uint8_t psr1() const { return _s3Stock ? 0x48 : _cfg.psr1; }
   uint8_t pfs() const { return _s3Stock ? 0x00 : _cfg.pfs; }
-  // PON if the panel is off, then the default VCOM_DC if it was overridden.
-  void powerOn(EpdBus& bus, const char* tag);
+  // PON if the panel is off, then the default VCOM_DC if it was overridden,
+  // unless this refresh writes its own (keepVcom).
+  void powerOn(EpdBus& bus, const char* tag, bool keepVcom = false);
   void displayTextPage(EpdBus& bus, bool turnOff);
   void finishTextPage(EpdBus& bus);
   void initController(EpdBus& bus);
@@ -188,6 +191,7 @@ class Uc8179Driver : public PanelDriver {
   uint8_t _directGrayPlanes = 0;
 
   bool _isScreenOn = false;
+  unsigned long _lastRefreshMs = 0;
   // Force the first refresh after begin() to a full flash, so a partial update
   // never runs against an unknown on-screen state (e.g. a retained boot image).
   bool _needFullClear = true;

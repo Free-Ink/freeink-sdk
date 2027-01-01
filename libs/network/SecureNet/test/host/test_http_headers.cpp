@@ -8,17 +8,17 @@ namespace freeink {
 SecureClient::~SecureClient() = default;
 void SecureClient::setCACert(const char*) {}
 void SecureClient::setInsecure() {}
-int SecureClient::connect(IPAddress ip, uint16_t port) { return _transport.connect(ip, port); }
-int SecureClient::connect(const char* host, uint16_t port) { return _transport.connect(host, port); }
-size_t SecureClient::write(uint8_t b) { return _transport.write(b); }
-size_t SecureClient::write(const uint8_t* p, size_t n) { return _transport.write(p, n); }
-int SecureClient::available() { return _transport.available(); }
-int SecureClient::read() { return _transport.read(); }
-int SecureClient::read(uint8_t* p, size_t n) { return _transport.read(p, n); }
-int SecureClient::peek() { return _transport.peek(); }
+int SecureClient::connect(IPAddress ip, uint16_t port) { return transport().connect(ip, port); }
+int SecureClient::connect(const char* host, uint16_t port) { return transport().connect(host, port); }
+size_t SecureClient::write(uint8_t b) { return transport().write(b); }
+size_t SecureClient::write(const uint8_t* p, size_t n) { return transport().write(p, n); }
+int SecureClient::available() { return transport().available(); }
+int SecureClient::read() { return transport().read(); }
+int SecureClient::read(uint8_t* p, size_t n) { return transport().read(p, n); }
+int SecureClient::peek() { return transport().peek(); }
 void SecureClient::flush() {}
-void SecureClient::stop() { _transport.stop(); }
-uint8_t SecureClient::connected() { return _transport.connected(); }
+void SecureClient::stop() { transport().stop(); }
+uint8_t SecureClient::connected() { return transport().connected(); }
 bool SecureClient::tls13Available() { return false; }
 bool hostResolves(const char*) { return true; }
 }  // namespace freeink
@@ -78,7 +78,29 @@ static void testUrls() {
     assert(http.responseComplete());
   }
 }
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+static void testExternalTransport() {
+  WiFiClient transport;
+  reset({status + end});
+  freeink::SecureHttpClient http;
+  http.setTransport(&transport);
+  assert(http.begin("https://peer.example/a"));
+  assert(http.GET() == -1);  // No trust root: no connection or request.
+  assert(FakeNet::hosts().empty());
+  http.setCACert("root");
+  assert(http.GET() == 200);
+  assert(FakeNet::hosts().size() == 1 && FakeNet::hosts()[0] == "peer.example");
+  assert(FakeNet::requests()[0].find("Host: peer.example\r\n") != std::string::npos);
+  assert(http.begin("https://other.example/b") && http.GET() == -1);
+  assert(http.begin("http://peer.example/b") && http.GET() == -1);
+  assert(FakeNet::hosts().size() == 1);
+  http.setTransport(nullptr);  // Detach before the caller-owned client dies.
+}
+#endif
 int main() {
+#if defined(FREEINK_NET_EXTERNAL_TRANSPORT)
+  testExternalTransport();
+#endif
   testUrls();
   // Buffered cap includes CR, excludes LF, preserving the existing boundary.
   for (size_t n : {4094, 4095, 4096, 4097, 4173}) {

@@ -142,6 +142,10 @@ class Uc8279X4Driver : public PanelDriver {
   void finishTextPage(EpdBus& bus);
   void initController(EpdBus& bus);
   void startBwRefresh(EpdBus& bus, bool fast);
+  // PTIN and the PTL window: displayWindow()'s region, or the visible panel.
+  void partialIn(EpdBus& bus);
+  // Send displayWindow()'s region of fb into the same region of a RAM plane.
+  void streamWindow(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb);
   // Stream a framebuffer into a RAM plane: 0xFF padding for gates before the
   // visible offset, visible rows in the stock convention (forward order, bytes
   // as-is; FREEINK_UC8279X4_ROWREV/XMIRROR can flip either axis for future

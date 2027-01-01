@@ -16,6 +16,7 @@
 // X3TwoPhase BUSY; SPI clock board-overridable (default 16 MHz).
 
 #include "PanelDriver.h"
+#include "PanelRefreshState.h"
 
 namespace freeink {
 
@@ -44,7 +45,11 @@ const Uc8253X3Config& uc8253X3DefaultConfig();
 
 class Uc8253X3Driver : public PanelDriver {
  public:
+  static constexpr PanelCapabilities kCapabilities = PanelRefreshState::validateCapabilities(
+      PanelCapabilities{PanelKind::Uc8253X3, 792, 528, 8, false, std::nullopt, 0x13, 100, true});
+
   const char* controllerName() const override { return "UC8253"; }
+  PanelKind panelKind() const override { return kCapabilities.panelKind; }
   explicit Uc8253X3Driver(const Uc8253X3Config& cfg = uc8253X3DefaultConfig());
 
   uint32_t spiHz() const override;

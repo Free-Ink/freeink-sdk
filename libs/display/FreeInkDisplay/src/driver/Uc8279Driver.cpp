@@ -234,11 +234,13 @@ void Uc8279Driver::deepSleep(EpdBus& bus) {
   _directGrayOnPanel = false;
   _directGrayPass = false;
   _lsbValid = false;
+  const PanelRefreshPlan plan = PanelRefreshState::planDeepSleepSequence(PanelKind::Uc8279);
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" 8279 power-down");
     _isScreenOn = false;
   }
+  delay(plan.powerOffSettleMs);
   bus.cmd(CMD_DEEP_SLEEP);
   bus.data(0xA5);
 }

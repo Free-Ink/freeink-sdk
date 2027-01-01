@@ -24,6 +24,7 @@
 // production waits one tick and then polls until it returns HIGH.
 
 #include "PanelDriver.h"
+#include "PanelRefreshState.h"
 
 namespace freeink {
 
@@ -65,7 +66,11 @@ const Uc8279X4Config& uc8279X4DefaultConfig();
 
 class Uc8279X4Driver : public PanelDriver {
  public:
+  static constexpr PanelCapabilities kCapabilities = PanelRefreshState::validateCapabilities(
+      PanelCapabilities{PanelKind::Uc8279X4, 800, 480, 8, true, std::optional<uint8_t>{0x10}, 0x13, 100, true});
+
   const char* controllerName() const override { return "UC8279"; }
+  PanelKind panelKind() const override { return kCapabilities.panelKind; }
   explicit Uc8279X4Driver(const Uc8279X4Config& cfg = uc8279X4DefaultConfig());
 
   uint32_t spiHz() const override;

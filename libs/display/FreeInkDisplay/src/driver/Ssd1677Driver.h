@@ -14,6 +14,7 @@
 // the firmware just calls the generic EInkDisplay API and gets device behavior.
 
 #include "PanelDriver.h"
+#include "PanelRefreshState.h"
 
 namespace freeink {
 
@@ -96,7 +97,11 @@ const Ssd1677Config& ssd1677DefaultConfig();
 
 class Ssd1677Driver : public PanelDriver {
  public:
+  static constexpr PanelCapabilities kCapabilities = PanelRefreshState::validateCapabilities(
+      PanelCapabilities{PanelKind::Ssd1677, 800, 480, 8, true, std::optional<uint8_t>{0x26}, 0x24, 100, true});
+
   const char* controllerName() const override { return "SSD1677"; }
+  PanelKind panelKind() const override { return kCapabilities.panelKind; }
   explicit Ssd1677Driver(const Ssd1677Config& cfg = ssd1677DefaultConfig());
 
   uint32_t spiHz() const override;

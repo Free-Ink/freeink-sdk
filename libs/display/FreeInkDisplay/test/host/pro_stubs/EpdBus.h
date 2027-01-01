@@ -70,5 +70,32 @@ class EpdBus {
   EpdPins pins() const { return {}; }
   void setBusyWaitHooks(void (*)(), void (*)()) {}
   void setBusyWaitSliceHook(bool (*)(int8_t,uint8_t)) {}
+  void setDmaDevice(void* dev) { _dmaDevice = dev; }
+  void setDmaEnabled(bool enabled) { _dmaEnabled = enabled; }
+  bool isDmaEnabled() const { return _dmaEnabled; }
+  void writeDataChunkedDma(const uint8_t* src, size_t len) {
+    if (!src || len == 0) return;
+    assert(!transaction && !writes.empty());
+    ++writes.back().transactions;
+    writes.back().bytes.insert(writes.back().bytes.end(), src, src + len);
+  }
+  void writeWindow2D(const uint8_t* fb, uint16_t strideBytes, uint16_t x0Byte, uint16_t y0,
+                     uint16_t widthBytes, uint16_t rows, bool flipY = false) {
+    if (!fb || widthBytes == 0 || rows == 0) return;
+    assert(!transaction && !writes.empty());
+    ++writes.back().transactions;
+    for (uint16_t r = 0; r < rows; ++r) {
+      const uint16_t srcRow = flipY ? static_cast<uint16_t>(y0 + rows - 1u - r) : static_cast<uint16_t>(y0 + r);
+      const uint8_t* row = fb + static_cast<size_t>(srcRow) * strideBytes + x0Byte;
+      writes.back().bytes.insert(writes.back().bytes.end(), row, row + widthBytes);
+    }
+  }
+  void readHalfDuplex(uint8_t, uint8_t* out, uint8_t len) {
+    if (!out) return;
+    for (uint8_t i = 0; i < len; ++i) out[i] = 0x19;
+  }
+ private:
+  void* _dmaDevice = nullptr;
+  bool _dmaEnabled = true;
 };
 }

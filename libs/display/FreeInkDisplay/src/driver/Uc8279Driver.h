@@ -26,12 +26,17 @@
 
 
 #include "PanelDriver.h"
+#include "PanelRefreshState.h"
 
 namespace freeink {
 
 class Uc8279Driver : public PanelDriver {
  public:
+  static constexpr PanelCapabilities kCapabilities = PanelRefreshState::validateCapabilities(
+      PanelCapabilities{PanelKind::Uc8279, 792, 528, 8, true, std::optional<uint8_t>{0x10}, 0x13, 100, true});
+
   const char* controllerName() const override { return "UC8279"; }
+  PanelKind panelKind() const override { return kCapabilities.panelKind; }
   Uc8279Driver();
 
   uint32_t spiHz() const override;

@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory(prefix="uc8253_murphy-test-") as directory:
     root = Path(directory)
     for folder in ("driver", "bus", "lut"):
         (root / folder).mkdir()
-    for name in ("Uc8253MurphyDriver.cpp", "Uc8253MurphyDriver.h", "PanelDriver.h"):
+    for name in ("Uc8253MurphyDriver.cpp", "Uc8253MurphyDriver.h", "PanelDriver.h", "PanelRefreshState.h"):
         shutil.copy2(SOURCE / "driver" / name, root / "driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8253MurphyLuts.h", root / "lut/Uc8253MurphyLuts.h")
     shutil.copy2(SOURCE.parent / "include/GrayscaleCapabilities.h", root / "GrayscaleCapabilities.h")
@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory(prefix="uc8253_murphy-facade-test-") as directo
     root = Path(directory)
     for folder in ("src/driver", "src/bus", "src/lut", "include"):
         (root / folder).mkdir(parents=True)
-    for name in ("Uc8253MurphyDriver.cpp", "Uc8253MurphyDriver.h", "PanelDriver.h"):
+    for name in ("Uc8253MurphyDriver.cpp", "Uc8253MurphyDriver.h", "PanelDriver.h", "PanelRefreshState.h", "DriverContracts.h"):
         shutil.copy2(SOURCE / "driver" / name, root / "src/driver" / name)
     shutil.copy2(SOURCE / "lut/Uc8253MurphyLuts.h", root / "src/lut/Uc8253MurphyLuts.h")
     shutil.copy2(SOURCE / "FreeInkDisplay.cpp", root / "src/FreeInkDisplay.cpp")

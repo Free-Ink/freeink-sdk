@@ -3,6 +3,7 @@
 #include <atomic>
 
 #include "PanelDriver.h"
+#include "PanelRefreshState.h"
 
 namespace freeink {
 
@@ -37,7 +38,11 @@ struct PaperMonoGrayParams {
 
 class PaperMonoDriver final : public PanelDriver {
  public:
+  static constexpr PanelCapabilities kCapabilities = PanelRefreshState::validateCapabilities(
+      PanelCapabilities{PanelKind::PaperMono, 800, 480, 8, true, std::optional<uint8_t>{0x26}, 0x24, 100, true});
+
   const char* controllerName() const override { return "SSD1677"; }
+  PanelKind panelKind() const override { return kCapabilities.panelKind; }
   uint32_t spiHz() const override;
   BusyPolarity busyPolarity() const override { return BusyPolarity::ActiveHigh; }
   PanelGeometry geometry() const override;

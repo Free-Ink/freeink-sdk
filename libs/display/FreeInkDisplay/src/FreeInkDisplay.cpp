@@ -17,7 +17,7 @@
 #include "esp_heap_caps.h"
 #endif
 
-#include "driver/PanelDriver.h"
+#include "driver/DriverContracts.h"
 
 // Which panel drivers link is derived from the device set (-DFREEINK_DEVICE_*)
 // in BoardConfig.h, included above, which defines each FREEINK_DRIVER_* to 0/1.
@@ -1462,9 +1462,8 @@ uint8_t FreeInkDisplay::calibrateVcom() {
 
 void FreeInkDisplay::deepSleep() {
   cancelGrayscalePass();
-  DisplayPmLock pmLock;
-  syncPendingAsync();
-  if (_driver) _driver->deepSleep(_bus);
+  DisplayPmLock pmLock; syncPendingAsync();
+  PanelRefreshState::runDriverDeepSleep(_driver, _bus);
 }
 
 // ============================================================================

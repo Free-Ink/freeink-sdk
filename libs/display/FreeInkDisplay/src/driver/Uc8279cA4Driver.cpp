@@ -1003,8 +1003,8 @@ void Uc8279cA4Driver::deepSleep(EpdBus& bus) {
     waitPower(bus, " A4 power-off");
     _screenOn = false;
   }
-  const uint8_t check = 0xa5;
-  bus.cmdData(CMD_DEEP_SLEEP, &check, 1);
+  delay(PanelRefreshState::planDeepSleepSequence(PanelKind::Uc8279cA4).powerOffSettleMs);
+  bus.cmdData(CMD_DEEP_SLEEP, reinterpret_cast<const uint8_t*>("\xa5"), 1);
 }
 
 Uc8279cA4Driver& uc8279cA4Driver() {

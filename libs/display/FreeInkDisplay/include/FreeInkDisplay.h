@@ -19,6 +19,7 @@
 #include <atomic>
 
 #include "../src/bus/EpdBus.h"
+#include "../src/driver/PanelDriver.h"
 #include "GrayscaleCapabilities.h"
 
 namespace freeink {
@@ -342,6 +343,12 @@ class FreeInkDisplay {
 
   // Keep the rest of the framebuffer unchanged. Drivers may scan the full panel.
   void displayWindow(uint16_t x, uint16_t y, uint16_t w, uint16_t h, bool turnOffScreen = false);
+  // A/B kill switch: bypass partial coalescing & ping-pong DMA to legacy full-panel 0xE5=0x5A synchronous SPI.
+  void setPartialCoalescingAndDmaEnabled(bool enabled) {
+    _partialCoalescingAndDmaEnabled = enabled;
+    _bus.setDmaEnabled(enabled);
+    if (_driver) _driver->setPartialCoalescingAndDmaEnabled(enabled);
+  }
   // Replace the rectangle with B/W framebuffer pixels while retaining the grayscale outside it.
   // Returns false without repainting when the driver cannot preserve the visible frame.
   bool canUpdateGrayscaleWindow() const;
@@ -599,6 +606,7 @@ class FreeInkDisplay {
   // the other two are caller preferences echoed back to CrossPoint's HAL.
   bool _redRamSynced = false;
   bool _singleBufferFastDiff = false;
+  bool _partialCoalescingAndDmaEnabled = true;
   bool _fastGrayscaleLut = false;
   bool _inverted = false;
   // Overlay grayscale passes are allowed in the current polarity.

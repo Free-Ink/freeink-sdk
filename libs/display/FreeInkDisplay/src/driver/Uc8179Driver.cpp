@@ -1,4 +1,6 @@
 #include "Uc8179Driver.h"
+#include "Uc8179PartialHelper.h"
+#include "PanelRefreshState.h"
 #include "../lut/X4ProTextAaLuts.h"
 #include "UcVcom.h"
 
@@ -204,6 +206,7 @@ void Uc8179Driver::initController(EpdBus& bus) {
   }
 
   _isScreenOn = false;
+  _directGrayConfigured = false;
   _vcomDefault = false;
   _grayRefreshedOnce = false;
   _bwPlanesSynced = false;
@@ -537,6 +540,9 @@ void Uc8179Driver::startBwRefresh(EpdBus& bus, bool fast, bool window) {
   }
 
   powerOn(bus, " 8179_PON");
+  PanelRefreshState::restoreUc8279VcomIfNeeded(
+      bus, _s3Stock, CMD_VCOM_DC, _vcomDc, _vcomDefault,
+      PanelRefreshState::planAutoRefresh(false, PanelRefreshState::kPanelUc8279));
 
   if (fast) bus.cmd(CMD_PARTIAL_IN);  // PTIN — whole-panel partial (no 0x90 window)
   bus.cmd(CMD_DISPLAY_REFRESH);
@@ -600,15 +606,17 @@ void Uc8179Driver::deepSleep(EpdBus& bus) {
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayPlanes = 0;
-  _grayBaseValid = false;
   _absoluteGrayPlanes = false;
-  if (_isScreenOn) {
-    bus.cmd(CMD_POWER_OFF);
-    bus.waitBusy(" 8179 power-down");
-    _isScreenOn = false;
-  }
-  bus.cmd(CMD_DEEP_SLEEP);
-  bus.data(0xA5);
+  const bool hasBaseline = _grayBase != nullptr && _grayBaseValid;
+  _grayBaseValid = false;
+  PanelRefreshState::runUc8279DeepSleep(
+      bus, _isScreenOn, hasBaseline,
+      PanelRefreshState::planDeepSleepSequence(PanelKind::Uc8179),
+      [&]() {
+        streamPlane(bus, CMD_DTM1, _grayBase);
+        streamPlane(bus, CMD_DTM2, _grayBase);
+      },
+      CMD_POWER_OFF, CMD_DEEP_SLEEP, [](uint16_t ms) { delay(ms); });
 }
 
 // --- 4-level grayscale (anti-aliasing) --------------------------------------
@@ -1061,6 +1069,49 @@ void Uc8179Driver::refreshVcom(EpdBus& bus) {
   ucRecordVcomReading(bus, ucvcom::X4_WINDOW);
   _vcomDc = ucVcomFromHistory(VCOM_FALLBACK);
   _vcomDefault = false;
+}
+
+Uc8179Driver::PartialWindowRegs Uc8179Driver::computePartialWindowRegs(int16_t x, int16_t y, int16_t w, int16_t h,
+                                                                      uint16_t panelW, uint16_t panelH) {
+  const auto r = computeUc8179PartialRegs(x, y, w, h, panelW, panelH);
+  return {r.hrst, r.hred, r.vrst, r.vred, r.empty};
+}
+
+void Uc8179Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, int16_t x, int16_t y,
+                                 int16_t w, int16_t h, RefreshMode mode, bool turnOff) {
+  const auto plan = prepareUc8179Window(bus, fb, x, y, w, h, _w, _h, mode, _partialCoalescingEnabled,
+                                        _waveformMode, _isScreenOn, [this](EpdBus& b) { initController(b); });
+  if (!plan.ready) return;
+  if (plan.sendOld) writeUc8179WindowPlane(bus, CMD_DTM1, prev ? prev : fb, _h, _wb, _tresH, plan);
+  writeUc8179WindowPlane(bus, CMD_DTM2, fb, _h, _wb, _tresH, plan);
+  // initController() leaves PSR0.REG=1 (external LUTs, which reset() clears to 0)
+  // and leaves power off. Select OTP waveforms (REG=0), restore CDI/CCSET, and
+  // power on before CMD_DISPLAY_REFRESH or UC8179 BUSY_N deadlocks forever.
+  bus.cmd(CMD_PANEL_SETTING);
+  bus.data(static_cast<uint8_t>(_cfg.psr0 & 0xDF));
+  bus.data(psr1());
+  bus.cmdData2(CMD_VCOM_DATA_INTERVAL, _cfg.cdiActive, CDI_INTERVAL);
+  bus.cmd(CMD_CCSET);
+  bus.data(_cfg.ccset);
+  powerOn(bus, " 8179_PON");
+  finishUc8179Window(bus, plan);
+  // Restore idle CDI (border) after the refresh completes, matching displayFinish().
+  bus.cmdData2(CMD_VCOM_DATA_INTERVAL, _cfg.cdiIdle, CDI_INTERVAL);
+  // A controller reset + partial-window write leaves DTM1 out of sync with the full
+  // displayed panel (especially in single-buffer mode where prev == nullptr).
+  // Invalidate the full-plane baseline so the next Fast displayBuffer() runs a clean
+  // OTP refresh instead of diffing against stale DTM1.
+  if (plan.sendOld || plan.legacy || (plan.usePartial && prev == nullptr)) {
+    _oldPlaneValid = false;
+    _bwPlanesSynced = false;
+    _needFullClear = true;
+    _grayBaseValid = false;
+  }
+  if (turnOff && _isScreenOn) {
+    bus.cmd(CMD_POWER_OFF);
+    bus.waitBusy(" 8179_POF");
+    _isScreenOn = false;
+  }
 }
 
 }  // namespace freeink

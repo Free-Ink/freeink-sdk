@@ -28,13 +28,18 @@
 #include <BoardConfig.h>
 
 #include "PanelDriver.h"
+#include "PanelRefreshState.h"
 #include "X4ProTextAa.h"
 
 namespace freeink {
 
 class Ssd2677Driver : public PanelDriver {
  public:
+  static constexpr PanelCapabilities kCapabilities = PanelRefreshState::validateCapabilities(
+      PanelCapabilities{PanelKind::Ssd2677, 400, 600, 8, true, std::optional<uint8_t>{0x10}, 0x10, 100, true});
+
   const char* controllerName() const override { return "SSD2677"; }
+  PanelKind panelKind() const override { return kCapabilities.panelKind; }
   uint32_t spiHz() const override;
   BusyPolarity busyPolarity() const override {
     return BoardConfig::ACTIVE.board == BoardConfig::Board::Sticky ? BusyPolarity::ActiveLowReady

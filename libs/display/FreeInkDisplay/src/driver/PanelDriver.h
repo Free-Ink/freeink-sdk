@@ -13,6 +13,7 @@
 // controller's own RAM holds the previous frame).
 
 #include <Arduino.h>
+#include "PanelRefreshState.h"
 
 #include "../../include/GrayscaleCapabilities.h"
 #include "../bus/EpdBus.h"
@@ -59,6 +60,7 @@ class PanelDriver {
   // --- lifecycle ---
   virtual void begin(EpdBus& bus) = 0;
   virtual void deepSleep(EpdBus& bus) = 0;
+  virtual PanelKind panelKind() const { return PanelKind::Uc8279X4; }
   // Measures and records the panel's VCOM_DC where the driver supports it. It
   // takes several seconds and disturbs the image, so the caller redraws the
   // screen afterwards (the sleep image is drawn after it).
@@ -82,6 +84,7 @@ class PanelDriver {
                              uint16_t h, bool turnOff) {
     display(bus, fb, prev, RefreshMode::Fast, turnOff);
   }
+  virtual void setPartialCoalescingAndDmaEnabled(bool enabled) { (void)enabled; }
 
   // True when displayStart() defers (returns true) rather than completing
   // inline. Lets the facade skip async scaffolding (shadow setup) on blocking

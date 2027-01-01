@@ -1,4 +1,5 @@
 #include "Ssd1677Driver.h"
+#include "PanelRefreshState.h"
 #include "../lut/X4ProTextAaLuts.h"
 #if __has_include(<esp_rom_sys.h>)
 #include <esp_rom_sys.h>  // ROM printf reaches UART0 consoles (e.g. a USB-serial bridge) when Serial is native USB
@@ -826,53 +827,25 @@ void Ssd1677Driver::powerOffController(EpdBus& bus, uint16_t settleMs) {
   _isScreenOn = false;
 }
 
-void Ssd1677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
-  displayImpl(bus, fb, prev, mode, turnOff, /*async=*/false);
-}
+void Ssd1677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) { displayImpl(bus, fb, prev, mode, turnOff, /*async=*/false); }
 
-// Deferred refresh: fire the update and return; displayFinish() waits it out.
-// Skips the single-buffer post-refresh baseline resync — the facade supplies
-// `prev` (its shadow) on shadowed updates, and the no-shadow/grayscale flow
-// re-seeds the baseline itself (cleanupGrayscaleBuffers).
-bool Ssd1677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode,
-                                 bool turnOff) {
-  displayImpl(bus, fb, prev, mode, turnOff, /*async=*/true);
-  return true;
-}
+bool Ssd1677Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) { displayImpl(bus, fb, prev, mode, turnOff, /*async=*/true); return true; }
 
 void Ssd1677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
-  bus.waitRefreshComplete("refresh");
-  if (_piccoOld && fb) memcpy(_piccoOld, fb, _bufferSize);
-  if (_pendingFrameSync && fb) {
-    // The facade retains the displayed frame until finish (or supplies its
-    // shadow). Never rewrite the differential baseline during the waveform.
-    setRamArea(bus, 0, 0, _w, _h);
-    writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
-    writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
-  }
+  bus.waitRefreshComplete("refresh"); if (_piccoOld && fb) memcpy(_piccoOld, fb, _bufferSize);
+  if (_pendingFrameSync && fb) { setRamArea(bus, 0, 0, _w, _h); writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize); writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize); }
   _pendingFrameSync = false;
-  if (_pendingPowerOff) {
-    _pendingPowerOff = false;
-    powerOffController(bus);
-  }
+  if (_pendingPowerOff) { _pendingPowerOff = false; powerOffController(bus); }
 }
 
 bool Ssd1677Driver::refreshReadsRed(const uint8_t* prev, RefreshMode mode) const {
-  // Picco diffs against _piccoOld. A black-pulse board can promote Full to a
-  // Half that reads RED, so any of its modes needs the restore.
-  return prev == nullptr && !(_cfg.piccoWaveforms && _piccoOld) &&
-         (mode == RefreshMode::Fast || _cfg.blackPulseClean);
+  return prev == nullptr && !(_cfg.piccoWaveforms && _piccoOld) && (mode == RefreshMode::Fast || _cfg.blackPulseClean);
 }
 
 void Ssd1677Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
-  if (!_textAaRestoreOwed) return;
-  _textAaRestoreOwed = false;
-  if (!needOldPlane) return;
+  if (!_textAaRestoreOwed) return; _textAaRestoreOwed = false; if (!needOldPlane) return;
   // Ink is the complement of the shown page; stage() may already hold new planes.
-  setRamArea(bus, 0, 0, _w, _h);
-  bus.cmd(CMD_WRITE_RAM_RED);
-  auto txn = bus.beginTxn();
-  uint8_t chunk[128];
+  setRamArea(bus, 0, 0, _w, _h); bus.cmd(CMD_WRITE_RAM_RED); auto txn = bus.beginTxn(); uint8_t chunk[128];
   for (uint32_t offset = 0; offset < _bufferSize; offset += sizeof(chunk)) {
     const uint16_t count = _bufferSize - offset < sizeof(chunk) ? _bufferSize - offset : sizeof(chunk);
     for (uint16_t i = 0; i < count; ++i) chunk[i] = static_cast<uint8_t>(~_textAa.ink()[offset + i]);
@@ -884,28 +857,19 @@ void Ssd1677Driver::restoreTextAaBaseline(EpdBus& bus, bool needOldPlane) {
 // The frame a page turn is diffed against, or nullptr when this refresh cannot
 // be a turn (other boards, a loaded custom LUT, no known previous frame).
 const uint8_t* Ssd1677Driver::turnBaseline(const uint8_t* prev) const {
-  if (_cfg.piccoWaveforms || _customLutActive) return nullptr;
-  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro && !BoardConfig::isX4Classic()) return nullptr;
+  if (_cfg.piccoWaveforms || _customLutActive || (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro && !BoardConfig::isX4Classic())) return nullptr;
   return prev ? prev : _turnPrevValid ? _turnPrev : nullptr;
 }
 
 void Ssd1677Driver::rememberFrame(const uint8_t* fb) {
   if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro && !BoardConfig::isX4Classic()) return;
-  if (!_turnPrev) _turnPrev = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
-  if (!_turnPrev) _turnPrev = static_cast<uint8_t*>(malloc(_bufferSize));
-  _turnPrevValid = _turnPrev != nullptr && fb != nullptr;
-  if (_turnPrevValid && fb != _turnPrev) memcpy(_turnPrev, fb, _bufferSize);
+  if (!_turnPrev) _turnPrev = static_cast<uint8_t*>(heap_caps_malloc(_bufferSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)); if (!_turnPrev) _turnPrev = static_cast<uint8_t*>(malloc(_bufferSize));
+  _turnPrevValid = _turnPrev != nullptr && fb != nullptr; if (_turnPrevValid && fb != _turnPrev) memcpy(_turnPrev, fb, _bufferSize);
 }
 
-// Puts the shown frame back into both RAMs after a turn, for paths that read
-// the RAM as the previous frame (windowed refresh, grayscale).
 void Ssd1677Driver::syncTurnRam(EpdBus& bus) {
-  if (!_ramHoldsTurn) return;
-  _ramHoldsTurn = false;
-  if (!_turnPrevValid) return;
-  setRamArea(bus, 0, 0, _w, _h);
-  writeRam(bus, CMD_WRITE_RAM_BW, _turnPrev, _bufferSize);
-  writeRam(bus, CMD_WRITE_RAM_RED, _turnPrev, _bufferSize);
+  if (!_ramHoldsTurn) return; _ramHoldsTurn = false; if (!_turnPrevValid) return;
+  setRamArea(bus, 0, 0, _w, _h); writeRam(bus, CMD_WRITE_RAM_BW, _turnPrev, _bufferSize); writeRam(bus, CMD_WRITE_RAM_RED, _turnPrev, _bufferSize);
 }
 
 // Stock page turn (firmware 26120902): load the OTP fast table and zero the row
@@ -916,25 +880,13 @@ void Ssd1677Driver::syncTurnRam(EpdBus& bus) {
 // grays of the next four-gray image on hardware. Stock loads the table about
 // once a minute; here it is loaded on every turn (4 ms measured).
 void Ssd1677Driver::turnRefresh(EpdBus& bus, const uint8_t* fb, const uint8_t* old, bool turnOff, bool async) {
-  _pendingPowerOff = false;
-  _afterReader = _readerRefresh;
-  bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
-  bus.data(_isScreenOn ? 0xB8 : 0xF8);
-  bus.cmd(CMD_MASTER_ACTIVATION);
-  bus.waitBusy(" turn table");
-  _isScreenOn = true;
-  static const uint8_t held[10] = {};
-  bus.cmd(CMD_WRITE_LUT);
-  bus.data(held, sizeof(held));
-  if (_cfg.borderWaveformFast != 0) {
-    bus.cmd(CMD_BORDER_WAVEFORM);
-    bus.data(_cfg.borderWaveformFast);
-  }
+  _pendingPowerOff = false; _afterReader = _readerRefresh;
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL2); bus.data(_isScreenOn ? 0xB8 : 0xF8);
+  bus.cmd(CMD_MASTER_ACTIVATION); bus.waitBusy(" turn table"); _isScreenOn = true;
+  static const uint8_t held[10] = {}; bus.cmd(CMD_WRITE_LUT); bus.data(held, sizeof(held));
+  if (_cfg.borderWaveformFast != 0) { bus.cmd(CMD_BORDER_WAVEFORM); bus.data(_cfg.borderWaveformFast); }
   for (const uint8_t ram : {CMD_WRITE_RAM_BW, CMD_WRITE_RAM_RED}) {
-    setRamArea(bus, 0, 0, _w, _h);
-    bus.cmd(ram);
-    auto txn = bus.beginTxn();
-    uint8_t chunk[128];
+    setRamArea(bus, 0, 0, _w, _h); bus.cmd(ram); auto txn = bus.beginTxn(); uint8_t chunk[128];
     for (uint32_t offset = 0; offset < _bufferSize; offset += sizeof(chunk)) {
       const uint16_t count = _bufferSize - offset < sizeof(chunk) ? _bufferSize - offset : sizeof(chunk);
       for (uint16_t i = 0; i < count; ++i) {
@@ -944,20 +896,10 @@ void Ssd1677Driver::turnRefresh(EpdBus& bus, const uint8_t* fb, const uint8_t* o
       txn.writeBytes(chunk, count);
     }
   }
-  bus.cmd(CMD_DISPLAY_UPDATE_CTRL1);
-  bus.data(CTRL1_NORMAL);
-  if (_cfg.writeSecondUpdateControlByte) bus.data(0x00);
-  bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
-  bus.data(0xCC);
-  bus.cmd(CMD_MASTER_ACTIVATION);
-  rememberFrame(fb);
-  _ramHoldsTurn = true;
-  if (async) {
-    _pendingPowerOff = turnOff;
-    return;
-  }
-  bus.waitRefreshComplete("refresh");
-  if (turnOff) powerOffController(bus);
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL1); bus.data(CTRL1_NORMAL); if (_cfg.writeSecondUpdateControlByte) bus.data(0x00);
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL2); bus.data(0xCC); bus.cmd(CMD_MASTER_ACTIVATION); rememberFrame(fb); _ramHoldsTurn = true;
+  if (async) { _pendingPowerOff = turnOff; return; }
+  bus.waitRefreshComplete("refresh"); if (turnOff) powerOffController(bus);
 }
 #endif
 
@@ -1615,17 +1557,13 @@ void Ssd1677Driver::imageGrayLevels(uint8_t levels[4]) const {
 }
 
 void Ssd1677Driver::deepSleep(EpdBus& bus) {
-  _textAa.invalidate();
-  _textAaRestoreOwed = false;
-  // Stock parity (_powerOff): park the border at its init value so it is not left
-  // driven with the full-refresh waveform through deep sleep, then power down
-  // analog/clock. Stock does not touch CTRL1 here.
+  _textAa.invalidate(); _textAaRestoreOwed = false;
+#if FREEINK_SSD1677_STOCK_TURNS
+  syncTurnRam(bus);
+#endif
   powerOffController(bus);
-  // Stock parity: deep sleep mode 2 (0x03) discards controller RAM. Nothing may
-  // treat RAM as a valid diff baseline after wake — initController() re-arms
-  // _needsInitialFull, so the first paint is an absolute clean anyway.
-  bus.cmd(CMD_DEEP_SLEEP);
-  bus.data(_cfg.piccoWaveforms ? 0x01 : 0x03);
+  delay(PanelRefreshState::planDeepSleepSequence(PanelKind::Ssd1677).powerOffSettleMs);
+  bus.cmd(CMD_DEEP_SLEEP); bus.data(_cfg.piccoWaveforms ? 0x01 : 0x03);
 }
 
 // Per-board waveform/LUT injection: a board supplies its own SSD1677 config

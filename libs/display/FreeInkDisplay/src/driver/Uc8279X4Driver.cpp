@@ -1,4 +1,5 @@
 #include "Uc8279X4Driver.h"
+#include "PanelRefreshState.h"
 #include "../lut/X4ProTextAaLuts.h"
 #include "UcVcom.h"
 #include "../lut/X4ProImageLuts.h"
@@ -494,6 +495,7 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
   }
 
   powerOnIfNeeded(bus, " 8279x4_PON");
+  PanelRefreshState::restoreUc8279VcomIfNeeded(bus, _s3Stock, CMD_VCOM_DC, _vcomDc, _vcomDefault, PanelRefreshState::planAutoRefresh(false, PanelRefreshState::kPanelUc8279));
 
   if (fast) {
     // Stock NEVER issues PTIN without a PTL (0x90) window — with PTL unset the
@@ -608,17 +610,8 @@ void Uc8279X4Driver::imageGrayLevels(uint8_t levels[4]) const {
 }
 
 void Uc8279X4Driver::deepSleep(EpdBus& bus) {
-  _textAa.invalidate();
-  _grayImagePass = false;
-  _absoluteInput = false;
-  _directGrayPass = false;
-  if (_isScreenOn) {
-    bus.cmd(CMD_POWER_OFF);
-    bus.waitBusy(" 8279x4 power-down");
-    _isScreenOn = false;
-  }
-  bus.cmd(CMD_DEEP_SLEEP);
-  bus.data(0xA5);
+  _textAa.invalidate(); _grayImagePass = _absoluteInput = _directGrayPass = false;
+  PanelRefreshState::runUc8279DeepSleepInvalidate(bus, _isScreenOn, _grayBase, _grayBaseValid, PanelRefreshState::planDeepSleepSequence(PanelKind::Uc8279X4), [&]() { streamPlane(bus, CMD_DTM1, _grayBase); streamPlane(bus, CMD_DTM2, _grayBase); }, CMD_POWER_OFF, CMD_DEEP_SLEEP, [](uint16_t ms) { delay(ms); });
 }
 
 // --- 4-level grayscale (anti-aliasing) --------------------------------------

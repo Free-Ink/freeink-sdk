@@ -2132,6 +2132,39 @@ static void testWs397() {
   display.releaseBuffers();
 }
 
+static void testSsd1677IdlePowerOff() {
+  Ssd1677Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes frame(48000, 0xff);
+  frame[0] = 0x55;
+  d.display(bus, frame.data(), nullptr, RefreshMode::Full, false);
+  // 0xF7 Full powers down on X4/X4 Pro/X4 Classic; a subsequent Fast (0xFC / turn) leaves rails on.
+  frame[0] = 0xaa;
+  d.display(bus, frame.data(), nullptr, RefreshMode::Fast, false);
+  assert(d._isScreenOn && d.isControllerActive());
+
+  // Just before 2000 ms: still awake.
+  fakeMillis = d._lastRefreshMs + 1998UL;
+  assert(!d.needsControllerIdle());
+  // At 2000 ms: needs idle power-off and sends 0x03 analog/clock off.
+  fakeMillis = d._lastRefreshMs + 2000UL;
+  assert(d.needsControllerIdle());
+  bus.clear();
+  d.controllerIdle(bus);
+  assert(!d._isScreenOn && d._idlePoweredOff && !d.isControllerActive() && !d.needsControllerIdle());
+  assert(lastRegister(bus, 0x22) == 0x03);
+
+  // Next Fast wake stays Fast (does not promote to Half) and powers rails back on.
+  bus.clear();
+  frame[1] = 0x00;
+  d.display(bus, frame.data(), nullptr, RefreshMode::Fast, false);
+  assert(d._isScreenOn && !d._idlePoweredOff);
+  const uint8_t ctrl2 = lastRegister(bus, 0x22);
+  assert((ctrl2 & 0x08) != 0 && ctrl2 != 0xd7 && ctrl2 != 0xf7);
+  free(d._turnPrev);
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "ws397") == 0) {
     testWs397();
@@ -2179,6 +2212,7 @@ int main(int argc, char** argv) {
     testSsd1677DeferredTextRestore();
     testSsd1677StockTextPages();
     testSsd1677BlackPulseTextRestore();
+    testSsd1677IdlePowerOff();
     testOnePassText<Uc8179Driver>();
     testUc8179ClearsRecentInk();
     testUc8179DeferredTextRestore();

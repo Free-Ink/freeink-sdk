@@ -570,6 +570,8 @@ void Ssd1677Driver::initController(EpdBus& bus) {
   bus.waitBusy(" CMD_AUTO_WRITE_RED_RAM");
 
   _isScreenOn = false;
+  _idlePoweredOff = false;
+  _lastRefreshMs = 0;
   // Override boards can't use _isScreenOn to detect a cold start (their fast
   // sequence powers down after every page), so arm an explicit one-shot full
   // refresh for the first paint — it clears the boot screen and seeds the baseline.
@@ -725,6 +727,10 @@ void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool as
     // of merely changing the software flag.
     const bool sequencePowersOff = (seqOverride & 0x03) != 0;
     _isScreenOn = !sequencePowersOff;
+    if (_isScreenOn) {
+      _idlePoweredOff = false;
+      _lastRefreshMs = millis();
+    }
     if (turnOff && !sequencePowersOff) {
       // Defer until displayImpl/displayWindow has completed any post-refresh RAM
       // rewire. Async updates consume the same flag in displayFinish().
@@ -759,6 +765,7 @@ void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool as
   uint8_t displayMode = 0x00;
   if (!_isScreenOn) {
     _isScreenOn = true;
+    _idlePoweredOff = false;
     displayMode |= 0xC0;  // CLOCK_ON | ANALOG_ON
   }
   if (turnOff) {
@@ -790,6 +797,7 @@ void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool as
   bus.data(displayMode);
   bus.cmd(CMD_MASTER_ACTIVATION);
   if (!async) bus.waitRefreshComplete("refresh");
+  _lastRefreshMs = millis();
   if (boardLut) setCustomLut(bus, false, nullptr);
 #if defined(SSD1677_PROBE_DEBUG) && SSD1677_PROBE_DEBUG
   // esp_rom_printf hits the always-on IDF console; Serial (HWCDC) drops on S3.
@@ -804,6 +812,8 @@ void Ssd1677Driver::powerOn(EpdBus& bus) {
   bus.cmd(CMD_MASTER_ACTIVATION);
   bus.waitBusy("gray power-on");
   _isScreenOn = true;
+  _idlePoweredOff = false;
+  _lastRefreshMs = millis();
 }
 
 void Ssd1677Driver::powerOffBetweenFrames(EpdBus& bus) {
@@ -854,6 +864,8 @@ void Ssd1677Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
   if (_pendingPowerOff) {
     _pendingPowerOff = false;
     powerOffController(bus);
+  } else if (_isScreenOn) {
+    _lastRefreshMs = millis();
   }
 }
 
@@ -923,6 +935,7 @@ void Ssd1677Driver::turnRefresh(EpdBus& bus, const uint8_t* fb, const uint8_t* o
   bus.cmd(CMD_MASTER_ACTIVATION);
   bus.waitBusy(" turn table");
   _isScreenOn = true;
+  _idlePoweredOff = false;
   static const uint8_t held[10] = {};
   bus.cmd(CMD_WRITE_LUT);
   bus.data(held, sizeof(held));
@@ -952,11 +965,13 @@ void Ssd1677Driver::turnRefresh(EpdBus& bus, const uint8_t* fb, const uint8_t* o
   bus.cmd(CMD_MASTER_ACTIVATION);
   rememberFrame(fb);
   _ramHoldsTurn = true;
+  _lastRefreshMs = millis();
   if (async) {
     _pendingPowerOff = turnOff;
     return;
   }
   bus.waitRefreshComplete("refresh");
+  _lastRefreshMs = millis();
   if (turnOff) powerOffController(bus);
 }
 #endif
@@ -1013,7 +1028,7 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
       mode = (_cfg.halfSeqOverride != 0 || _cfg.initialHalfRefresh) ? RefreshMode::Half : RefreshMode::Full;
     }
     _needsInitialFull = false;
-  } else if (!turnOff && !_isScreenOn && _cfg.fullSeqOverride == 0) {
+  } else if (!turnOff && !_isScreenOn && !_idlePoweredOff && _cfg.fullSeqOverride == 0) {
     // X4-class cold start: panel asleep -> a (warmed) HALF full-clear. Override
     // boards skip this — their fast sequence self-powers, so _isScreenOn is false
     // every page and forcing HALF would make every page a slow full-waveform flash.
@@ -1192,6 +1207,8 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
   if (_pendingPowerOff) {
     _pendingPowerOff = false;
     powerOffController(bus);
+  } else if (_isScreenOn) {
+    _lastRefreshMs = millis();
   }
 }
 
@@ -1386,6 +1403,8 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     bus.waitRefreshComplete("SSD1677 one-pass text AA");
     if (bus.isBusy()) { _textAa.invalidate(); _needsInitialFull = true; return; }
     _isScreenOn = true;
+    _idlePoweredOff = false;
+    _lastRefreshMs = millis();
     _needsInitialFull = _needsGrayClear = false;
     _inGrayscaleMode = true;
     setCustomLut(bus, false, nullptr);
@@ -1482,6 +1501,8 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     bus.cmd(CMD_MASTER_ACTIVATION);
     bus.waitRefreshComplete("factory_gray");
     _isScreenOn = true;
+    _idlePoweredOff = false;
+    _lastRefreshMs = millis();
     if (turnOff || _cfg.grayPowerDownAfter) powerOffController(bus);
     _needsGrayClear = true;  // restoring RAM alone cannot restore B/W ink
   } else {
@@ -1617,6 +1638,8 @@ void Ssd1677Driver::imageGrayLevels(uint8_t levels[4]) const {
 void Ssd1677Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
   _textAaRestoreOwed = false;
+  _idlePoweredOff = false;
+  _lastRefreshMs = 0;
   // Stock parity (_powerOff): park the border at its init value so it is not left
   // driven with the full-refresh waveform through deep sleep, then power down
   // analog/clock. Stock does not touch CTRL1 here.
@@ -1626,6 +1649,20 @@ void Ssd1677Driver::deepSleep(EpdBus& bus) {
   // _needsInitialFull, so the first paint is an absolute clean anyway.
   bus.cmd(CMD_DEEP_SLEEP);
   bus.data(_cfg.piccoWaveforms ? 0x01 : 0x03);
+}
+
+bool Ssd1677Driver::needsControllerIdle() const {
+  constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
+  if (!_isScreenOn || _cfg.piccoWaveforms || (_cfg.fastSeqOverride & 0x03) != 0) return false;
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro && !BoardConfig::isX4Classic()) return false;
+  return !_textAa.active() && !_pendingPowerOff && !_pendingFrameSync &&
+         millis() - _lastRefreshMs >= IDLE_POWER_OFF_MS;
+}
+
+void Ssd1677Driver::controllerIdle(EpdBus& bus) {
+  if (!needsControllerIdle()) return;
+  powerOffController(bus, 1);
+  _idlePoweredOff = true;
 }
 
 // Per-board waveform/LUT injection: a board supplies its own SSD1677 config

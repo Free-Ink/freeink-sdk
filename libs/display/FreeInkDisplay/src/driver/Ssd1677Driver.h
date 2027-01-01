@@ -105,6 +105,9 @@ class Ssd1677Driver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  bool needsControllerIdle() const override;
+  bool isControllerActive() const override { return _isScreenOn || _pendingPowerOff || _pendingFrameSync; }
+  void controllerIdle(EpdBus& bus) override;
   void imageGrayLevels(uint8_t levels[4]) const override;
   void powerOffBetweenFrames(EpdBus& bus) override;
 
@@ -219,6 +222,8 @@ class Ssd1677Driver : public PanelDriver {
   bool _mirrorY = false;
 
   bool _isScreenOn = false;
+  bool _idlePoweredOff = false;
+  unsigned long _lastRefreshMs = 0;
   bool _inGrayscaleMode = false;
   bool _customLutActive = false;
   // Async 0xFC updates cannot issue the separate power-off activation until the

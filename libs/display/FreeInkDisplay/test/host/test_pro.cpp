@@ -935,6 +935,102 @@ static void testUc8179Progress() {
   free(d._grayBase);
 }
 
+// Controller RAM as the UC8279 fills it: between PTIN and PTOUT a plane write
+// covers the PTL window only, otherwise all 600 gates.
+struct Uc8279Ram {
+  Bytes planes[2] = {Bytes(60000, 0x55), Bytes(60000, 0x55)};  // DTM1, DTM2
+  size_t uploaded = 0;
+  void apply(const EpdBus& bus) {
+    bool partial = false;
+    Bytes window;
+    for (const auto& w : bus.writes) {
+      if (w.command == 0x91) partial = true;
+      if (w.command == 0x92) partial = false;
+      if (w.command == 0x90) window = w.bytes;
+      if (w.command != 0x10 && w.command != 0x13) continue;
+      unsigned x0 = 0, x1 = 99, y0 = 0, y1 = 599;
+      if (partial) {
+        assert(window.size() == 9);
+        x0 = (window[0] << 8 | window[1]) / 8;
+        x1 = (window[2] << 8 | window[3]) / 8;
+        y0 = window[4] << 8 | window[5];
+        y1 = window[6] << 8 | window[7];
+      }
+      auto& plane = planes[w.command == 0x13];
+      assert(w.bytes.size() == (x1 - x0 + 1) * (y1 - y0 + 1));
+      size_t i = 0;
+      for (unsigned y = y0; y <= y1; ++y)
+        for (unsigned x = x0; x <= x1; ++x) plane[y * 100 + x] = w.bytes[i++];
+      uploaded += w.bytes.size();
+    }
+  }
+  Bytes visible(int plane) const { return Bytes(planes[plane].begin() + 12000, planes[plane].end()); }
+};
+
+static void testUc8279X4WindowUploads() {
+  Uc8279X4Driver d;
+  EpdBus bus;
+  Uc8279Ram ram;
+  d.begin(bus);
+  Bytes shown = frame(3);
+  bus.clear();
+  d.display(bus, shown.data(), nullptr, RefreshMode::Full, false);
+  ram.apply(bus);
+  assert(ram.visible(0) == shown && ram.visible(1) == shown);
+
+  struct Rect { uint16_t x, y, w, h; };
+  for (const Rect r : {Rect{80, 32, 160, 24}, Rect{0, 0, 8, 1}, Rect{792, 479, 8, 1}, Rect{400, 0, 40, 480},
+                       Rect{0, 0, 800, 480}}) {
+    // The caller also changed pixels outside the window; they are not shown yet.
+    const Bytes next = frame(r.x + r.y + r.w + 7);
+    Bytes expected = shown;
+    for (unsigned y = r.y; y < unsigned(r.y + r.h); ++y)
+      for (unsigned x = r.x / 8; x < unsigned(r.x + r.w) / 8; ++x) expected[y * 100 + x] = next[y * 100 + x];
+    bus.clear();
+    ram.uploaded = 0;
+    // At the refresh: the new window against what the panel shows.
+    size_t refreshAt = 0;
+    d.displayWindow(bus, next.data(), nullptr, r.x, r.y, r.w, r.h, false);
+    while (bus.writes[refreshAt].command != 0x12) ++refreshAt;
+    EpdBus before;
+    before.writes.assign(bus.writes.begin(), bus.writes.begin() + refreshAt);
+    Uc8279Ram atRefresh = ram;
+    atRefresh.apply(before);
+    assert(atRefresh.visible(0) == shown);
+    const Bytes newPlane = atRefresh.visible(1);
+    for (unsigned y = r.y; y < unsigned(r.y + r.h); ++y)
+      for (unsigned x = r.x / 8; x < unsigned(r.x + r.w) / 8; ++x)
+        assert(newPlane[y * 100 + x] == next[y * 100 + x]);
+    // Afterwards: the old plane is exactly what the panel shows.
+    ram.apply(bus);
+    assert(ram.visible(0) == expected);
+    assert(ram.uploaded == size_t(2) * (r.w / 8) * r.h);
+    shown = expected;
+  }
+
+  // The next whole-panel Fast diffs against the shown frame.
+  const Bytes page = frame(200);
+  bus.clear();
+  d.displayStart(bus, page.data(), nullptr, RefreshMode::Fast, false);
+  ram.apply(bus);
+  assert(ram.visible(0) == shown && ram.visible(1) == page);
+  bus.clear();
+  d.displayFinish(bus, page.data());
+  ram.apply(bus);
+  assert(ram.visible(0) == page);
+
+  // A window that cannot be a differential refresh still uploads whole planes.
+  d.requestResync(0);
+  for (const Rect r : {Rect{80, 32, 160, 24}, Rect{4, 32, 160, 24}}) {
+    bus.clear();
+    ram.uploaded = 0;
+    d.displayWindow(bus, page.data(), nullptr, r.x, r.y, r.w, r.h, false);
+    ram.apply(bus);
+    assert(ram.uploaded >= 120000 && ram.visible(0) == page);
+  }
+  free(d._grayBase);
+}
+
 static void testDeferredGrayBase() {
   Uc8179Driver blocking, deferred;
   EpdBus first, second;
@@ -2201,6 +2297,7 @@ int main(int argc, char** argv) {
   }
   BoardConfig::ACTIVE.board = BoardConfig::Board::XteinkX4Pro;
   testUc8179Progress();
+  testUc8279X4WindowUploads();
   testDeferredGrayBase();
   testDeferredGrayFacadeUsesCurrentDrawFrame();
   testGrayscaleWindowBounds();

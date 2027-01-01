@@ -24,6 +24,10 @@
 
 namespace freeink {
 namespace {
+
+// The mirrored scan variants would also have to mirror the window.
+constexpr bool kWindowUploads = !FREEINK_UC8279X4_ROWREV && !FREEINK_UC8279X4_XMIRROR;
+
 // UC8279 (800x480 X4 Pro variant) command set — UC81xx KW family, per the vendor
 // X4 Pro display hardware reference.
 constexpr uint8_t CMD_PANEL_SETTING = 0x00;       // PSR
@@ -448,7 +452,11 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   // and they came out lighter in the grays of the next four-gray image.
   const bool fast = (mode == RefreshMode::Fast) && !_needFullClear && _oldPlaneValid;
 
-  streamPlane(bus, CMD_DTM2, fb);
+  if (fast && _winActive && kWindowUploads) {
+    streamWindow(bus, CMD_DTM2, fb);
+  } else {
+    streamPlane(bus, CMD_DTM2, fb);
+  }
   // Seed the old plane white across the whole 600-gate scan. After a gray
   // overlay a Fast keeps DTM1 as displayGray left it: the page's B/W base.
   if (!fast) bus.fillPlane(CMD_DTM1, 0xFF, _tresH, _wb);
@@ -459,6 +467,39 @@ bool Uc8279X4Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t*
   _pendingTurnOff = turnOff;
   _pendingRefresh = true;
   return true;
+}
+
+void Uc8279X4Driver::partialIn(EpdBus& bus) {
+  const uint16_t xStart = _winActive ? static_cast<uint16_t>(_winX) : 0;
+  const uint16_t xEnd = _winActive ? static_cast<uint16_t>(_winX + _winW - 1) : static_cast<uint16_t>(_w - 1);
+  const uint16_t yTop = _winActive ? _winY : 0;
+  const uint16_t yBot = _winActive ? static_cast<uint16_t>(_winY + _winH - 1) : static_cast<uint16_t>(_h - 1);
+  const uint16_t yStart = static_cast<uint16_t>(_cfg.gateOffset + yTop);
+  const uint16_t yEnd = static_cast<uint16_t>(_cfg.gateOffset + yBot);
+  bus.cmd(CMD_PARTIAL_IN);
+  bus.cmd(CMD_PARTIAL_WINDOW);
+  bus.data(static_cast<uint8_t>(xStart >> 8));
+  bus.data(static_cast<uint8_t>(xStart & 0xF8));  // x start, byte-aligned
+  bus.data(static_cast<uint8_t>(xEnd >> 8));
+  bus.data(static_cast<uint8_t>(xEnd | 0x07));
+  bus.data(static_cast<uint8_t>(yStart >> 8));
+  bus.data(static_cast<uint8_t>(yStart & 0xFF));
+  bus.data(static_cast<uint8_t>(yEnd >> 8));
+  bus.data(static_cast<uint8_t>(yEnd & 0xFF));
+  bus.data(0x01);
+}
+
+// Between PTIN and PTOUT the controller takes RAM data for the PTL window only,
+// row by row (the UC8279 X3 and UC8179 E1001 drivers upload the same way).
+void Uc8279X4Driver::streamWindow(EpdBus& bus, uint8_t ramCmd, const uint8_t* fb) {
+  partialIn(bus);
+  bus.cmd(ramCmd);
+  {
+    auto txn = bus.beginTxn();
+    const uint8_t* src = fb + static_cast<uint32_t>(_winY) * _wb + _winX / 8;
+    for (uint16_t row = 0; row < _winH; ++row, src += _wb) txn.writeBytes(src, _winW / 8);
+  }
+  bus.cmd(CMD_PARTIAL_OUT);
 }
 
 void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
@@ -501,23 +542,7 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
     // Gate coords carry the 120-gate visible offset, so framebuffer row y is
     // panel gate line (gateOffset + y). Whole panel unless displayWindow() set
     // a region for this refresh.
-    const uint16_t xStart = _winActive ? static_cast<uint16_t>(_winX) : 0;
-    const uint16_t xEnd = _winActive ? static_cast<uint16_t>(_winX + _winW - 1) : static_cast<uint16_t>(_w - 1);
-    const uint16_t yTop = _winActive ? _winY : 0;
-    const uint16_t yBot = _winActive ? static_cast<uint16_t>(_winY + _winH - 1) : static_cast<uint16_t>(_h - 1);
-    const uint16_t yStart = static_cast<uint16_t>(_cfg.gateOffset + yTop);
-    const uint16_t yEnd = static_cast<uint16_t>(_cfg.gateOffset + yBot);
-    bus.cmd(CMD_PARTIAL_IN);
-    bus.cmd(CMD_PARTIAL_WINDOW);
-    bus.data(static_cast<uint8_t>(xStart >> 8));
-    bus.data(static_cast<uint8_t>(xStart & 0xF8));  // x start, byte-aligned
-    bus.data(static_cast<uint8_t>(xEnd >> 8));
-    bus.data(static_cast<uint8_t>(xEnd | 0x07));
-    bus.data(static_cast<uint8_t>(yStart >> 8));
-    bus.data(static_cast<uint8_t>(yStart & 0xFF));
-    bus.data(static_cast<uint8_t>(yEnd >> 8));
-    bus.data(static_cast<uint8_t>(yEnd & 0xFF));
-    bus.data(0x01);
+    partialIn(bus);
   }
   bus.cmd(CMD_PANEL_SETTING);
   // REG set runs the uploaded tables, REG cleared the OTP waveform.
@@ -535,9 +560,10 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
 
 // Refresh a single rectangle instead of the whole panel.
 //
-// The heavy cost on this glass is the DRF waveform, which scans gate lines; the
-// two full-plane SPI uploads (DTM2 before, DTM1 after) are unchanged and remain
-// the fixed floor. Narrowing the PTL window narrows the scan.
+// The heavy cost on this glass is the DRF waveform, which scans gate lines.
+// Narrowing the PTL window narrows the scan, and both uploads (DTM2 before,
+// DTM1 after) send the window only. RAM outside it keeps what the panel shows,
+// so a later refresh still sees any other change the caller made to fb.
 //
 // Any condition that would make a differential DU invalid falls back to the
 // ordinary whole-panel Fast path rather than producing a wrong image.
@@ -558,8 +584,8 @@ void Uc8279X4Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t
   _winW = w;
   _winH = h;
   // displayStart() builds the PTL from the window; displayFinish() rides out the
-  // waveform, issues PTOUT and re-syncs the OLD plane from the full framebuffer,
-  // so the next partial still diffs against a complete baseline.
+  // waveform, issues PTOUT and re-syncs the window in the OLD plane, so the
+  // next partial still diffs against a complete baseline.
   const bool deferred = displayStart(bus, fb, prev, RefreshMode::Fast, turnOff);
   if (deferred) displayFinish(bus, fb);
   _winActive = false;
@@ -575,7 +601,11 @@ void Uc8279X4Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
 
   // Sync the OLD plane (0x10) with the just-displayed frame so the NEXT partial
   // diffs against it (same ghosting management as the UC8179 sibling).
-  streamPlane(bus, CMD_DTM1, fb);
+  if (_pendingPartial && _winActive && kWindowUploads) {
+    streamWindow(bus, CMD_DTM1, fb);
+  } else {
+    streamPlane(bus, CMD_DTM1, fb);
+  }
   _oldPlaneValid = true;
   _needFullClear = false;
 

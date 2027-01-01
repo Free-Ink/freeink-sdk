@@ -93,6 +93,7 @@ class Uc8279X4Driver : public PanelDriver {
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  bool restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) override;
 
   // --- 4-level grayscale (anti-aliasing) ---
   // External-LUT path (ported from the UC8179 sibling). CrossPoint supplies DELTA
@@ -172,6 +173,10 @@ class Uc8279X4Driver : public PanelDriver {
   bool _isScreenOn = false;
   bool _needFullClear = true;
   bool _oldPlaneValid = false;
+  // Set by restoreVisibleFrame() on a cold controller so the first wake
+  // refresh runs one differential OTP DU (REG=0) to prime OTP voltages/PLL
+  // before external-LUT text AA or custom turn tables execute.
+  bool _needOtpPrime = false;
 
   // Grayscale absolute-plane state (ported from UC8179). `_grayBase` holds the
   // B/W base captured at displayStart; copyGrayscaleLsb folds it into stock's

@@ -90,6 +90,7 @@ class Uc8179Driver : public PanelDriver {
 
   void requestResync(uint8_t settlePasses) override;
   void skipInitialResync() override;
+  bool restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) override;
 
   // --- 4-level grayscale (anti-aliasing) ---
   // CrossPoint supplies two full 1bpp overlay masks. The driver combines them
@@ -194,6 +195,10 @@ class Uc8179Driver : public PanelDriver {
   // True once the OLD plane (0x10) holds a valid previous displayed frame, so a
   // differential partial or stock AA base transition has a real baseline.
   bool _oldPlaneValid = false;
+  // Set by restoreVisibleFrame() on a cold controller so the first wake
+  // refresh runs one differential OTP DU (REG=0) to prime OTP voltages/PLL
+  // before external-LUT text AA or custom turn tables execute.
+  bool _needOtpPrime = false;
   // True when both controller planes have been restored to the displayed B/W
   // base. False while an ordinary refresh or AA selector upload is in flight.
   bool _bwPlanesSynced = false;

@@ -188,5 +188,35 @@ int main() {
     testWindowTransitions(layout);
     testBorrowedBase(layout);
   }
+  {
+    // Verify seedVisible() records a pure 1bpp B/W on-glass frame for both HoldBlack and HoldGray.
+    const uint8_t visible[5] = {0x0f, 0xff, 0x00, 0xaa, 0x55};
+    const uint8_t nextBw[5] = {0xff, 0x00, 0x00, 0xaa, 0xff};
+    const uint8_t zero[5] = {};
+    freeink::X4ProTextAa aa(freeink::X4ProTextAa::Layout::AllPasses);
+    aa.allocate(true, 5, 1);
+    aa.seedVisible(visible);
+    assert(aa.onPanel());
+    aa.begin(nextBw);
+    aa.stage(0, zero, 0, 1);
+    aa.stage(1, zero, 0, 1);
+    assert(aa.compose(freeink::TextPass::HoldBlack));
+    assert(aa.high()[0] == 0xff && aa.low()[0] == 0xf0);  // 0->1 drives white, 1->1 holds
+    assert(aa.high()[1] == 0x00 && aa.low()[1] == 0x00);  // 1->0 drives black
+    assert(aa.high()[2] == 0xff && aa.low()[2] == 0x00);  // 0->0 holds black
+    assert(aa.high()[3] == 0xff && aa.low()[3] == 0x00);  // unchanged pattern holds everywhere
+    assert(aa.high()[4] == 0xff && aa.low()[4] == 0xaa);  // 0->1 drives white, 1->1 holds
+
+    aa.setHoldGray(true);
+    aa.seedVisible(visible);
+    assert(aa.onPanel());
+    aa.begin(nextBw);
+    aa.stage(0, zero, 0, 1);
+    aa.stage(1, zero, 0, 1);
+    assert(aa.compose());
+    assert(aa.high()[0] == 0xff && aa.low()[0] == 0xf0);
+    assert(aa.high()[1] == 0x00 && aa.low()[1] == 0x00);
+    assert(aa.high()[4] == 0xff && aa.low()[4] == 0xaa);
+  }
   puts("Text AA: scalar parity across 400 pages and all charge/median/code combinations passed");
 }

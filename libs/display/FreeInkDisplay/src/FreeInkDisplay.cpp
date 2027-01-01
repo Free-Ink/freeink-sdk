@@ -271,7 +271,7 @@ const char* FreeInkDisplay::getPanelName() const {
   return nullptr;
 }
 
-void FreeInkDisplay::begin() {
+void FreeInkDisplay::begin(bool skipInitPlaneFill) {
   cancelGrayscalePass();
   DisplayPmLock pmLock;
   selectDriver();
@@ -312,6 +312,7 @@ void FreeInkDisplay::begin() {
   if (frameBuffer1) memset(frameBuffer1, 0xFF, bufferSize);
 #endif
 
+  _driver->setSkipInitPlaneFill(skipInitPlaneFill);
   _driver->begin(_bus);
 }
 
@@ -1190,6 +1191,18 @@ void FreeInkDisplay::preconditionGrayscale(uint16_t x, uint16_t y, uint16_t w, u
   DisplayPmLock pmLock;
   syncPendingAsync();
   _driver->preconditionGrayscale(_bus, x, y, w, h);
+}
+
+bool FreeInkDisplay::preconditionGrayscaleAsync() {
+  if (_inverted || !_driver) return false;
+  DisplayPmLock pmLock;
+  syncPendingAsync();
+  const bool pending = _driver->preconditionGrayscaleStart(_bus, 0, 0, getDisplayWidth(), getDisplayHeight());
+  _refreshPending = pending;
+#ifdef EINK_DISPLAY_SINGLE_BUFFER_MODE
+  _pendingSingleBufferFrame = pending ? frameBuffer : nullptr;
+#endif
+  return pending;
 }
 
 void FreeInkDisplay::copyGrayscaleLsbBuffers(const uint8_t* lsbBuffer) {

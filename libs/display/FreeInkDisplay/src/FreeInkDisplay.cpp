@@ -1322,6 +1322,10 @@ void FreeInkDisplay::setReaderRefresh(const bool reading) {
   if (_driver) _driver->setReaderRefresh(reading);
 }
 
+void FreeInkDisplay::setFastUiMode(const bool enabled) {
+  if (_driver) _driver->setFastUiMode(enabled);
+}
+
 void FreeInkDisplay::setOverlayFullTone(const bool fullTone) {
   if (_driver) _driver->setOverlayFullTone(fullTone);
 }

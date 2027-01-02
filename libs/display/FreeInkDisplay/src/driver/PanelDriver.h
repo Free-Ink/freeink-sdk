@@ -291,6 +291,9 @@ class PanelDriver {
   virtual void requestResync(uint8_t settlePasses) { (void)settlePasses; }
   // True while the host presents book pages; drivers with a reading waveform use it.
   virtual void setReaderRefresh(bool reading) { (void)reading; }
+  // Opt-in shortened single-phase UI waveform for fast menus/scrolling (only used
+  // while readerRefresh is false; followed by idle ghost-scrub maintenance).
+  virtual void setFastUiMode(bool enabled) { (void)enabled; }
   // True asks overlay passes for every gray level the masks carry, where a
   // driver otherwise renders them with fewer levels in less time.
   virtual void setOverlayFullTone(bool fullTone) { (void)fullTone; }

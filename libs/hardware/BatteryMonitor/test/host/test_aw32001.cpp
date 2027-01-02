@@ -1,7 +1,8 @@
 // Picco units with an Awinic AW32001 charger at 0x49 in place of the profile's
 // SGM41562 at 0x03 (crosspoint-reader#4631): status comes from the AW32001's REG08
 // (CHG_STAT [4:3], PG_STAT bit 1), nothing is polled at 0x03 after the first
-// check, and configureCharger() only turns the watchdog off and enables charging.
+// check, and configureCharger() only turns the watchdog off, enables charging and
+// clears EN_HIZ.
 #include <cstdio>
 #include <vector>
 
@@ -74,8 +75,8 @@ int main() {
   CHECK(awReads == 1 && sgmAttempts == 1);
 
   // Setup: power-on defaults (datasheet reset values) leave charging disabled.
-  // Only the watchdog bits and CEB change; voltage, current and the SGM41562
-  // steps are not written.
+  // Only the watchdog bits, CEB and EN_HIZ change; voltage, current and the
+  // SGM41562 steps are not written.
   regs[0x01] = 0xAC;
   regs[0x02] = 0x0F;
   regs[0x04] = 0xA3;
@@ -91,6 +92,18 @@ int main() {
   CHECK(writes == 2);
   CHECK(!BatteryMonitor::enterShipMode());
   CHECK(writes == 2 && regs[0x06] == 0xC0);
+
+  // Registers read from a retail Picco that never charged: charging enabled and
+  // the watchdog off, but EN_HIZ left set. Only that bit changes.
+  const uint8_t stuck[] = {0x9F, 0x15, 0x3E, 0x91, 0xC9, 0x1A, 0xC0, 0x38, 0x60, 0x60, 0x49, 0x7F};
+  for (size_t i = 0; i < sizeof(stuck); ++i) regs[i] = stuck[i];
+  writes = 0;
+  CHECK(BatteryMonitor::configureCharger());
+  CHECK(regs[0x01] == 0x05);  // EN_HIZ cleared, other bits kept
+  CHECK(writes == 1);
+  for (size_t i = 0; i < sizeof(stuck); ++i) CHECK(i == 0x01 || regs[i] == stuck[i]);
+  CHECK(BatteryMonitor::configureCharger());  // already set: no writes
+  CHECK(writes == 1);
 
   present = false;
   CHECK(!BatteryMonitor::configureCharger());

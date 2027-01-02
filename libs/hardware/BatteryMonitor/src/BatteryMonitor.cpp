@@ -44,15 +44,17 @@ constexpr uint8_t CX25601N_REG_FAULT = 0x1F;       // bit 7 set while VBUS is ab
 // Awinic AW32001 (some retail Picco units, in place of the SGM41562 at 0x03).
 // Datasheet AW32001A V1.0: 7-bit address 0x49; REG0A chip ID (reset value 0x49);
 // REG08 system status with CHG_STAT [4:3] and PG_STAT bit 1, the same layout the
-// SGM41562 decode reads. configureCharger() writes only the two bits below.
+// SGM41562 decode reads. configureCharger() writes only the bits below.
 constexpr uint8_t AW32001_ADDR = 0x49;
 constexpr uint8_t AW32001_REG_CHIP_ID = 0x0A;
 constexpr uint8_t AW32001_CHIP_ID = 0x49;
-// REG01 bit 3 = CEB: 1 = charge disabled, its power-on default. REG05 [6:5] =
-// watchdog, 160 s by default; when it expires "most registers return to the
-// default value", CEB included, while REG05 itself keeps its setting.
+// REG01 bit 3 = CEB: 1 = charge disabled, its power-on default. REG01 bit 4 =
+// EN_HIZ: 1 = USB input off, 0 by default; found set on a retail Picco. REG05
+// [6:5] = watchdog, 160 s by default; when it expires "most registers return to
+// the default value", CEB included, while REG05 itself keeps its setting.
 constexpr uint8_t AW32001_REG_POWER_ON = 0x01;
 constexpr uint8_t AW32001_CEB = 0x08;
+constexpr uint8_t AW32001_EN_HIZ = 0x10;
 constexpr uint8_t AW32001_REG_TIMER = 0x05;
 constexpr uint8_t AW32001_WATCHDOG = 0x60;
 
@@ -857,8 +859,10 @@ bool BatteryMonitor::configureCharger() {
   if (c.addr != 0 && c.type == BoardConfig::ChargerType::Aw32001) {
     // The AW32001 powers up with charging disabled (CEB = 1) and a 160 s
     // watchdog that would put CEB back, so turn the watchdog off first and
-    // then enable charging. Its charge voltage (4.2 V) and current (128 mA)
-    // power-on defaults are kept: the SGM41562 steps below don't fit its map.
+    // then enable charging. EN_HIZ has to go too: with it set the chip ignores
+    // USB power, so nothing charges and no cable is seen, and with the watchdog
+    // off nothing else resets it. Charge voltage and current are left as found:
+    // the SGM41562 steps below don't fit its map.
     uint8_t timer = 0, power = 0;
     if (!readReg8(c.addr, AW32001_REG_TIMER, timer)) return false;
     if ((timer & AW32001_WATCHDOG) != 0 &&
@@ -866,8 +870,9 @@ bool BatteryMonitor::configureCharger() {
       return false;
     }
     if (!readReg8(c.addr, AW32001_REG_POWER_ON, power)) return false;
-    if ((power & AW32001_CEB) != 0 &&
-        !writeReg8(c.addr, AW32001_REG_POWER_ON, static_cast<uint8_t>(power & ~AW32001_CEB))) {
+    constexpr uint8_t blocked = AW32001_CEB | AW32001_EN_HIZ;
+    if ((power & blocked) != 0 &&
+        !writeReg8(c.addr, AW32001_REG_POWER_ON, static_cast<uint8_t>(power & ~blocked))) {
       return false;
     }
     return true;

@@ -23,6 +23,7 @@
 // external 5x49 LUTs for AA grayscale (REG=1). BUSY_N is low while busy;
 // production waits one tick and then polls until it returns HIGH.
 
+#include "GrayBaseFold.h"
 #include "PanelDriver.h"
 
 namespace freeink {
@@ -176,8 +177,10 @@ class Uc8279X4Driver : public PanelDriver {
   // Grayscale absolute-plane state (ported from UC8179). `_grayBase` holds the
   // B/W base captured at displayStart; copyGrayscaleLsb folds it into stock's
   // absolute plane0, copyGrayscaleMsb derives plane1 and recovers the base for
-  // the post-DRF restore. SPIRAM-backed, framebuffer-sized, allocated in begin().
+  // the post-DRF restore, where the masks left it recoverable (GrayBaseFold.h).
+  // SPIRAM-backed, framebuffer-sized, allocated in begin().
   uint8_t* _grayBase = nullptr;
+  GrayBaseFold _grayFold;
   bool _grayImagePass = false;
   bool _grayBaseValid = false;
   bool _absoluteGrayPlanes = false;

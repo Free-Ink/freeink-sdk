@@ -685,7 +685,7 @@ void Uc8279X4Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
   _absoluteGrayPlanes = false;
   if (_grayBaseValid && _grayBase != nullptr) {
     // plane0 = base | maskLsb  (base bit = 1 for white, 0 for non-white).
-    for (uint32_t i = 0; i < _bufferSize; i++) _grayBase[i] = static_cast<uint8_t>(_grayBase[i] | lsb[i]);
+    _grayFold.fold(_grayBase, lsb, _bufferSize);
     streamPlane(bus, CMD_DTM1, _grayBase, /*invert=*/true);
     _absoluteGrayPlanes = true;
   } else {
@@ -723,9 +723,8 @@ void Uc8279X4Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
     // plane1 = plane0 ^ maskMsb (streamed inverted). Then recover the B/W base
     // for the post-DRF restore: base = plane0 & plane1 = plane0 & (plane0 ^ msb).
     streamPlaneXor(bus, CMD_DTM2, _grayBase, msb, /*invert=*/true);
-    for (uint32_t i = 0; i < _bufferSize; i++)
-      _grayBase[i] = static_cast<uint8_t>(_grayBase[i] & (_grayBase[i] ^ msb[i]));
-    _grayBaseValid = true;
+    // Not under a dithered picture (GrayBaseFold.h): the page then comes from cleanupGrayscaleBuffers().
+    _grayBaseValid = _grayFold.unfold(_grayBase, msb, _bufferSize);
   } else {
     streamPlane(bus, CMD_DTM2, msb, /*invert=*/true);  // fallback
   }
@@ -905,6 +904,8 @@ void Uc8279X4Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
     streamPlane(bus, CMD_DTM2, _grayBase);
     _oldPlaneValid = true;
     _needFullClear = false;
+  } else {
+    _oldPlaneValid = false;  // gray planes, no page: cleanupGrayscaleBuffers() sends it, or the next refresh is clean
   }
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;

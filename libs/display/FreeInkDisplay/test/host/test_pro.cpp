@@ -1017,6 +1017,68 @@ static void testGrayscaleWindowBounds() {
 }
 
 
+// The B/W page comes back out of the gray planes exactly where every gray lies on black, and unfold() says which it is.
+static void testGrayBaseFold() {
+  const auto page = frame(37), r1 = frame(61), r2 = frame(83);
+  for (int kind = 0; kind < 4; ++kind) {  // 0 gray on ink alone; 1 one light, 2 one dark pixel on white; 3 a dither
+    Bytes msb(page.size()), lsb(page.size());
+    for (size_t i = 0; i < page.size(); ++i) {
+      msb[i] = kind == 3 ? r1[i] : uint8_t(r1[i] & ~page[i]);
+      lsb[i] = uint8_t(msb[i] & r2[i]);
+    }
+    if (kind == 1 || kind == 2) {
+      const size_t at = size_t(std::find_if(page.begin(), page.end(), [](uint8_t b) { return b != 0; }) - page.begin());
+      const uint8_t white = uint8_t(page[at] & -page[at]);
+      msb[at] |= white;
+      if (kind == 2) lsb[at] |= white;
+    }
+    Bytes base = page;
+    freeink::GrayBaseFold fold;
+    fold.fold(base.data(), lsb.data(), base.size());
+    for (size_t i = 0; i < page.size(); ++i) assert(base[i] == uint8_t(page[i] | lsb[i]));
+    const bool whole = fold.unfold(base.data(), msb.data(), base.size());
+    assert(whole == (kind == 0));
+    assert((base == page) == whole);
+  }
+}
+
+// What goes out around a gray pass: text's page is restored by displayGray(), a picture's by the cleanup, each once,
+// and both planes hold the host's page afterwards.
+template <class Driver>
+static void testGrayBaseRestore() {
+  const auto page = frame(37), r1 = frame(61), r2 = frame(83);
+  for (const bool picture : {false, true}) {
+    Driver driver;
+    EpdBus bus;
+    driver.begin(bus);
+    Bytes msb(page.size()), lsb(page.size());
+    for (size_t i = 0; i < page.size(); ++i) {
+      msb[i] = picture ? r1[i] : uint8_t(r1[i] & ~page[i]);
+      lsb[i] = uint8_t(msb[i] & r2[i]);
+    }
+    driver.display(bus, page.data(), nullptr, RefreshMode::Half, false);
+    const Bytes synced = lastPlane(bus, 0x10);  // the page as displayFinish() streams it
+    driver.copyGrayscaleLsb(bus, lsb.data());
+    driver.copyGrayscaleMsb(bus, msb.data());
+    const auto planes = [&] {
+      return std::count_if(bus.writes.begin(), bus.writes.end(),
+                           [](const auto& w) { return w.command == 0x10 || w.command == 0x13; });
+    };
+    bus.clear();
+    driver.displayGray(bus, msb.data(), false, nullptr, false);
+    assert(planes() == (picture ? 0 : 2));
+    assert(driver._oldPlaneValid == !picture);  // a host that leaves the cleanup out gets a clean refresh
+    driver.cleanupGrayscaleBuffers(bus, page.data());
+    assert(lastPlane(bus, 0x10) == synced);
+    if (std::is_same_v<Driver, Uc8179Driver>) {
+      assert(planes() == 2);
+      assert(lastPlane(bus, 0x13) == synced);
+    }
+    assert(driver._oldPlaneValid && !driver._needFullClear);
+    free(driver._grayBase);
+  }
+}
+
 static void testTextWaveforms() {
   auto polarity = [](unsigned level) { return level == 1 ? 1 : level == 2 ? -1 : 0; };
   const int ssdDose[] = {17, -2, -2, -24};
@@ -2204,6 +2266,9 @@ int main(int argc, char** argv) {
   testDeferredGrayBase();
   testDeferredGrayFacadeUsesCurrentDrawFrame();
   testGrayscaleWindowBounds();
+  testGrayBaseFold();
+  testGrayBaseRestore<Uc8179Driver>();
+  testGrayBaseRestore<Uc8279X4Driver>();
   testUc8179GrayShadeSplit();
   testUc8279X4WaveformSelection();
   testPanelPredicates();

@@ -56,7 +56,7 @@ class Ssd2677Driver : public PanelDriver {
   // uses its OTP image waveform. Picco uploads its own slot-4 waveform.
   // Both take a complete image in one activation.
   GrayscaleCapabilities grayscaleCapabilities(GrayscaleMode mode = GrayscaleMode::Overlay) const override {
-    // Reader pages: base and gray in one activation (lut_picco_se0400_text).
+    // Reader pages: base and gray in one activation (the one-pass text table).
     if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready())
       return {GrayscaleEncoding::OverlayMasks, GrayscaleBase::Combined, false, false, false};
     if (mode == GrayscaleMode::Overlay)

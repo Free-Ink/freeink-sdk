@@ -49,6 +49,7 @@ const Uc8253X3Config& uc8253X3DefaultConfig() {
       {lut_x3_vcom_gc, lut_x3_ww_gc, lut_x3_bw_gc, lut_x3_wb_gc, lut_x3_bb_gc},
       {lut_x3_vcom_aa_pre_bw_mid, lut_x3_ww_aa_pre_bw_mid, lut_x3_bw_aa_pre_bw_mid, lut_x3_wb_aa_pre_bw_mid,
        lut_x3_bb_aa_pre_bw_mid},
+      {lut_x3_vcom_ultra, lut_x3_ww_ultra, lut_x3_bw_ultra, lut_x3_wb_ultra, lut_x3_bb_ultra},
       42,  // controller accepts 42 bytes of each 43-byte array
       &directGray,
   };
@@ -174,6 +175,8 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
   _directGrayOnPanel = false;
   _idlePoweredOff = false;
   _lastRefreshMs = 0;
+  _needsTurboClean = false;
+  _lastUltraMs = 0;
   initController(bus);
 }
 
@@ -200,7 +203,11 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
   const bool forcedFullSync = _forceFullSyncNext;
   const bool doFullSync =
       (!fastMode && !halfMode) || !_redRamSynced || _initialFullSyncsRemaining > 0 || forcedFullSync;
-  const bool doHalfSync = halfMode && !doFullSync;
+  const bool useUltra = fastMode && !doFullSync && !turnOff && _fastUiMode && !_readerRefresh;
+  // Promote the next non-ultra Fast frame to _half while an _ultra frame is
+  // unsettled so 6-frame residue is scrubbed instead of left under a 2-frame WW/BB pass.
+  const bool promoteTurboClean = fastMode && !doFullSync && !useUltra && _needsTurboClean;
+  const bool doHalfSync = (halfMode || promoteTurboClean) && !doFullSync;
   _grayState.lastBaseWasPartial = !doFullSync;
 
   if (leavingDirectGray && doFullSync) {
@@ -224,8 +231,9 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     loadBankCdi(bus, 0xA9, 0x07, _cfg.half);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   } else {
-    // _fast turbo differential; DTM1 retains the previous frame.
-    loadBankCdi(bus, 0x29, 0x07, _cfg.fast);
+    // _fast turbo differential (or opt-in _ultra for rapid UI navigation);
+    // DTM1 retains the previous frame.
+    loadBankCdi(bus, 0x29, 0x07, useUltra ? _cfg.ultra : _cfg.fast);
     bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   }
 
@@ -240,6 +248,12 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
   bus.cmd(CMD_DISPLAY_REFRESH);
   bus.waitBusy(" X3_DRF");
   _lastRefreshMs = millis();
+  if (useUltra) {
+    _needsTurboClean = true;
+    _lastUltraMs = _lastRefreshMs;
+  } else if (doFullSync || doHalfSync) {
+    _needsTurboClean = false;
+  }
   if (turnOff) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3_POF");
@@ -339,9 +353,12 @@ void Uc8253X3Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
   // BW frame even though _redRamSynced may still read true, so the
   // differential would mis-drive; take the clean fallback path instead.
   const bool cleanBaseNeeded =
-      !_redRamSynced || _grayState.lsbValid || _forceFullSyncNext || _initialFullSyncsRemaining > 0;
+      !_redRamSynced || _grayState.lsbValid || _forceFullSyncNext || _initialFullSyncsRemaining > 0 ||
+      _needsTurboClean;
   if (cleanBaseNeeded) {
-    display(bus, fb, nullptr, fallback, /*turnOff=*/false);
+    const RefreshMode baseMode =
+        (_needsTurboClean && fallback == RefreshMode::Fast) ? RefreshMode::Half : fallback;
+    display(bus, fb, nullptr, baseMode, /*turnOff=*/false);
     loadBankCdi(bus, 0xA9, 0x07, _cfg.preBwMid);
     triggerRefresh(bus, turnOff);
     return;
@@ -452,6 +469,9 @@ void Uc8253X3Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   (void)fb;
   (void)lut;
   if (!_grayState.lsbValid) return;
+  // Once a grayscale waveform commits to the panel, a B/W _half settle from
+  // DTM2 would wipe the gray tones.
+  _needsTurboClean = false;
 
   if (_directGrayPass) {
     bus.cmdData2(CMD_VCOM_DATA_INTERVAL, 0xA9, 0x07);
@@ -535,6 +555,7 @@ void Uc8253X3Driver::grayscaleRevert(EpdBus& bus, const uint8_t* fb) {
   (void)fb;
   if (!_inGrayscaleMode) return;
   _inGrayscaleMode = false;
+  _needsTurboClean = false;
   // Scrub to clean white: both planes white + the _half scrub bank (CDI 0xA9).
   bus.fillPlane(CMD_DTM1, 0xFF, _h, _wb);
   bus.cmd(CMD_DATA_STOP);
@@ -562,6 +583,20 @@ void Uc8253X3Driver::skipInitialResync() {
   _redRamSynced = true;
 }
 
+bool Uc8253X3Driver::hasPendingMaintenance() const {
+  constexpr unsigned long TURBO_SETTLE_IDLE_MS = 1200;
+  return _needsTurboClean && _redRamSynced && !_inGrayscaleMode && !_directGrayPass &&
+         !_grayState.lsbValid && (millis() - _lastUltraMs >= TURBO_SETTLE_IDLE_MS);
+}
+
+void Uc8253X3Driver::runMaintenance(EpdBus& bus) {
+  if (!hasPendingMaintenance()) return;
+  _needsTurboClean = false;
+  // Non-flashing scrub straight from controller DTM2 RAM (WW==BW, WB==BB).
+  loadBankCdi(bus, 0xA9, 0x07, _cfg.half);
+  triggerRefresh(bus, false, " X3_TURBO_SETTLE");
+}
+
 bool Uc8253X3Driver::needsControllerIdle() const {
   constexpr unsigned long IDLE_POWER_OFF_MS = 2000;
   return _isScreenOn && !_directGrayPass && !_grayState.lsbValid &&
@@ -581,6 +616,7 @@ void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _absoluteInput = false;
   _directGrayPass = false;
   _idlePoweredOff = false;
+  _needsTurboClean = false;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3 power-down");

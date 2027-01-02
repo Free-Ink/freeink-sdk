@@ -355,6 +355,8 @@ class FreeInkDisplay {
   void requestResync(uint8_t settlePasses = 0);
   // True while book pages are presented (see PanelDriver::setReaderRefresh).
   void setReaderRefresh(bool reading);
+  // Opt-in shortened UI waveform for fast menus/scrolling (see PanelDriver::setFastUiMode).
+  void setFastUiMode(bool enabled);
 #if FREEINK_DEVICE_EEGO_A4
   // Opt in after begin() to split gray turns and shorter monochrome drives.
   // A change of single-tone darkness redraws once before split turns resume.

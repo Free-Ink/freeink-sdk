@@ -48,8 +48,14 @@ class EpdBus {
   uint8_t command=0;
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters;
+  std::vector<std::vector<uint8_t>> refreshBanks;
   unsigned powerOns=0, powerOffs=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0;
-  void cmd(uint8_t c) { command=c; if(c == 2) ++powerOffs; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; }
+  void cmd(uint8_t c) {
+    command=c;
+    if(c == 2) ++powerOffs;
+    if(c == 4) ++powerOns;
+    if(c == 0x12) { ++refreshes; refreshBanks.push_back(lastBank); }
+  }
   void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); data(a); data(b); }
   void data(uint8_t) {}
   void data(const uint8_t* p, size_t n) {
@@ -165,7 +171,109 @@ int main() {
  assert(!d.needsControllerIdle());
  d.controllerIdle(bus);
  assert(bus.powerOffs == pofBefore + 1);
- std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
+ // Re-sync B/W before Turbo UI tests.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Full, false);
+ const auto ultraVcom = freeink::uc8253X3DefaultConfig().ultra.vcom;
+ const auto halfVcom = freeink::uc8253X3DefaultConfig().half.vcom;
+ const auto preBwMidVcom = freeink::uc8253X3DefaultConfig().preBwMid.vcom;
+ const auto bankEq = [](const std::vector<uint8_t>& actual, const uint8_t* expected) {
+   return actual == std::vector<uint8_t>(expected, expected + 42);
+ };
+ // Default Fast UI mode stays off (_fast LUT, no pending maintenance).
+ advanceClock = false;
+ g_testMillis = 10000;
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, fastVcom));
+ g_testMillis += 1200;
+ assert(!d.hasPendingMaintenance());
+ // Opt-in Fast UI mode uses _ultra only when not in reader mode, then settles via _half at 1.2 s.
+ d.setFastUiMode(true);
+ d.setReaderRefresh(true);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, fastVcom));
+ g_testMillis += 1200;
+ assert(!d.hasPendingMaintenance());
+ d.setReaderRefresh(false);
+ g_testMillis = ~0UL - 500;  // test unsigned millis() wraparound for settle timer too
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, ultraVcom));
+ g_testMillis += 1199;
+ assert(!d.hasPendingMaintenance());
+ ++g_testMillis;
+ assert(d.hasPendingMaintenance());
+ const auto refBeforeSettle = bus.refreshes;
+ d.runMaintenance(bus);
+ assert(bus.refreshes == refBeforeSettle + 1);
+ assert(bankEq(bus.lastBank, halfVcom));
+ assert(!d.hasPendingMaintenance());
+ // Idle HV power-off timer resets on the settle refresh (needs a full 2 s after settle).
+ g_testMillis += 1999;
+ assert(!d.needsControllerIdle());
+ ++g_testMillis;
+ assert(d.needsControllerIdle());
+ // Case 1a: a reader FAST after _ultra promotes to _half instead of dropping the settle.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, ultraVcom));
+ d.setReaderRefresh(true);
+ const auto refBeforeReader = bus.refreshes;
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bus.refreshes == refBeforeReader + 1);
+ assert(bankEq(bus.lastBank, halfVcom));
+ g_testMillis += 1200;
+ assert(!d.hasPendingMaintenance());
+ // Subsequent reader FAST returns to _fast.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, fastVcom));
+ // Disabling Fast UI mode after _ultra also promotes the next FAST to _half.
+ d.setReaderRefresh(false);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, ultraVcom));
+ d.setFastUiMode(false);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, halfVcom));
+ g_testMillis += 1200;
+ assert(!d.hasPendingMaintenance());
+ // Case 1b: displayGrayscaleBase after _ultra scrubs via _half before _preBwMid.
+ d.setFastUiMode(true);
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, ultraVcom));
+ bus.refreshBanks.clear();
+ d.displayGrayscaleBase(bus, fb.data(), freeink::RefreshMode::Fast, false);
+ assert(bus.refreshBanks.size() == 2);
+ assert(bankEq(bus.refreshBanks[0], halfVcom));
+ assert(bankEq(bus.refreshBanks[1], preBwMidVcom));
+ g_testMillis += 1200;
+ assert(!d.hasPendingMaintenance());
+ // Case 2: gray sequence following plain _ultra (no beginGrayscale) must not be wiped by maintenance.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, ultraVcom));
+ d.copyGrayscaleLsb(bus, fb.data());
+ g_testMillis += 1200;
+ assert(!d.hasPendingMaintenance());  // mid-upload guard
+ d.copyGrayscaleMsb(bus, fb.data());
+ d.displayGray(bus, fb.data(), false, nullptr, false);
+ d.cleanupGrayscaleBuffers(bus, fb.data());
+ g_testMillis += 1200;
+ assert(!d.hasPendingMaintenance());
+ const auto refAfterGray = bus.refreshes;
+ d.runMaintenance(bus);
+ assert(bus.refreshes == refAfterGray);
+ // Strip-upload gray sequence after _ultra also clears pending maintenance.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, ultraVcom));
+ d.writeGrayscalePlaneStrip(bus, freeink::GrayPlane::Lsb, fb.data(), 0, 16);
+ d.writeGrayscalePlaneStrip(bus, freeink::GrayPlane::Msb, fb.data(), 0, 16);
+ d.displayGray(bus, fb.data(), false, nullptr, false);
+ d.cleanupGrayscaleBuffers(bus, fb.data());
+ g_testMillis += 1200;
+ assert(!d.hasPendingMaintenance());
+ // deepSleep clears pending maintenance cleanly.
+ d.display(bus, fb.data(), nullptr, freeink::RefreshMode::Fast, false);
+ assert(bankEq(bus.lastBank, ultraVcom));
+ d.deepSleep(bus);
+ g_testMillis += 1200;
+ assert(!d.hasPendingMaintenance());
+ std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power, Turbo UI settle and Direct grayscale\\n";
 }
 """)
     exe = root / "test_uc8253_power"

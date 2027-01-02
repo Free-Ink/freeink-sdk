@@ -748,9 +748,7 @@ void Uc8179Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
     // while its B/W base is 0 for every non-white pixel and 1 for white.
     // Folding the base into its LSB mask produces stock plane0:
     //   plane0 = base | maskLsb.
-    for (uint32_t i = 0; i < _bufferSize; i++) {
-      _grayBase[i] = static_cast<uint8_t>(_grayBase[i] | lsb[i]);
-    }
+    _grayFold.fold(_grayBase, lsb, _bufferSize);
     streamPlane(bus, CMD_DTM1, _grayBase);
     _absoluteGrayPlanes = true;
   } else {
@@ -777,11 +775,9 @@ void Uc8179Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
     streamPlaneXor(bus, CMD_DTM2, _grayBase, msb);
     // The stock gray_aa routine restores BOTH controller planes to its B/W base
     // after the gray activation. Recover that base now while plane0 and the MSB
-    // mask are still available: base = plane0 & plane1.
-    for (uint32_t i = 0; i < _bufferSize; i++) {
-      _grayBase[i] = static_cast<uint8_t>(_grayBase[i] & (_grayBase[i] ^ msb[i]));
-    }
-    _grayBaseValid = true;
+    // mask are still available: base = plane0 & plane1. Not under a dithered
+    // picture (GrayBaseFold.h): cleanupGrayscaleBuffers() then sends the host's page.
+    _grayBaseValid = _grayFold.unfold(_grayBase, msb, _bufferSize);
   } else {
     streamPlane(bus, CMD_DTM2, msb);  // compatibility fallback
   }
@@ -973,6 +969,10 @@ void Uc8179Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, con
     _oldPlaneValid = true;
     _bwPlanesSynced = true;
     _needFullClear = false;
+  } else {
+    // The planes hold gray selectors, no page: cleanupGrayscaleBuffers() sends it.
+    // A host that leaves the cleanup out gets a clean refresh next.
+    _oldPlaneValid = false;
   }
   _grayBaseValid = false;
   _absoluteGrayPlanes = false;
@@ -1028,8 +1028,8 @@ void Uc8179Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
     return;
   }
   if (_bwPlanesSynced && _oldPlaneValid) return;
-  // Compatibility fallback when no PSRAM base snapshot was available. Stock
-  // restores both planes, not only DTM1.
+  // No PSRAM base snapshot, or a picture's gray lay on white pixels of it
+  // (GrayBaseFold.h). Stock restores both planes, not only DTM1.
   streamPlane(bus, CMD_DTM1, bw);
   streamPlane(bus, CMD_DTM2, bw);
   _oldPlaneValid = true;

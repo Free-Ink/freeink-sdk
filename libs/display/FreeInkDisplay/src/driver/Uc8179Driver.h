@@ -18,6 +18,7 @@
 // BUSY_N: low while busy (PON/DRF/POF all flag). Production waits one RTOS tick
 // and then polls until BUSY_N is HIGH; it does not require observing a LOW edge.
 
+#include "GrayBaseFold.h"
 #include "PanelDriver.h"
 
 namespace freeink {
@@ -178,8 +179,10 @@ class Uc8179Driver : public PanelDriver {
   // base separately, so preserve that base in X4 Pro PSRAM and fold it into the
   // masks. The resulting (plane0,plane1) selectors are black=(0,0), dark=(1,0),
   // light=(0,1), white=(1,1). The allocation temporarily holds absolute plane0,
-  // then copyGrayscaleMsb() recovers the clean B/W base for stock's RAM restore.
+  // then copyGrayscaleMsb() recovers the clean B/W base for stock's RAM restore,
+  // where the masks left it recoverable (_grayBaseValid, GrayBaseFold.h).
   uint8_t* _grayBase = nullptr;
+  GrayBaseFold _grayFold;
   bool _grayBaseValid = false;
   bool _absoluteGrayPlanes = false;
   bool _absoluteInput = false;

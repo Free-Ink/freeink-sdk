@@ -396,6 +396,7 @@ class FreeInkDisplay {
   void runMaintenance();
   bool hasPendingMaintenance() const;
   bool needsControllerIdle() const;
+  bool isControllerActive() const;
   void controllerIdle();
   // Non-blocking early panel power-on so rail ramp-up overlaps page composition.
   void preparePowerOn();

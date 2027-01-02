@@ -480,12 +480,13 @@ class InputManager {
     TMA525C_TAP_REFINEMENT = 1 << 1,
   };
   Tma525cCaps probeTma525c();
-  bool pollTma525c(unsigned long now);  // True if more reports may follow a full batch.
+  bool pollTma525c(unsigned long now);  // True if reports may be left for the next poll.
 #if FREEINK_DEVICE_PICCO && FREEINK_TOUCH_FT5X06
   void pollPiccoFt6336(unsigned long now);
 #endif
-  enum class Tma525cReport : uint8_t { None, Contacts, Lifted };
-  Tma525cReport readTma525cReport(unsigned long now);
+  enum class Tma525cReport : uint8_t { None, Contacts, Lifted, NextTouch };
+  // `lifted`: this poll has read a lift, at piccoLiftTick, that no contact has taken back yet.
+  Tma525cReport readTma525cReport(unsigned long now, bool lifted);
   void releaseTma525c(unsigned long now);
   bool gslUploadFirmware();
 
@@ -548,6 +549,10 @@ class InputManager {
 #if FREEINK_TOUCH_TMA525C
   uint8_t piccoMaxContacts = 1;  // GET_SYSINFO-confirmed panel capability
   bool piccoUseFt6336 = false;   // BOOX Picco FT6336U revision (I2C 0x2E)
+  uint16_t piccoLiftTick = 0;    // controller clock at the last lift read
+  // The first report of a touch that followed a lift in the same batch, for the next poll (length 0: none).
+  uint8_t piccoNextTouch[7 + MAX_TOUCH_CONTACTS * 10] = {};
+  uint8_t piccoNextTouchLen = 0;
 #if FREEINK_DEVICE_PICCO
   bool piccoRefining = false;
   uint16_t piccoDownTick = 0;

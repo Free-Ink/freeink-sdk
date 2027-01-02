@@ -301,6 +301,7 @@ void Uc8279X4Driver::initController(EpdBus& bus) {
 
   _isScreenOn = false;
   _vcomDefault = false;
+  _needOtpPrime = false;
   _grayRefreshedOnce = false;
 }
 
@@ -482,8 +483,12 @@ void Uc8279X4Driver::startBwRefresh(EpdBus& bus, bool fast) {
   // Stock's reader page turn drives only the pixels that change. The OTP DU
   // also tops up held pixels by a frame on every turn, which on hardware built
   // up the same one-sided charge over 30 page turns.
-  // Use the built-in DU on ZHX 0x68 to test for residual ink between B/W pages.
-  const bool turnTables = fast && _readerRefresh && _s3Stock && BoardConfig::ACTIVE.displayControllerVariant != 0x68;
+  // Use the built-in DU on ZHX 0x68 to test for residual ink between B/W pages,
+  // and on the first wake refresh after restoreVisibleFrame() so the cold
+  // controller executes one REG=0 OTP waveform to latch OTP voltages/PLL.
+  const bool turnTables =
+      fast && _readerRefresh && _s3Stock && !_needOtpPrime && BoardConfig::ACTIVE.displayControllerVariant != 0x68;
+  if (!turnTables) _needOtpPrime = false;
   if (turnTables) {
     for (uint8_t t = 0; t < 5; ++t) {
       uint8_t table[GRAY_LUT_LEN] = {};
@@ -593,9 +598,33 @@ void Uc8279X4Driver::requestResync(uint8_t settlePasses) {
   _directGrayPass = false;
   (void)settlePasses;
   _needFullClear = true;
+  _needOtpPrime = false;
 }
 
 void Uc8279X4Driver::skipInitialResync() { _needFullClear = false; }
+
+bool Uc8279X4Driver::restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
+  if (!fb) return false;
+  finishTextPage(bus);
+  _pendingRefresh = false;
+  _grayImagePass = false;
+  _absoluteInput = false;
+  _directGrayPass = false;
+  _grayBaseValid = false;
+  _absoluteGrayPlanes = false;
+  // Power on first so PON MTP reload completes before seeding controller planes.
+  powerOnIfNeeded(bus, " 8279x4_restore_PON");
+  streamPlane(bus, CMD_DTM1, fb);
+  streamPlane(bus, CMD_DTM2, fb);
+  _oldPlaneValid = true;
+  _needFullClear = false;
+  _needOtpPrime = true;
+  _redriveAfterGray = false;
+  _grayRefreshedOnce = true;
+  _textPolicy.reset();
+  _textAa.invalidate();
+  return true;
+}
 
 // Measured on an X4 Classic with a gray chart through the sleep image path:
 // dark and light gray at about 0.17 and 0.49 of the way from black to white.
@@ -609,6 +638,7 @@ void Uc8279X4Driver::imageGrayLevels(uint8_t levels[4]) const {
 
 void Uc8279X4Driver::deepSleep(EpdBus& bus) {
   _textAa.invalidate();
+  _needOtpPrime = false;
   _grayImagePass = false;
   _absoluteInput = false;
   _directGrayPass = false;
@@ -645,12 +675,19 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
     if (fallback != RefreshMode::Fast || _needFullClear) {
       // Stock runs a full refresh asked for inside the reader as the clean
       // text pass, which needs the shown page; otherwise it is an OTP GC.
-      if (!_needFullClear && _textAa.onPanel()) {
+      if (!_needFullClear && !_needOtpPrime && _textAa.onPanel()) {
         _textPolicy.requestClean();
       } else {
         display(bus, fb, nullptr, fallback, false);
         _textPolicy.gcDone();
       }
+    } else if (_needOtpPrime) {
+      // Cold controller after restoreVisibleFrame(): run one non-flashing
+      // differential OTP DU (REG=0) to erase the sleep moon and latch OTP
+      // drive voltages/PLL before external-LUT text AA runs.
+      display(bus, fb, nullptr, RefreshMode::Fast, false);
+      if (BoardConfig::ACTIVE.displayControllerVariant != 0x68) _textPolicy.gcDone();
+      _textAa.seedVisible(fb);
     }
     _absoluteInput = false;
     _textAa.begin(fb);
@@ -667,6 +704,7 @@ void Uc8279X4Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMod
     _absoluteGrayPlanes = false;
     _oldPlaneValid = false;
     _needFullClear = true;
+    _needOtpPrime = false;
     _redriveAfterGray = false;
     return;
   }
@@ -923,7 +961,7 @@ void Uc8279X4Driver::displayGrayscaleBase(EpdBus& bus, const uint8_t* fb, Refres
   // state that can't run the non-flashing transition (first AA page / no valid
   // previous / pending full clear), takes a real B/W activation via display().
   // Otherwise use stock's non-flashing prev->current transition.
-  if (fallback != RefreshMode::Fast || !_grayRefreshedOnce || !_oldPlaneValid || _needFullClear) {
+  if (fallback != RefreshMode::Fast || !_grayRefreshedOnce || !_oldPlaneValid || _needFullClear || _needOtpPrime) {
     display(bus, fb, nullptr, fallback, turnOff);
     return;
   }

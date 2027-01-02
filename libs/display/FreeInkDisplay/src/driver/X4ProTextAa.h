@@ -138,6 +138,24 @@ public:
     _rows[0] = _rows[1] = 0;
     _failed = false;
   }
+  // Seed the visible history from a pure 1bpp B/W frame already on the glass
+  // (e.g. Quick Resume wake via restoreVisibleFrame). Every pixel is recorded
+  // as black or white with no prior gray or charge history.
+  void seedVisible(const uint8_t* bw) {
+    invalidate();
+    if (!ready() || !bw) return;
+    memcpy(_shownBase, bw, _size);
+    auto* ink = _storage + _size * 3;
+    for (uint32_t i = 0; i < _size; ++i) ink[i] = static_cast<uint8_t>(~bw[i]);
+    if (_holdGray) {
+      memset(_storage + _size * 4, 0, _size);
+    } else if (_layout == Layout::AllPasses) {
+      memcpy(_storage + _size * 13, bw, _size);
+      memcpy(_storage + _size * 14, ink, _size);
+      _pageValid = true;
+    }
+    _onPanel = true;
+  }
   void begin(const uint8_t *bw) {
     _window = {};
     _active = ready() && bw;

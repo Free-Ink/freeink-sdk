@@ -1208,6 +1208,36 @@ void Ssd1677Driver::seedPreviousFrame(EpdBus& bus, const uint8_t* buf) {
 #endif
 }
 
+bool Ssd1677Driver::restoreVisibleFrame(EpdBus& bus, const uint8_t* fb) {
+  if (!fb || _cfg.piccoWaveforms) return false;
+  _pendingPowerOff = false;
+  _pendingFrameSync = false;
+  _absoluteInput = false;
+  _inGrayscaleMode = false;
+  _needsGrayClear = false;
+  _textAaRestoreOwed = false;
+  _ramHoldsTurn = false;
+  // Prime clock/analog, internal temperature, and OTP Mode-2 registers (EOPT,
+  // display option, trims) without driving the panel (~4 ms) so a wake text-AA
+  // 0xCC activation does not run against cold post-reset defaults.
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
+  bus.data(_isScreenOn ? 0xB8 : 0xF8);
+  bus.cmd(CMD_MASTER_ACTIVATION);
+  bus.waitBusy(" ssd1677 restore otp");
+  _isScreenOn = true;
+  setRamArea(bus, 0, 0, _w, _h);
+  writeRam(bus, CMD_WRITE_RAM_BW, fb, _bufferSize);
+  writeRam(bus, CMD_WRITE_RAM_RED, fb, _bufferSize);
+#if FREEINK_SSD1677_STOCK_TURNS
+  rememberFrame(fb);
+#endif
+  _needsInitialFull = false;
+  _textPolicy.reset();
+  _textPolicy.gcDone();
+  _textAa.seedVisible(fb);
+  return true;
+}
+
 void Ssd1677Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback, bool turnOff) {
   if (mode == GrayscaleMode::Overlay && _readerRefresh && _textAa.ready()) {
     if (fallback != RefreshMode::Fast || _needsInitialFull) {

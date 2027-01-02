@@ -2132,6 +2132,145 @@ static void testWs397() {
   display.releaseBuffers();
 }
 
+template <typename Driver>
+static void testUcRestoreVisibleFrame() {
+  Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes sleepFrame(48000, 0xff), homeFrame(48000, 0xff), nextFrame(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  sleepFrame[0] = 0x0f;  // black sleep moon in high nibble
+  sleepFrame[2] = 0x00;  // unchanged black text
+  homeFrame[0] = 0xff;   // moon erased
+  homeFrame[1] = 0x00;   // new black pixels
+  homeFrame[2] = 0x00;   // unchanged black text
+  homeFrame[3] = 0x7f;   // anti-aliased edge pixel (bit 7)
+  lsb[3] = 0x80;         // gray edge on wake page
+  nextFrame[2] = 0xff;   // flipped text on next page
+  bus.clear();
+  assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
+  assert(d._oldPlaneValid && !d._needFullClear && d._needOtpPrime && !d._textAa.onPanel() && d._isScreenOn);
+  if constexpr (std::is_same_v<Driver, Uc8179Driver>) assert(!d._textAaRestoreOwed);
+  unsigned dtm1 = 0, dtm2 = 0, refreshes = 0;
+  int ponIdx = -1, dtm1Idx = -1;
+  for (size_t i = 0; i < bus.writes.size(); ++i) {
+    const auto& w = bus.writes[i];
+    if (w.command == 0x04 && ponIdx < 0) ponIdx = static_cast<int>(i);
+    if (w.command == 0x10) {
+      if (dtm1Idx < 0) dtm1Idx = static_cast<int>(i);
+      ++dtm1;
+    }
+    dtm2 += w.command == 0x13;
+    refreshes += w.command == 0x12;
+  }
+  assert(dtm1 == 1 && dtm2 == 1 && refreshes == 0);
+  assert(ponIdx >= 0 && dtm1Idx > ponIdx);
+
+  // Waking into Home stays a differential Fast OTP DU (PTIN 0x91, PSR REG=0) without full clear.
+  bus.clear();
+  d.setReaderRefresh(false);
+  d.display(bus, homeFrame.data(), nullptr, RefreshMode::Fast, false);
+  bool sawPartial = false, sawRefresh = false, sawOtpPsr = false;
+  for (const auto& w : bus.writes) {
+    if (w.command == 0x91) sawPartial = true;
+    if (w.command == 0x12) sawRefresh = true;
+    if (w.command == 0x00 && !w.bytes.empty() && (w.bytes[0] & 0x20) == 0) sawOtpPsr = true;
+  }
+  assert(sawPartial && sawRefresh && sawOtpPsr && !d._needOtpPrime);
+
+  // Waking into Reader (B/W): first Fast runs REG=0 OTP DU to prime cold
+  // controller registers, then subsequent B/W turns use stock turn tables.
+  d.begin(bus);
+  assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
+  bus.clear();
+  d.setReaderRefresh(true);
+  d.display(bus, homeFrame.data(), nullptr, RefreshMode::Fast, false);
+  assert(!d._needOtpPrime && !(lastRegister(bus, 0x00) & 0x20));
+  if (BoardConfig::ACTIVE.displayControllerVariant != 0x68) {
+    bus.clear();
+    d.display(bus, nextFrame.data(), nullptr, RefreshMode::Fast, false);
+    assert((lastRegister(bus, 0x00) & 0x20) != 0);
+  }
+
+  // Waking into Reader (Text AA): beginGrayscale runs one non-flashing
+  // differential OTP DU (PTIN 0x91, PSR REG=0) to clear the sleep moon and
+  // prime OTP voltages/PLL before displayGray runs external-LUT text AA.
+  d.begin(bus);
+  assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
+  bus.clear();
+  d.setReaderRefresh(true);
+  d.beginGrayscale(bus, homeFrame.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  unsigned baseRefreshes = 0, basePartials = 0;
+  for (const auto& w : bus.writes) {
+    baseRefreshes += w.command == 0x12;
+    basePartials += w.command == 0x91;
+  }
+  assert(baseRefreshes == 1 && basePartials == 1 && !d._needOtpPrime && d._textAa.onPanel());
+  assert(!(lastRegister(bus, 0x00) & 0x20));  // REG=0 OTP DU ran
+  bus.clear();
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, homeFrame.data(), false, nullptr, false);
+  refreshes = 0;
+  for (const auto& w : bus.writes) refreshes += w.command == 0x12;
+  assert(refreshes == 1 && (lastRegister(bus, 0x00) & 0x20) != 0);
+  if constexpr (std::is_same_v<Driver, Uc8279X4Driver>) {
+    // Even on ZHX 0x68, the wake AA pass stays non-flashing (CDI 0xD7, not Clean 0x97).
+    assert(lastRegister(bus, 0x50) == 0xD7);
+  }
+  // All solid B/W pixels were already set by the OTP DU and hold (hi=1, lo=0);
+  // the AA gray edge pixel (byte 3 bit 7) is driven gray (hi=0, lo=1).
+  assert(d._textAa.high()[0] == 0xff && d._textAa.low()[0] == 0x00);
+  assert(d._textAa.high()[1] == 0xff && d._textAa.low()[1] == 0x00);
+  assert(d._textAa.high()[2] == 0xff && d._textAa.low()[2] == 0x00);
+  assert(d._textAa.high()[3] == 0x7f && d._textAa.low()[3] == 0x80);
+
+  // Subsequent page turns run a single external-LUT text pass with no OTP DU.
+  bus.clear();
+  d.beginGrayscale(bus, nextFrame.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  assert(bus.writes.empty());
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, msb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, nextFrame.data(), false, nullptr, false);
+  refreshes = 0;
+  for (const auto& w : bus.writes) refreshes += w.command == 0x12;
+  assert(refreshes == 1 && (lastRegister(bus, 0x00) & 0x20) != 0);
+  free(d._grayBase);
+}
+
+static void testSsd1677RestoreVisibleFrame() {
+  Ssd1677Driver d;
+  EpdBus bus;
+  d.begin(bus);
+  Bytes sleepFrame(48000, 0xff), homeFrame(48000, 0xff), lsb(48000, 0), msb(48000, 0);
+  sleepFrame[0] = 0x0f;
+  homeFrame[1] = 0x00;
+  bus.clear();
+  assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
+  assert(!d._needsInitialFull && d._isScreenOn && d._textAa.onPanel());
+  assert(lastRegister(bus, 0x22) == 0xf8);
+
+  // Waking into Home runs a Fast update without an initial Half clean.
+  bus.clear();
+  d.setReaderRefresh(false);
+  d.display(bus, homeFrame.data(), nullptr, RefreshMode::Fast, false);
+  assert(d._isScreenOn);
+  const uint8_t ctrl2 = lastRegister(bus, 0x22);
+  assert((ctrl2 & 0x08) != 0 && ctrl2 != 0xd7 && ctrl2 != 0xf7);
+
+  // Waking into Reader runs one-pass text AA that drives the erased moon white.
+  d.begin(bus);
+  assert(d.restoreVisibleFrame(bus, sleepFrame.data()));
+  bus.clear();
+  d.setReaderRefresh(true);
+  d.beginGrayscale(bus, homeFrame.data(), GrayscaleMode::Overlay, RefreshMode::Fast, false);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Lsb, lsb.data(), 0, 480);
+  d.writeGrayscalePlaneStrip(bus, GrayPlane::Msb, msb.data(), 0, 480);
+  d.displayGray(bus, homeFrame.data(), false, nullptr, false);
+  assert(lastRegister(bus, 0x22) == 0xcc);
+  assert(lastPlane(bus, 0x24)[0] == 0xff && lastPlane(bus, 0x26)[0] == 0xf0);
+  free(d._turnPrev);
+}
+
 int main(int argc, char** argv) {
   if (argc > 1 && std::strcmp(argv[1], "ws397") == 0) {
     testWs397();
@@ -2194,6 +2333,13 @@ int main(int argc, char** argv) {
     testTextAaAllocationFailure<Uc8279X4Driver>();
     testX4VcomHistory<Uc8179Driver>();
     testX4VcomHistory<Uc8279X4Driver>();
+    testUcRestoreVisibleFrame<Uc8179Driver>();
+    for (uint8_t id : {0x02, 0x68}) {
+      BoardConfig::ACTIVE.displayControllerVariant = id;
+      testUcRestoreVisibleFrame<Uc8279X4Driver>();
+    }
+    BoardConfig::ACTIVE.displayControllerVariant = 0;
+    testSsd1677RestoreVisibleFrame();
     for (uint8_t variant : {0x02, 0x03, 0x67, 0x68, 0x69, 0x41, 0x42}) {
       BoardConfig::ACTIVE.displayControllerVariant = variant;
       testOnePassText<Uc8279X4Driver>();

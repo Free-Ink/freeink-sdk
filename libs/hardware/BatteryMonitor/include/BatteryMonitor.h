@@ -135,9 +135,16 @@ public:
     // Picco's high-voltage cell — and only when REG0B reads 0, as stock does.
     // AW32001 (some Picco units): turns its watchdog off, enables charging, which
     // it powers up with disabled, and turns the USB input on if EN_HIZ was left
-    // set; its charge voltage and current are left as found. Returns false (and
-    // changes nothing) on other boards, or if the charger can't be reached.
+    // set; its charge voltage and current are left as found. A failed transfer is
+    // repeated once. Returns false (and changes nothing) on other boards, or if the
+    // charger can't be reached.
     static bool configureCharger();
+    // The last configureCharger() stopped at a transfer that failed: call it again
+    // later. An AW32001 does not charge until it has gone through. False on boards
+    // without such a charger, and before the first call. With a charger that never
+    // answers this stays true for ever, and each call is four failed transfers on a
+    // bus that touch may share: space the calls out, and stop after a few.
+    static bool chargerSetupOwed();
 
 private:
     bool hasAdcBackend() const;

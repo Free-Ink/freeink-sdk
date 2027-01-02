@@ -1,8 +1,9 @@
 // Picco: ADC battery + SGM41562 charger @0x03 (CHRG_STAT REG08[4:3], input present REG08[1],
-// ship mode REG06 bit 5) against a register-file model of the charger.
+// ship mode REG06 bit 5) against a register-file model of the charger. Any single transfer of its setup may be lost.
 #include <BatteryEstimate.h>
 
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #include "../../src/BatteryMonitor.cpp"
@@ -22,15 +23,21 @@ int checksFailed = 0;
 uint8_t regs[16] = {};
 bool present = true;
 unsigned chargerReads = 0;
+// Transfers with the charger, and the one to lose (0 = none).
+unsigned transfers = 0;
+unsigned lostTransfer = 0;
+bool lost() { return ++transfers == lostTransfer; }
 }  // namespace
 
 bool hostI2cWrite(const uint8_t addr, const std::vector<uint8_t>& bytes) {
   if (addr != 0x03 || !present || bytes.size() != 2 || bytes[0] >= sizeof(regs)) return false;
+  if (lost()) return false;
   regs[bytes[0]] = bytes[1];
   return true;
 }
 bool hostI2cRead(const uint8_t addr, const uint8_t reg, uint8_t* out, const size_t length) {
   if (addr != 0x03 || !present || length != 1 || reg >= sizeof(regs)) return false;
+  if (lost()) return false;
   ++chargerReads;
   *out = regs[reg];
   return true;
@@ -147,6 +154,7 @@ int main() {
   // Stock charger init: gated on REG0B == 0, then read-modify-write per step.
   regs[0x0B] = 0x01;
   CHECK(!BatteryMonitor::configureCharger());
+  CHECK(!BatteryMonitor::chargerSetupOwed());  // it answered: there is nothing to do
   CHECK(regs[0x04] == 0x00);  // nothing written
   regs[0x0B] = 0x00;
   regs[0x01] = 0xFF;  // other bits must survive
@@ -161,6 +169,39 @@ int main() {
   CHECK(regs[0x0D] == 0x4F);  // [7:3] = 0x48, [2:0] kept
   CHECK(regs[0x01] == 0x17);  // bits 7:5 and 3 cleared
   CHECK(regs[0x0C] == 0x00);
+
+  // The setup runs once, at boot. Whichever transfer is lost, the first check of the charger among them, it ends in the
+  // same registers.
+  uint8_t set[sizeof(regs)];
+  std::memcpy(set, regs, sizeof(regs));
+  const auto fromPowerUp = [] {
+    std::memset(regs, 0, sizeof(regs));
+    regs[0x01] = 0xFF;
+    regs[0x04] = 0x01;
+    regs[0x05] = 0xFF;
+    regs[0x0D] = 0x07;
+    regs[0x08] = 0x12;
+    activeChargerState = {};
+    transfers = 0;
+    return BatteryMonitor::configureCharger();
+  };
+  CHECK(fromPowerUp() && std::memcmp(regs, set, sizeof(regs)) == 0);
+  const unsigned sound = transfers;
+  CHECK(sound > 10);
+  for (lostTransfer = 1; lostTransfer <= sound; ++lostTransfer) {
+    CHECK(fromPowerUp() && transfers == sound + 1);
+    CHECK(std::memcmp(regs, set, sizeof(regs)) == 0);
+  }
+  lostTransfer = 0;
+
+  // Not reached at boot: still owed, until a later call gets through.
+  present = false;
+  CHECK(!fromPowerUp());
+  CHECK(BatteryMonitor::chargerSetupOwed());
+  present = true;
+  CHECK(BatteryMonitor::configureCharger());
+  CHECK(!BatteryMonitor::chargerSetupOwed());
+  CHECK(std::memcmp(regs, set, sizeof(regs)) == 0);
 
   regs[0x06] = 0x81;
   CHECK(BatteryMonitor::enterShipMode());

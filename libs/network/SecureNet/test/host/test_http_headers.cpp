@@ -84,6 +84,7 @@ int main() {
   for (size_t n : {4094, 4095, 4096, 4097, 4173}) {
     check(status + field("X-Ordinary", n) + "\r\n" + end, n <= 4095);
     check(status + field("CoNtEnT-SeCuRiTy-PoLiCy", n) + "\r\n" + end, true);
+    check(status + field("AcCeSs-CoNtRoL-AlLoW-HeAdErS", n) + "\r\n" + end, true);
   }
   reset({status + field("Content-Security-Policy", 4095) + "\r\n" + end});
   {
@@ -95,7 +96,8 @@ int main() {
   const auto csp = field("Content-Security-Policy", 4173) + "\r\n";
   // Similar names, leading whitespace, and all critical fields still fail.
   for (const char* name :
-       {"Content-Security-Policy-Report-Only", " Content-Security-Policy", "Content-Security-Policy ", "Location",
+       {"Content-Security-Policy-Report-Only", " Content-Security-Policy", "Content-Security-Policy ",
+        "Access-Control-Allow-Headers-X", " Access-Control-Allow-Headers", "Access-Control-Allow-Origin", "Location",
         "Content-Length", "Transfer-Encoding", "Content-Disposition", "WWW-Authenticate", "Set-Cookie", "Connection"}) {
     check(status + field(name, 4200) + "\r\n" + end, false);
   }

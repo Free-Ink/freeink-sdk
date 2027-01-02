@@ -650,15 +650,19 @@ class SecureHttpClient {
     return false;
   }
 
-  // Only an exact, case-insensitive CSP field may overflow the buffered-line cap.
+  // Only an exact, case-insensitive CSP or Access-Control-Allow-Headers field may
+  // overflow the buffered-line cap. Google Drive sends 4.7 KB of the latter.
   // Reuse the line allocation, then drain without retaining its contents.
   // The shared wire budget includes status, CR/LF and discarded bytes, and
   // the absolute deadline also applies when the transport is always readable.
   bool readHeaderLine(Client& c, std::string& line, unsigned long deadline, size_t& headerBytes, bool& skipped,
-                      bool allowCsp, const AbortCallback& shouldAbort = nullptr) {
+                      bool allowOversized, const AbortCallback& shouldAbort = nullptr) {
     line.clear();
     skipped = false;
-    static constexpr char CSP_PREFIX[] = "content-security-policy:";
+    const auto hasPrefix = [&line](const char* prefix) {
+      return std::equal(prefix, prefix + strlen(prefix), line.begin(),
+                        [](unsigned char a, unsigned char b) { return a == tolower(b); });
+    };
     while (static_cast<int32_t>(millis() - deadline) < 0) {
       if (isAborted(shouldAbort)) return false;
       while (c.available() > 0) {
@@ -673,8 +677,8 @@ class SecureHttpClient {
         }
         if (skipped) continue;
         if (line.size() >= MAX_LINE) {
-          if (!allowCsp || !std::equal(CSP_PREFIX, CSP_PREFIX + sizeof(CSP_PREFIX) - 1, line.begin(),
-                                       [](unsigned char a, unsigned char b) { return a == tolower(b); })) {
+          if (!allowOversized ||
+              !(hasPrefix("content-security-policy:") || hasPrefix("access-control-allow-headers:"))) {
             return false;
           }
           skipped = true;

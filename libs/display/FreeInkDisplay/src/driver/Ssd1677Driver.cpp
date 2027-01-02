@@ -570,6 +570,8 @@ void Ssd1677Driver::initController(EpdBus& bus) {
   bus.waitBusy(" CMD_AUTO_WRITE_RED_RAM");
 
   _isScreenOn = false;
+  _powerSettling = false;
+  _powerCommandMs = 0;
   // Override boards can't use _isScreenOn to detect a cold start (their fast
   // sequence powers down after every page), so arm an explicit one-shot full
   // refresh for the first paint — it clears the boot screen and seeds the baseline.
@@ -797,7 +799,30 @@ void Ssd1677Driver::refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool as
 #endif
 }
 
+void Ssd1677Driver::preparePowerOn(EpdBus& bus) {
+  if (_isScreenOn || _powerSettling || _needsInitialFull || _cfg.piccoWaveforms || _pendingPowerOff ||
+      _pendingFrameSync || _textAa.active() || (_cfg.fastSeqOverride & 0x03) != 0)
+    return;
+  if (BoardConfig::ACTIVE.board != BoardConfig::Board::XteinkX4Pro && !BoardConfig::isX4Classic()) return;
+  if (bus.isBusy()) return;
+  bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
+  bus.data(0xC0);  // CLOCK_ON | ANALOG_ON
+  bus.cmd(CMD_MASTER_ACTIVATION);
+  _isScreenOn = true;
+  _powerSettling = true;
+  _powerCommandMs = millis();
+}
+
+void Ssd1677Driver::settlePowerOn(EpdBus& bus) {
+  if (!_powerSettling) return;
+  _powerSettling = false;
+  if (millis() - _powerCommandMs < 5 || bus.isBusy()) {
+    bus.waitBusy("gray power-on");
+  }
+}
+
 void Ssd1677Driver::powerOn(EpdBus& bus) {
+  settlePowerOn(bus);
   if (_isScreenOn) return;
   bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
   bus.data(0xC0);  // CLOCK_ON | ANALOG_ON
@@ -813,6 +838,7 @@ void Ssd1677Driver::powerOffBetweenFrames(EpdBus& bus) {
 }
 
 void Ssd1677Driver::powerOffController(EpdBus& bus, uint16_t settleMs) {
+  settlePowerOn(bus);
   if (!_isScreenOn) return;
   bus.cmd(CMD_BORDER_WAVEFORM);
   bus.data(_cfg.borderWaveformInit);  // X4 Pro: 0x80
@@ -916,6 +942,7 @@ void Ssd1677Driver::syncTurnRam(EpdBus& bus) {
 // grays of the next four-gray image on hardware. Stock loads the table about
 // once a minute; here it is loaded on every turn (4 ms measured).
 void Ssd1677Driver::turnRefresh(EpdBus& bus, const uint8_t* fb, const uint8_t* old, bool turnOff, bool async) {
+  settlePowerOn(bus);
   _pendingPowerOff = false;
   _afterReader = _readerRefresh;
   bus.cmd(CMD_DISPLAY_UPDATE_CTRL2);
@@ -963,6 +990,7 @@ void Ssd1677Driver::turnRefresh(EpdBus& bus, const uint8_t* fb, const uint8_t* o
 
 void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff,
                                 bool async) {
+  settlePowerOn(bus);
   // Leaving the reader: the first fast B/W screen after a text AA page runs one
   // clean (Half) refresh, which clears the page's ghost from the new screen.
   if (mode == RefreshMode::Fast && _textAaRestoreOwed && !_readerRefresh && prev == nullptr &&
@@ -1130,6 +1158,7 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
   if (w == 0 || h == 0 || x + w > _w || y + h > _h) return;
   if (x % 8 != 0 || w % 8 != 0) return;  // window must be byte-aligned
   if (!fb) return;
+  settlePowerOn(bus);
   if (_cfg.piccoWaveforms) {
     displayImpl(bus, fb, prev, RefreshMode::Fast, turnOff, false);
     return;
@@ -1197,6 +1226,7 @@ void Ssd1677Driver::displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t*
 
 void Ssd1677Driver::seedPreviousFrame(EpdBus& bus, const uint8_t* buf) {
   if (!buf) return;
+  settlePowerOn(bus);
   // Write the frame into RED (the differential "old frame" plane) with no refresh —
   // identical to the RED write display() does for `prev`, so the next prev==nullptr
   // fast refresh diffs the new frame against this baseline instead of a stale one.
@@ -1256,6 +1286,7 @@ void Ssd1677Driver::copyGrayscaleLsb(EpdBus& bus, const uint8_t* lsb) {
 #endif
   if (_textAa.active()) { _textAa.stage(0, lsb, 0, _h); return; }
   if (!lsb) return;
+  settlePowerOn(bus);
   setRamArea(bus, 0, 0, _w, _h);
   writeGrayRam(bus, CMD_WRITE_RAM_BW, lsb, _bufferSize);
   if (_absoluteInput && _piccoGrayMask) memcpy(_piccoGrayMask, lsb, _bufferSize);
@@ -1267,6 +1298,7 @@ void Ssd1677Driver::copyGrayscaleMsb(EpdBus& bus, const uint8_t* msb) {
 #endif
   if (_textAa.active()) { _textAa.stage(1, msb, 0, _h); return; }
   if (!msb) return;
+  settlePowerOn(bus);
   setRamArea(bus, 0, 0, _w, _h);
   writeGrayRam(bus, CMD_WRITE_RAM_RED, msb, _bufferSize);
   if (_absoluteInput && _piccoOld) memcpy(_piccoOld, msb, _bufferSize);
@@ -1280,6 +1312,7 @@ void Ssd1677Driver::writeGrayscalePlaneStrip(EpdBus& bus, GrayPlane plane, const
 #endif
   if (_textAa.active()) { _textAa.stage(plane == GrayPlane::Msb, rows, yStart, numRows); return; }
   if (!rows || numRows == 0) return;
+  settlePowerOn(bus);
   const uint16_t len = static_cast<uint16_t>(static_cast<uint32_t>(numRows) * _wb);
   const uint8_t ramCmd = (plane == GrayPlane::Lsb) ? CMD_WRITE_RAM_BW : CMD_WRITE_RAM_RED;
   setRamArea(bus, 0, yStart, _w, numRows);
@@ -1405,6 +1438,7 @@ void Ssd1677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
     display(bus, fb, nullptr, RefreshMode::Full, turnOff);
     return;
   }
+  settlePowerOn(bus);
 
   // Differential mode marks grayscale content on the panel (the next BW update
   // must not diff against the gray planes); factory absolute mode self-cleans.
@@ -1558,6 +1592,7 @@ void Ssd1677Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
     if (_cfg.piccoWaveforms) _needsGrayClear = true;
     return;
   }
+  settlePowerOn(bus);
   _piccoAbsoluteRetained = false;
   if (_piccoOld) memcpy(_piccoOld, bw, _bufferSize);
   setRamArea(bus, 0, 0, _w, _h);
@@ -1574,6 +1609,7 @@ void Ssd1677Driver::setCustomLut(EpdBus& bus, bool enabled, const unsigned char*
     _customLutActive = false;
     return;
   }
+  settlePowerOn(bus);
   loadLut(bus, data, -1);
 }
 

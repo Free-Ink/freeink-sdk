@@ -105,6 +105,7 @@ class Ssd1677Driver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  void preparePowerOn(EpdBus& bus) override;
   void imageGrayLevels(uint8_t levels[4]) const override;
   void powerOffBetweenFrames(EpdBus& bus) override;
 
@@ -201,6 +202,7 @@ class Ssd1677Driver : public PanelDriver {
   void refresh(EpdBus& bus, RefreshMode mode, bool turnOff, bool async = false, bool grayRecovery = false);
   // Blocking CLOCK_ON|ANALOG_ON activation; no-op when already powered.
   void powerOn(EpdBus& bus);
+  void settlePowerOn(EpdBus& bus);
   // Documented SSD1677 analog/oscillator shutdown. Used after a 0xFC update
   // when turnOff was requested and by deepSleep().
   void powerOffController(EpdBus& bus, uint16_t settleMs = 200);
@@ -219,6 +221,8 @@ class Ssd1677Driver : public PanelDriver {
   bool _mirrorY = false;
 
   bool _isScreenOn = false;
+  bool _powerSettling = false;
+  unsigned long _powerCommandMs = 0;
   bool _inGrayscaleMode = false;
   bool _customLutActive = false;
   // Async 0xFC updates cannot issue the separate power-off activation until the

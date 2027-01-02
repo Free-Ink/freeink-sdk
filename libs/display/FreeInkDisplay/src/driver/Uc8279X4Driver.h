@@ -75,6 +75,7 @@ class Uc8279X4Driver : public PanelDriver {
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  void preparePowerOn(EpdBus& bus) override;
   void refreshVcom(EpdBus& bus) override;
   void imageGrayLevels(uint8_t levels[4]) const override;
 
@@ -154,6 +155,7 @@ class Uc8279X4Driver : public PanelDriver {
   // PON if the panel is off, then the default VCOM_DC if it was overridden,
   // unless this refresh brings its own (keepVcom).
   void powerOnIfNeeded(EpdBus& bus, const char* tag, bool keepVcom = false);
+  void settlePowerOn(EpdBus& bus, const char* tag);
   // Stock's non-flashing previous->current AA base transition (FUN_4214d4ac /
   // FUN_4214d3a0). DTM1 holds the previous page's B/W base, DTM2 the new one;
   // the UC8279_aa_prebw_mid settle waveform drives that transition without an OTP
@@ -170,6 +172,8 @@ class Uc8279X4Driver : public PanelDriver {
   uint32_t _bufferSize;
 
   bool _isScreenOn = false;
+  bool _powerSettling = false;
+  unsigned long _powerCommandMs = 0;
   bool _needFullClear = true;
   bool _oldPlaneValid = false;
 
